@@ -28,7 +28,8 @@ jobs:
     # 0.999497 against one cache, above 0.9995 against two others, same code). One x86 code path for
     # every runner makes the fixtures a function of the scripts alone.
     env:
-      OPENBLAS_CORETYPE: Haswell
+      OPENBLAS_CORETYPE: Sandybridge
+      OPENBLAS_NUM_THREADS: "1"
       NPY_DISABLE_CPU_FEATURES: X86_V4 AVX512_ICL AVX512_SPR
       PYTHONFAULTHANDLER: "1"
       PYTHONUNBUFFERED: "1"
@@ -41,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ref
-          key: ref-v3-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py') }}
+          key: ref-v4-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py') }}
 
       - name: Set up Python
         if: steps.ref-cache.outputs.cache-hit != 'true'
