@@ -30,6 +30,8 @@ jobs:
     env:
       OPENBLAS_CORETYPE: Haswell
       NPY_DISABLE_CPU_FEATURES: X86_V4 AVX512_ICL AVX512_SPR
+      PYTHONFAULTHANDLER: "1"
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -50,6 +52,13 @@ jobs:
       - name: Install Python dependencies
         if: steps.ref-cache.outputs.cache-hit != 'true'
         run: pip install numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0
+
+      - name: Show the CPU and numpy runtime the fixtures are built on
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          nproc
+          python3 -c "import numpy; numpy.show_runtime(); numpy.show_config()"
 
       - name: Download models, tokenizer and audio clips
         if: steps.ref-cache.outputs.cache-hit != 'true'
