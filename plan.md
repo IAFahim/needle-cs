@@ -375,6 +375,32 @@ Only 36 of the 384 token states hit the fast path, so per-byte positions dilute 
 
 **Crossover re-run, round 5 (same box, `tools/native_crossover.py`).** Numpy `Whistle(cact, quant=set())` (empty set is the float reference; a bare `False` hits a `set()` bug in `golden_whistle.encode`) versus `needle_embed` from `ref/native/libneedle3.so` on identical 16 kHz input; managed frames via `Whistle.Embed` at 4 threads (`/tmp/v01/zdump`, public API only). Test three-way: numpy–native 3.18% / 0.999521, managed–numpy 1.14% / 0.999933, managed–native 3.45% / 0.999436 — cosines match round 2 (0.999528 / 0.999915 / 0.999467) to 4 decimals. Clips: record 2.76%, test 3.18%, hotword 1.62%, long25 1.20%; synthetics: zeros 0.91%, broadband 0.87%, pure tone 33.47%. The quiet-frame lead reproduces: test worst frames are 27/232/231/230/199 (the 27–29 and 230–233 onsets) and quiet-tercile error is 3.55% versus 2.12% mid / 2.44% loud. (My phase-jump narrowband gaps only 1.2% — that construction is less sparse than round 3's 31% probe, not a contradiction; the tone probe carries the sparsity point.) Native is bit-deterministic across embeds (max abs diff 0). No fix landed — the residue is directional and formula-level; the beam-3 default stands. Transcript-level crossover (native frames into the managed decoder at beam 4) was not re-run: the encoder verdict needs no source changes.
 
+### 2.12 Performance pass on the 4.x engine (2026-12-01, Ryzen 5 8500G, Windows 11, NativeAOT)
+
+Tier `Avx512Vnni` (EVEX machine code, self-tested). The 8500G is Phoenix 2: two Zen 4 cores (logical 0-1, 8-9) and four Zen 4c cores, which run one-thread decode about 30% slower (golden, pinned: 1007 vs 1286-1321 µs/token). Every figure is `tools/bench_ab.py`, interleaved, best of the per-round bests, quiet box, no `Runner.Worker`.
+
+| threads | golden total ms (base → head) | game total ms | golden decode µs/token | golden prefill ms |
+|---|---|---|---|---|
+| 1 | 55.09 → 52.75 (−4.2%) | 59.54 → 55.78 (−6.3%) | 973 → 928 | 10.81 → 10.51 |
+| 2 | 43.95 → 34.43 (−21.7%) | 46.72 → 35.59 (−23.8%) | 782 → 628 | 8.29 → 5.69 |
+| 4 | 28.95 → 27.41 (−5.3%) | 30.09 → 28.44 (−5.5%) | 543 → 518 | 4.29 → 3.80 |
+| 6 | 26.11 → 24.74 (−5.3%) | 27.55 → 25.66 (−6.9%) | 500 → 477 | 3.18 → 2.87 |
+
+What moved it:
+
+- **Placement on hybrid AMD.** Windows gives Zen 4c and Zen 4 the same `EfficiencyClass`; only the CPU set's `SchedulingClass` (1 on the full cores here) separates them. Sorting equal classes by CPU set id pinned the first workers to dense cores while a full core idled. Ranking by scheduling class within an efficiency class is worth 18% at 2 threads and 2-3% at 4 and 6. The set of performance cores, and so `AutoThreads`, is unchanged.
+- **Pooled multi-token forwards.** The session engine pools every layer for the confidence head, and that kept every multi-token forward (prefill, `</think>\n`, the three-token call closing) on the per-layer path: 20 pool runs, the caller pooling all probes serially in between. The batched team now pools: members mix the lanes of the tokens they combined, then split the probes after the layer barrier, each walking the tokens in order (bits equal to one thread's). Prefill −13.5% at 2 threads, −3 to −5% at 4 and 6.
+- **Two-token GEMV tails.** On this tier the managed two-token tile falls back to the three-instruction AVX2 dot: two tokens cost 2.5x one. Two passes of the EVEX block cost 2x (`needle bench` T=2: q_proj 10.33 → 7.92 µs, head 153 → 116 µs).
+- **Attention P·V.** Without VEX VNNI the attention runs the float path. The six-head value sums now take one 512-bit pass with 24 accumulators (same FMA chain per lane, same bits). `attention_group` 6 heads x 192 positions: 3.05 → 2.62 µs; decode `attention_core` 149.8 → 125.8 µs/token at 1 thread and 58.3 → 38.2 at 4.
+
+Where the time goes now (engine-only profile, golden, best of 9, µs/token): 1 thread 823 (qkvg 235, core 126, out 111, mlp 105, engram 73, logits 68); 4 threads 474 (mlp 93, qkvg 84, out 44, engram 40, core 38, logits 26). The end-to-end decode sits about 100 µs/token above that at 1 thread: the confidence pooling (47 µs/token when switched off as an experiment) and the forced tokens each call feeds without counting them (`</think>\n`, `<tool_call>`, the three-token closing).
+
+Small-T GEMV, 1 thread, best µs, T=1/2/3/4: q_proj 4.10/7.92/11.67/10.68, out_proj 5.38/10.58/15.54/14.24, head 57.7/116.0/173.4/156.0. T=1 is compute-bound (~108 GMAC/s; the 4-bit head pulls 54 GB/s at the same MAC rate, the 2-bit matrices 27 GB/s), so extra tokens do not ride free: T=4 costs 2.6x T=1. The T=4 pair tile runs at ~166 GMAC/s.
+
+Barriers at 4 threads: about 270 team barriers per decode token; two extra back-to-back barriers per layer cost 8-9 µs/token at 2, 4 and 6 threads (about 0.2 µs each). Barrier wait is 13%, 20% and 30% of thread time at 2, 4 and 6 threads; the longest waits follow the lead's serial phase after the hyper phi (mix, Sinkhorn, attention or engram prep) and the engram blend.
+
+Neutral or negative: moving the decode `PoolRow` out of that serial phase into the QKVG steal and dropping its barrier measured neutral on its own (it stays, as part of the pooling change, since it removes a barrier and dead code); non-lead members combining from their private stream measured within ±1% and was reverted; a serial MLP at 2 threads measured +4.4% decode and was rejected.
+
 ## 3. Engineering rules
 
 1. **No comments.** Names, types and data layout carry the meaning. A stranger should learn the domain, not the author's mood.
