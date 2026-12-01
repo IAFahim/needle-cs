@@ -189,6 +189,25 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Fact]
+    public void StreamingKeepsAtMostOneWindowOfAudio()
+    {
+        var stream = whistle.Stream("en");
+        stream.Process(Clip("test_long.wav"));
+        Assert.InRange(stream.BufferedSamples, 0, Needle.Whistle.MaxSeconds * 16000);
+    }
+
+    [Fact]
+    public void StreamingCommitsWordsThatLeaveTheWindow()
+    {
+        var pcm = Clip("test_long.wav");
+        var stream = whistle.Stream("en");
+        var first = stream.Process(pcm.AsSpan(0, 29 * 16000));
+        Assert.Empty(first.Words);
+        var second = stream.Process(pcm.AsSpan(29 * 16000, 5 * 16000));
+        Assert.StartsWith(first.Pending.Split(' ')[0], second.Text);
+    }
+
+    [Fact]
     public void ThreadCountDoesNotChangeTheTranscript()
     {
         using var single = new Whistle(model, 1);
