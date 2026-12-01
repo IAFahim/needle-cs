@@ -38,8 +38,8 @@ internal static class Topology
         if (Environment.GetEnvironmentVariable("NEEDLE_PIN") == "0") return Array.Empty<int>();
         return policy.Placement switch
         {
-            CorePlacement.PerformanceCores => Best(Cores(), onlyPerformance: true, policy.Threads),
-            CorePlacement.EfficiencyCores => Best(Cores(), onlyPerformance: false, policy.Threads),
+            CorePlacement.PerformanceCores => Best(Cores(), onlyPerformance: true, policy.Threads, OsThreads.AllowedLinuxCpus()),
+            CorePlacement.EfficiencyCores => Best(Cores(), onlyPerformance: false, policy.Threads, OsThreads.AllowedLinuxCpus()),
             CorePlacement.Explicit => ExplicitIds(policy.ExplicitCpus),
             _ => Array.Empty<int>(),
         };
@@ -49,7 +49,7 @@ internal static class Topology
     internal static int PhysicalPerformanceCores()
     {
         var count = 0;
-        foreach (var core in Allowed(Cores(), onlyPerformance: true))
+        foreach (var core in Allowed(Cores(), onlyPerformance: true, OsThreads.AllowedLinuxCpus()))
             if (core.SmtRank == 0) count++;
         return count;
     }
@@ -67,9 +67,8 @@ internal static class Topology
         return Array.Empty<CoreInfo>();
     }
 
-    static List<CoreInfo> Allowed(CoreInfo[] cores, bool onlyPerformance)
+    static List<CoreInfo> Allowed(CoreInfo[] cores, bool onlyPerformance, int[]? allowed)
     {
-        var allowed = OsThreads.AllowedLinuxCpus();
         var picked = new List<CoreInfo>(cores.Length);
         foreach (var core in cores)
         {
@@ -88,7 +87,7 @@ internal static class Topology
         return a.Id - b.Id;
     }
 
-    internal static int[] Best(CoreInfo[] cores, bool onlyPerformance, int count) => TakeBest(Allowed(cores, onlyPerformance), count);
+    internal static int[] Best(CoreInfo[] cores, bool onlyPerformance, int count, int[]? allowed) => TakeBest(Allowed(cores, onlyPerformance, allowed), count);
 
     static int[] TakeBest(List<CoreInfo> ordered, int count)
     {
