@@ -37,4 +37,22 @@ public sealed class ChunkParityTests : IDisposable
         }
         output.WriteLine("single-threaded T=1..5 chunk logits bit-identical to sequential singles");
     }
+
+    [Fact]
+    public unsafe void PooledConfidenceIsBitIdenticalAtEveryThreadCountAndChunk()
+    {
+        var ids = new int[90];
+        for (var i = 0; i < ids.Length; i++) ids[i] = 100 + (i * 37 % 400);
+        float[] reference = null!;
+        foreach (var (threads, chunk) in new[] { (1, 64), (2, 64), (3, 7), (4, 64), (4, 5), (6, 16) })
+        {
+            using var engine = new Engine(model, 512, chunk, threads) { Pooling = true };
+            engine.Feed(ids.AsSpan(0, 80), computeLogits: false);
+            for (var t = 80; t < ids.Length; t++) engine.Feed(ids.AsSpan(t, 1));
+            var pooled = new float[model.Confidence->Queries * model.Geometry.Dim + 1];
+            fixed (float* p = pooled) pooled[^1] = engine.ConfidenceLogit(p);
+            if (reference == null) reference = pooled;
+            else Assert.True(pooled.AsSpan().SequenceEqual(reference), $"threads {threads} chunk {chunk}: pooled confidence differs from one thread");
+        }
+    }
 }
