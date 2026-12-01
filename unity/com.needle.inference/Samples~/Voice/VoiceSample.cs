@@ -12,8 +12,8 @@ namespace Needle.Samples
         Whistle whistle;
         Model model;
         readonly PushToTalk talk = new PushToTalk();
-        readonly byte[] text = new byte[1024];
-        readonly WordSlice[] words = new WordSlice[32];
+        readonly byte[] text = new byte[4096];
+        readonly WordSlice[] words = new WordSlice[256];
         float[] clip;
         int head;
         bool held;

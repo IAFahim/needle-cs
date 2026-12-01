@@ -189,7 +189,7 @@ cmd_fresh_install() {
   cat > "$fresh/project/Packages/manifest.json" <<JSON
 {
   "dependencies": {
-    "com.needle.inference": "file:$fresh/com.needle.inference.tgz",
+    "com.needle.inference": "file:$(cygpath -m "$fresh/com.needle.inference.tgz" 2>/dev/null || echo "$fresh/com.needle.inference.tgz")",
     "com.unity.test-framework": "1.9.0"
   },
   "testables": ["com.needle.inference"]
