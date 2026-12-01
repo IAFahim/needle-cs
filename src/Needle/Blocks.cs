@@ -914,11 +914,12 @@ internal unsafe struct AttentionBatch
         {
             chunks = 1;
             var desiredTiles = Probabilities == null && tokens == 1 && threads > planGroups
-                ? Math.Clamp((threads + planGroups - 1) / planGroups, 1, group)
+                ? Math.Clamp((threads + planGroups - 1) / planGroups, 1, Math.Max(1, group / 2))
                 : 1;
             var minTiles = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
             var targetTiles = Math.Max(minTiles, desiredTiles);
             tileHeads = Math.Max(1, (group + targetTiles - 1) / targetTiles);
+            if (group % tileHeads == 1) tileHeads++;
             tilesPerGroup = (group + tileHeads - 1) / tileHeads;
         }
         if (chunks == 1 || partials == null || arrivals == null) return;

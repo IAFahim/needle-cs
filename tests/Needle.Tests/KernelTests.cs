@@ -244,6 +244,49 @@ public sealed unsafe class AttentionBatchTests
     }
 
     [Theory]
+    [InlineData(12, 2, 1)]
+    [InlineData(12, 2, 30)]
+    [InlineData(8, 2, 1)]
+    [InlineData(8, 2, 62)]
+    [InlineData(14, 2, 5)]
+    [InlineData(6, 2, 9)]
+    public void ShortRowsAreBitIdenticalAtEveryThreadCount(int heads, int kvHeads, int position)
+    {
+        var random = new Random(heads * 31 + position);
+        var queries = new sbyte[heads * 48];
+        var queryScales = new float[heads];
+        var keys = new sbyte[Capacity * kvHeads * 48];
+        var values = new sbyte[Capacity * kvHeads * 64];
+        var keyScales = new float[Capacity * kvHeads];
+        var valueScales = new float[Capacity * kvHeads];
+        for (var i = 0; i < queries.Length; i++) queries[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < keys.Length; i++) keys[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < values.Length; i++) values[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < queryScales.Length; i++) queryScales[i] = 0.3f + 0.05f * (i % 7);
+        for (var i = 0; i < keyScales.Length; i++) { keyScales[i] = 0.0003f * (1 + random.Next(4)); valueScales[i] = 0.003f * (1 + random.Next(4)); }
+        var expected = new float[heads * 64];
+        var actual = new float[heads * 64];
+        fixed (sbyte* q = queries, k = keys, v = values)
+        fixed (float* qs = queryScales, ks = keyScales, vs = valueScales, e = expected, a = actual)
+        {
+            for (var threads = 1; threads <= 16; threads++)
+            {
+                var batch = new AttentionBatch
+                {
+                    Queries = q, QueryScales = qs, Keys = k, KeyScales = ks, Values = v, ValueScales = vs, Output = threads == 1 ? e : a,
+                    Heads = heads, KvHeads = kvHeads, QkDim = 48, VDim = 64, Position = position, Capacity = Capacity,
+                };
+                batch.Plan(threads, 1, null, null);
+                for (var task = 0; task < batch.TeamTasks; task++) AttentionBatch.RunTask(&batch, task);
+                if (threads == 1) continue;
+                for (var i = 0; i < expected.Length; i++)
+                    Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
+                        $"threads {threads}: value {i} is {actual[i]:r}, {expected[i]:r} at 1 thread");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(0, 2)]
     [InlineData(1, 3)]
     [InlineData(2, 2)]
