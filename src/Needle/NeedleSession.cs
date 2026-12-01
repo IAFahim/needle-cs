@@ -927,6 +927,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         callTextLength = 0;
         var jump = options.JumpForward;
         var state = Grammar.Start(grammar.Program, route);
+        var candidateSinks = Grammar.CreateCandidateSinks<TSink>(grammar.Program);
         var logProbability = 0.0;
         var steps = 0;
         var buffer = stackalloc byte[256];
@@ -959,7 +960,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
             var cursor = &state;
             for (var b = 0; b < length; b++)
             {
-                if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink, candidateSinks)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                 if (record) callText[callTextLength++] = buffer[b];
                 if (sink.TryTakeCall(out var call) && stored < commands.Length) commands[stored++] = call;
             }
@@ -986,7 +987,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                     if (record && callTextLength + forcedLength > callText.Length) return Abandon(ReplyStatus.Failed, FailureReason.CallTextTooLong, progress);
                     for (var b = 0; b < forcedLength; b++)
                     {
-                        if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                        if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink, candidateSinks)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                         if (record) callText[callTextLength++] = buffer[b];
                         if (sink.TryTakeCall(out var forcedCall) && stored < commands.Length) commands[stored++] = forcedCall;
                     }
@@ -1019,7 +1020,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                         var draftCursor = &state;
                         for (var b = 0; b < draftLength; b++)
                         {
-                            if (!Grammar.Advance(grammar.Program, draftCursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                            if (!Grammar.Advance(grammar.Program, draftCursor, buffer[b], ref sink, candidateSinks)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                             if (record) callText[callTextLength++] = buffer[b];
                             if (sink.TryTakeCall(out var draftCall) && stored < commands.Length) commands[stored++] = draftCall;
                         }

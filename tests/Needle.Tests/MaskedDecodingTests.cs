@@ -117,9 +117,18 @@ public sealed unsafe class MaskedDecodingTests : IDisposable
         }
     }
 
-    struct EventCounter : Tools.IGrammarSink
+    struct EventCounter : Tools.ICallSink<int>
     {
         public int Tool, Property, StringBytes, NumberBytes, Enum, Bool, Null, Completed, Calls;
+        int taken;
+        public int CallCount => Calls;
+        public bool TryTakeCall(out int command)
+        {
+            command = NumberBytes;
+            if (taken == Calls) return false;
+            taken = Calls;
+            return true;
+        }
         public void ToolSelected(int tool) => Tool++;
         public void PropertySelected(int property) => Property++;
         public void StringByte(byte value) => StringBytes++;
@@ -147,6 +156,97 @@ public sealed unsafe class MaskedDecodingTests : IDisposable
             if (Grammar.Advance(program, &copy, (byte)b, ref probe)) count++;
         }
         return count;
+    }
+
+    [Fact]
+    public void TypedUnionDiscardsEventsFromRejectedCandidates()
+    {
+        var tools = new ToolSet("""
+            [{"name":"t","parameters":{"type":"object","properties":{"x":{"anyOf":[{"const":1},{"type":"number"}]}}}}]
+            """);
+        using var grammar = new Grammar(tools.Tools);
+        var state = Grammar.Start(grammar.Program);
+        var candidates = Grammar.CreateCandidateSinks<EventCounter>(grammar.Program);
+        var sink = new EventCounter();
+        foreach (var b in "[{\"name\":\"t\",\"arguments\":{\"x\":1.5}}]"u8)
+            Assert.True(Grammar.Advance(grammar.Program, &state, b, ref sink, candidates));
+        Assert.True(Grammar.Complete(state));
+        Assert.Equal(1, sink.Tool);
+        Assert.Equal(1, sink.Property);
+        Assert.Equal(0, sink.Enum);
+        Assert.Equal(3, sink.NumberBytes);
+        Assert.Equal(1, sink.Completed);
+        Assert.Equal(1, sink.Calls);
+    }
+
+    [Fact]
+    public void TypedReplayResolvesPropertyAliasesOnSurvivingUnionBranch()
+    {
+        var tools = new ToolSet("""
+            [{"name":"t","parameters":{"type":"object","properties":{"x":{"anyOf":[
+                {"type":"object","properties":{"other":{"type":"string"}},"required":["other"]},
+                {"type":"object","properties":{"camelCase":{"type":"integer"}},"required":["camelCase"]}
+            ]}}}}]
+            """);
+        using var grammar = new Grammar(tools.Tools);
+        var sink = new EventCounter();
+        var arguments = """{"x":{"camelCase":12}}"""u8;
+        var spans = new[] { new CallSpan(0, 0, arguments.Length) };
+        Span<int> commands = stackalloc int[1];
+        var stored = 0;
+        Assert.True(CallReplay.Replay(grammar.Program, tools.Aliases, arguments, spans, ref sink, commands, ref stored));
+        Assert.Equal(1, stored);
+        Assert.Equal(2, commands[0]);
+        Assert.Equal(2, sink.Property);
+    }
+
+    [Fact]
+    public void TokenMaskKeepsAllLiveUnionCandidates()
+    {
+        var tools = new ToolSet("""
+            [{"name":"t","parameters":{"type":"object","properties":{"x":{"anyOf":[{"const":"alpha"},{"const":"beta"}]}}}}]
+            """);
+        using var grammar = new Grammar(tools.Tools);
+        using var tokenizer = new Tokenizer(model);
+        using var trie = new TokenTrie(tokenizer, model.VocabSize);
+        var state = Grammar.Start(grammar.Program);
+        AdvancePrefix(grammar.Program, &state, "[{\"name\":\"t\",\"arguments\":{\"x\":\"");
+        Assert.Equal(1, state.Alternatives);
+        var mask = stackalloc uint[trie.Words];
+        trie.Allow(grammar.Program, state, mask);
+        var bytes = stackalloc byte[256];
+        for (var id = 0; id < model.VocabSize; id++)
+        {
+            var length = tokenizer.ConstraintBytes(id, bytes);
+            var copy = state;
+            var allowed = length > 0;
+            for (var i = 0; i < length && allowed; i++)
+                allowed = Grammar.Advance(grammar.Program, &copy, bytes[i]);
+            Assert.Equal(allowed, (mask[id / 32] & (1u << (id % 32))) != 0);
+        }
+    }
+
+    [Fact]
+    public void TokenMaskCacheSeparatesToolRoutes()
+    {
+        var tools = new ToolSet("""[{"name":"alpha"},{"name":"beta"}]""");
+        using var grammar = new Grammar(tools.Tools);
+        using var tokenizer = new Tokenizer(model);
+        using var trie = new TokenTrie(tokenizer, model.VocabSize);
+        var state = Grammar.Start(grammar.Program);
+        AdvancePrefix(grammar.Program, &state, "[");
+        var unrestricted = stackalloc uint[trie.Words];
+        trie.Allow(grammar.Program, state, unrestricted);
+        state = Grammar.Start(grammar.Program, 1);
+        AdvancePrefix(grammar.Program, &state, "[");
+        var routed = stackalloc uint[trie.Words];
+        trie.Allow(grammar.Program, state, routed);
+        Assert.False(new ReadOnlySpan<uint>(unrestricted, trie.Words).SequenceEqual(new ReadOnlySpan<uint>(routed, trie.Words)));
+
+        using var emptyTrie = new TokenTrie(tokenizer, model.VocabSize);
+        var expected = stackalloc uint[trie.Words];
+        emptyTrie.Allow(grammar.Program, state, expected);
+        Assert.True(new ReadOnlySpan<uint>(routed, trie.Words).SequenceEqual(new ReadOnlySpan<uint>(expected, trie.Words)));
     }
 
     [Fact]

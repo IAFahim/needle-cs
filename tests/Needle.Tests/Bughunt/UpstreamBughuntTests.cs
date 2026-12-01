@@ -237,14 +237,41 @@ public sealed unsafe class UpstreamBughuntTests
         Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":1.5}}]"));
     }
 
-    [Theory(Skip = "unfixed: a union commits to its first branch whose first byte fits, with no backtracking")]
+    [Theory]
     [InlineData("{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"a\"]},{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}},\"required\":[\"b\"]}]}", "{\"b\":1}")]
     [InlineData("{\"anyOf\":[{\"enum\":[\"auto\"]},{\"type\":\"string\"}]}", "\"manual\"")]
+    [InlineData("{\"anyOf\":[{\"type\":\"string\",\"minLength\":4},{\"type\":\"string\",\"maxLength\":2}]}", "\"ok\"")]
+    [InlineData("{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}}]}", "[true,false]")]
+    [InlineData("{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"common\":{\"type\":\"string\"},\"first\":{\"type\":\"integer\"}},\"required\":[\"common\",\"first\"]},{\"type\":\"object\",\"properties\":{\"common\":{\"type\":\"string\"},\"last\":{\"type\":\"integer\"}},\"required\":[\"common\",\"last\"]}]}", "{\"common\":\"same\",\"last\":2}")]
     public void AUnionAcceptsAValueOfItsLaterBranchThatSharesTheFirstByte(string schema, string value)
     {
         var set = new ToolSet("[" + Tool("t", "{\"x\":" + schema + "}") + "]");
         using var grammar = new Grammar(set.Tools);
         Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":" + value + "}}]"));
+    }
+
+    [Fact]
+    public void OverlappingUnionRejectsSchemasThatExceedTheActiveCandidateLimit()
+    {
+        var branches = string.Join(",", Enumerable.Range(0, 6).Select(i => "{\"const\":\"choice_" + i + "\"}"));
+        var groups = string.Join(",", Enumerable.Repeat("{\"anyOf\":[" + branches + "]}", 3));
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"anyOf\":[" + groups + "]}}") + "]");
+        Assert.Throws<NotSupportedException>(() => new Grammar(set.Tools).Dispose());
+    }
+
+    [Fact]
+    public void AnArrayUnionCannotSwitchBranchBetweenItems()
+    {
+        var set = new ToolSet("""
+            [{"name":"t","parameters":{"type":"object","properties":{"x":{"anyOf":[
+                {"type":"array","items":{"type":"integer"}},
+                {"type":"array","items":{"type":"boolean"}}
+            ]}}}}]
+            """);
+        using var grammar = new Grammar(set.Tools);
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[1,2]}}]"));
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[true,false]}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[1,false]}}]"));
     }
 
     struct ByteCollector : Tools.IGrammarSink

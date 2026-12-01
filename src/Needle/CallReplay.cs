@@ -62,24 +62,26 @@ internal static unsafe class CallReplay
         stored = 0;
         var state = Grammar.Start(program);
         var s = &state;
-        if (!Feed(program, s, (byte)'[', ref sink, commands, ref stored)) return false;
+        var candidates = Grammar.CreateCandidateSinks<TSink>(program);
+        if (!Feed(program, s, (byte)'[', ref sink, commands, ref stored, candidates)) return false;
         for (var k = 0; k < spans.Length; k++)
         {
             var span = spans[k];
-            if (k > 0 && !Feed(program, s, (byte)',', ref sink, commands, ref stored)) return false;
-            if (!Feed(program, s, NameHead, ref sink, commands, ref stored)) return false;
-            if (!Feed(program, s, aliases.ToolAlias(span.Tool), ref sink, commands, ref stored)) return false;
-            if (!Feed(program, s, ArgumentsHead, ref sink, commands, ref stored)) return false;
+            if (k > 0 && !Feed(program, s, (byte)',', ref sink, commands, ref stored, candidates)) return false;
+            if (!Feed(program, s, NameHead, ref sink, commands, ref stored, candidates)) return false;
+            if (!Feed(program, s, aliases.ToolAlias(span.Tool), ref sink, commands, ref stored, candidates)) return false;
+            if (!Feed(program, s, ArgumentsHead, ref sink, commands, ref stored, candidates)) return false;
             if (span.ArgumentsStart < 0 || span.ArgumentsLength < 0 || span.ArgumentsStart + span.ArgumentsLength > json.Length) return false;
-            if (!FeedArguments(program, s, aliases, span.Tool, json.Slice(span.ArgumentsStart, span.ArgumentsLength), ref sink, commands, ref stored)) return false;
-            if (!Feed(program, s, (byte)'}', ref sink, commands, ref stored)) return false;
+            if (!FeedArguments(program, s, aliases, span.Tool, json.Slice(span.ArgumentsStart, span.ArgumentsLength), ref sink, commands, ref stored, candidates)) return false;
+            if (!Feed(program, s, (byte)'}', ref sink, commands, ref stored, candidates)) return false;
         }
-        if (!Feed(program, s, (byte)']', ref sink, commands, ref stored)) return false;
+        if (!Feed(program, s, (byte)']', ref sink, commands, ref stored, candidates)) return false;
         return Grammar.Complete(state);
     }
 
     static bool FeedArguments<TSink, TCommand>(GrammarProgram* program, GrammarState* s, AliasTable aliases, int tool, ReadOnlySpan<byte> arguments,
-        ref TSink sink, Span<TCommand> commands, ref int stored)
+        ref TSink sink, Span<TCommand> commands, ref int stored,
+        GrammarCandidateSinks<TSink>? candidates)
         where TSink : struct, ICallSink<TCommand>
         where TCommand : struct
     {
@@ -87,48 +89,66 @@ internal static unsafe class CallReplay
         while (at < arguments.Length)
         {
             var c = arguments[at];
-            if (c == (byte)'"' && Grammar.AwaitsKey(program, s, out var first, out var count, out var used))
+            if (c == (byte)'"' && ExpectsObjectKey(program, s))
             {
                 var end = at + 1;
                 while (end < arguments.Length && arguments[end] != (byte)'"') end += arguments[end] == (byte)'\\' ? 2 : 1;
                 if (end >= arguments.Length) return false;
                 var key = arguments.Slice(at + 1, end - at - 1);
-                var name = key;
-                for (var p = 0; p < count; p++)
-                {
-                    if ((used >> p & 1) != 0) continue;
-                    var alias = Grammar.PropertyName(program, first + p);
-                    if (aliases.TryFindProperty(tool, alias, out var original) ? original.SequenceEqual(key) : alias.SequenceEqual(key))
-                    {
-                        name = alias;
-                        break;
-                    }
-                }
-                if (!Feed(program, s, (byte)'"', ref sink, commands, ref stored) || !Feed(program, s, name, ref sink, commands, ref stored) ||
-                    !Feed(program, s, (byte)'"', ref sink, commands, ref stored)) return false;
+                var name = ResolvePropertyName(program, s, aliases, tool, key);
+                if (!Feed(program, s, (byte)'"', ref sink, commands, ref stored, candidates) || !Feed(program, s, name, ref sink, commands, ref stored, candidates) ||
+                    !Feed(program, s, (byte)'"', ref sink, commands, ref stored, candidates)) return false;
                 at = end + 1;
                 continue;
             }
-            if (!Feed(program, s, c, ref sink, commands, ref stored)) return false;
+            if (!Feed(program, s, c, ref sink, commands, ref stored, candidates)) return false;
             at++;
         }
         return true;
     }
 
-    static bool Feed<TSink, TCommand>(GrammarProgram* program, GrammarState* s, ReadOnlySpan<byte> bytes, ref TSink sink, Span<TCommand> commands, ref int stored)
+    static bool ExpectsObjectKey(GrammarProgram* program, GrammarState* state)
+    {
+        if (Grammar.AwaitsKey(program, &state->Primary, out _, out _, out _)) return true;
+        for (var i = 0; i < state->Alternatives; i++)
+            if (Grammar.AwaitsKey(program, state->AlternativePaths + i, out _, out _, out _)) return true;
+        return false;
+    }
+
+    static ReadOnlySpan<byte> ResolvePropertyName(GrammarProgram* program, GrammarState* state, AliasTable aliases,
+        int tool, ReadOnlySpan<byte> original)
+    {
+        for (var path = -1; path < state->Alternatives; path++)
+        {
+            var cursor = path < 0 ? &state->Primary : state->AlternativePaths + path;
+            if (!Grammar.AwaitsKey(program, cursor, out var first, out var count, out var used)) continue;
+            for (var p = 0; p < count; p++)
+            {
+                if ((used >> p & 1) != 0) continue;
+                var alias = Grammar.PropertyName(program, first + p);
+                if (aliases.TryFindProperty(tool, alias, out var name) ? name.SequenceEqual(original) : alias.SequenceEqual(original))
+                    return alias;
+            }
+        }
+        return original;
+    }
+
+    static bool Feed<TSink, TCommand>(GrammarProgram* program, GrammarState* s, ReadOnlySpan<byte> bytes, ref TSink sink, Span<TCommand> commands, ref int stored,
+        GrammarCandidateSinks<TSink>? candidates)
         where TSink : struct, ICallSink<TCommand>
         where TCommand : struct
     {
         for (var i = 0; i < bytes.Length; i++)
-            if (!Feed(program, s, bytes[i], ref sink, commands, ref stored)) return false;
+            if (!Feed(program, s, bytes[i], ref sink, commands, ref stored, candidates)) return false;
         return true;
     }
 
-    static bool Feed<TSink, TCommand>(GrammarProgram* program, GrammarState* s, byte value, ref TSink sink, Span<TCommand> commands, ref int stored)
+    static bool Feed<TSink, TCommand>(GrammarProgram* program, GrammarState* s, byte value, ref TSink sink, Span<TCommand> commands, ref int stored,
+        GrammarCandidateSinks<TSink>? candidates)
         where TSink : struct, ICallSink<TCommand>
         where TCommand : struct
     {
-        if (!Grammar.Advance(program, s, value, ref sink)) return false;
+        if (!Grammar.Advance(program, s, value, ref sink, candidates)) return false;
         if (sink.TryTakeCall(out var call) && stored < commands.Length) commands[stored++] = call;
         return true;
     }
