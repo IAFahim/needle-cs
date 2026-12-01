@@ -284,6 +284,25 @@ public sealed unsafe class PoolTests
     }
 
     [Fact]
+    public void WindowsPlacementPrefersTheHigherSchedulingClassWithinAnEfficiencyClass()
+    {
+        const int record = 32;
+        var buffer = new byte[12 * record];
+        for (var lp = 0; lp < 12; lp++)
+        {
+            var at = lp * record;
+            BitConverter.GetBytes(record).CopyTo(buffer, at);
+            BitConverter.GetBytes(256 + lp).CopyTo(buffer, at + 8);
+            buffer[at + 14] = (byte)lp;
+            buffer[at + 15] = (byte)(lp & ~1);
+            buffer[at + 20] = (byte)(lp / 2 is 0 or 4 ? 1 : 0);
+        }
+        var cores = Topology.ParseWindowsCpuSets(buffer);
+        Assert.Equal(new[] { 256, 264, 258, 260 }, Topology.Best(cores, onlyPerformance: true, 4, allowed: null));
+        Assert.Equal(6, Array.FindAll(cores, c => c.Performance && c.SmtRank == 0).Length);
+    }
+
+    [Fact]
     public void SpinBudgetsStayAtTheirMeasuredDefaults()
     {
         Assert.Equal(300, ThreadPolicy.DefaultSpinMicroseconds);

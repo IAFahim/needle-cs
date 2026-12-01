@@ -28,6 +28,7 @@ internal static class Topology
     const int WindowsCpuSetIdOffset = 8;
     const int WindowsCoreIndexOffset = 15;
     const int WindowsEfficiencyClassOffset = 18;
+    const int WindowsSchedulingClassOffset = 20;
     const int WindowsMinimumRecordSize = 24;
 
     static CoreInfo[]? discovered;
@@ -37,8 +38,8 @@ internal static class Topology
         if (Environment.GetEnvironmentVariable("NEEDLE_PIN") == "0") return Array.Empty<int>();
         return policy.Placement switch
         {
-            CorePlacement.PerformanceCores => TakeBest(Allowed(Cores(), onlyPerformance: true), policy.Threads),
-            CorePlacement.EfficiencyCores => TakeBest(Allowed(Cores(), onlyPerformance: false), policy.Threads),
+            CorePlacement.PerformanceCores => Best(Cores(), onlyPerformance: true, policy.Threads, OsThreads.AllowedLinuxCpus()),
+            CorePlacement.EfficiencyCores => Best(Cores(), onlyPerformance: false, policy.Threads, OsThreads.AllowedLinuxCpus()),
             CorePlacement.Explicit => ExplicitIds(policy.ExplicitCpus),
             _ => Array.Empty<int>(),
         };
@@ -48,7 +49,7 @@ internal static class Topology
     internal static int PhysicalPerformanceCores()
     {
         var count = 0;
-        foreach (var core in Allowed(Cores(), onlyPerformance: true))
+        foreach (var core in Allowed(Cores(), onlyPerformance: true, OsThreads.AllowedLinuxCpus()))
             if (core.SmtRank == 0) count++;
         return count;
     }
@@ -66,9 +67,8 @@ internal static class Topology
         return Array.Empty<CoreInfo>();
     }
 
-    static List<CoreInfo> Allowed(CoreInfo[] cores, bool onlyPerformance)
+    static List<CoreInfo> Allowed(CoreInfo[] cores, bool onlyPerformance, int[]? allowed)
     {
-        var allowed = OsThreads.AllowedLinuxCpus();
         var picked = new List<CoreInfo>(cores.Length);
         foreach (var core in cores)
         {
@@ -86,6 +86,8 @@ internal static class Topology
         if (a.Strength != b.Strength) return a.Strength > b.Strength ? -1 : 1;
         return a.Id - b.Id;
     }
+
+    internal static int[] Best(CoreInfo[] cores, bool onlyPerformance, int count, int[]? allowed) => TakeBest(Allowed(cores, onlyPerformance, allowed), count);
 
     static int[] TakeBest(List<CoreInfo> ordered, int count)
     {
@@ -160,16 +162,19 @@ internal static class Topology
         return floor;
     }
 
-    static CoreInfo[] DiscoverWindows()
+    static CoreInfo[] DiscoverWindows() =>
+        OsThreads.TryReadWindowsCpuSets(out var buffer) ? ParseWindowsCpuSets(buffer) : Array.Empty<CoreInfo>();
+
+    internal static CoreInfo[] ParseWindowsCpuSets(byte[] buffer)
     {
-        if (!OsThreads.TryReadWindowsCpuSets(out var buffer)) return Array.Empty<CoreInfo>();
-        var records = new List<(int Id, int Core, byte Efficiency)>();
+        var records = new List<(int Id, int Core, byte Efficiency, byte Scheduling)>();
         for (var offset = 0; offset + WindowsMinimumRecordSize <= buffer.Length;)
         {
             var size = BitConverter.ToInt32(buffer, offset);
             if (size < WindowsMinimumRecordSize || offset + size > buffer.Length) break;
             if (BitConverter.ToInt32(buffer, offset + 4) == WindowsCpuSetRecordType)
-                records.Add((BitConverter.ToInt32(buffer, offset + WindowsCpuSetIdOffset), buffer[offset + WindowsCoreIndexOffset], buffer[offset + WindowsEfficiencyClassOffset]));
+                records.Add((BitConverter.ToInt32(buffer, offset + WindowsCpuSetIdOffset), buffer[offset + WindowsCoreIndexOffset],
+                    buffer[offset + WindowsEfficiencyClassOffset], buffer[offset + WindowsSchedulingClassOffset]));
             offset += size;
         }
         var best = 0;
@@ -180,7 +185,7 @@ internal static class Topology
         {
             seen.TryGetValue(records[i].Core, out var rank);
             seen[records[i].Core] = rank + 1;
-            cores[i] = new CoreInfo(records[i].Id, rank, records[i].Efficiency, records[i].Efficiency == best);
+            cores[i] = new CoreInfo(records[i].Id, rank, (uint)records[i].Efficiency << 8 | records[i].Scheduling, records[i].Efficiency == best);
         }
         return cores;
     }

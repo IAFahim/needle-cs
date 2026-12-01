@@ -92,7 +92,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     /// <summary>The most tokens one forward pass takes; <see cref="Feed"/> walks a longer input in chunks of this size.</summary>
     public int ChunkSize => chunk;
-    float* poolMax, poolSum, poolAcc, cell;
+    float* poolMax, poolSum, poolAcc, poolCells, cell;
     bool pooling;
     CrossMemory cross;
     readonly int slotCount;
@@ -201,6 +201,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         poolRows = model.Confidence != null ? (g.Layers + 1) * model.Confidence->Probes : 0;
         var poolFloats = poolRows * (dim + 2);
         cell = arena.Take<float>((nuint)dim);
+        poolCells = poolRows > 0 ? arena.Take<float>((nuint)(chunk * dim)) : null;
         var stateFloats = (nuint)(g.Layers * historyPerLayer + g.SiteCount * EngramHistory * dim + 2 + poolFloats);
         stateBytes = stateFloats * sizeof(float);
         state = arena.Take<float>(stateFloats);
@@ -275,18 +276,41 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     void PoolTokens(int row, int count, bool initial)
     {
-        var head = model.Confidence;
+        var probes = model.Confidence->Probes;
+        if (poolPending)
+            for (var p = 0; p < probes; p++) RestorePoolRow(row * probes + p);
+        for (var t = 0; t < count; t++)
+            PoolStream(model.Confidence, stream + (long)t * streamWidth, row, initial, poolMax, poolSum, poolAcc);
+    }
+
+    [SkipLocalsInit]
+    static void PoolStream(ProbeHead* head, float* s, int row, bool initial, float* poolMax, float* poolSum, float* poolAcc)
+    {
+        var dim = head->Dim;
+        var cell = stackalloc float[dim];
+        if (initial) Buffer.MemoryCopy(s, cell, dim * 4, dim * 4);
+        else Ops.Mix4(s, dim, 0.25f, 0.25f, 0.25f, 0.25f, cell);
+        PoolCells(head, cell, dim, row, 1, 0, 1, poolMax, poolSum, poolAcc);
+    }
+
+    static void MixCells(float* stream, float* cells, int count, int dim, int member, int members)
+    {
+        Shard(count, member, members, out var first, out var share);
+        for (var t = first; t < first + share; t++)
+            Ops.Mix4(stream + (long)t * Lanes * dim, dim, 0.25f, 0.25f, 0.25f, 0.25f, cells + (long)t * dim);
+    }
+
+    static void PoolCells(ProbeHead* head, float* cells, int cellStride, int row, int count, int firstProbe, int probeStep, float* poolMax, float* poolSum, float* poolAcc)
+    {
         var probes = head->Probes;
+        var dim = head->Dim;
         var inverseRoot = 1f / MathF.Sqrt(dim);
         for (var t = 0; t < count; t++)
         {
-            var s = stream + (long)t * streamWidth;
-            if (initial) Buffer.MemoryCopy(s, cell, dim * 4, dim * 4);
-            else Ops.Mix4(s, dim, 0.25f, 0.25f, 0.25f, 0.25f, cell);
-            for (var p = 0; p < probes; p++)
+            var cell = cells + (long)t * cellStride;
+            for (var p = firstProbe; p < probes; p += probeStep)
             {
                 var index = row * probes + p;
-                if (poolPending && t == 0) RestorePoolRow(index);
                 var score = Ops.Dot(cell, head->ProbeVectors + (long)index * dim, dim) * inverseRoot;
                 var acc = poolAcc + (long)index * dim;
                 if (score > poolMax[index])
@@ -570,8 +594,9 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             historyPending = false;
             return;
         }
-        if (count > 1 && cross.Frames == 0 && Observer == null && !pooling)
+        if (count > 1 && cross.Frames == 0 && Observer == null)
         {
+            if (pooling) RestorePool();
             RunBatchTeam(position, count, wantLogits);
             historyPending = false;
             return;
@@ -721,8 +746,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         public float* PoolMax;
         public float* PoolSum;
         public float* PoolAcc;
-        public float* Cell;
-        public float InverseRootDim;
+        public float* PoolCells;
         public CrossWeights* CrossLayers;
         public CrossMemory Cross;
         public float* Alignment;
@@ -803,8 +827,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         PoolMax = poolMax,
         PoolSum = poolSum,
         PoolAcc = poolAcc,
-        Cell = cell,
-        InverseRootDim = 1f / MathF.Sqrt(dim),
+        PoolCells = poolCells,
         CrossLayers = cross.Frames > 0 ? model.Audio->Cross : null,
         Cross = cross,
         Alignment = Alignment,
@@ -926,14 +949,21 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             lj.QkvLive = job.QkvLive + (long)l * job.HistoryPerLayer;
             lj.EngramLive = job.EngramLive + (long)sIdx * EngramHistory * dim;
             lj.Mlp = &job.Blocks[l].Mlp;
+            if (job.Confidence != null)
+            {
+                if (l == 0) PoolCells(job.Confidence, lj.Stream, Lanes * dim, 0, job.Count, member, members, job.PoolMax, job.PoolSum, job.PoolAcc);
+                else PoolCells(job.Confidence, job.PoolCells, dim, l, job.Count, member, members, job.PoolMax, job.PoolSum, job.PoolAcc);
+            }
             ExecuteLayerBody(in lj, member, members, job.StealCursors);
+            if (job.Confidence != null) MixCells(lj.Next, job.PoolCells, job.Count, dim, member, members);
             Pool.Barrier(lj.Barrier);
         }
+        var finalStream = (layers & 1) == 0 ? job.Stream : job.Next;
+        if (job.Confidence != null) PoolCells(job.Confidence, job.PoolCells, dim, layers, job.Count, member, members, job.PoolMax, job.PoolSum, job.PoolAcc);
         if (job.WantLogits != 0)
         {
             if (member == 0)
             {
-                var finalStream = (layers & 1) == 0 ? job.Stream : job.Next;
                 PrepareHeadVectors(finalStream + (long)(job.Count - 1) * Lanes * dim, job.FinalNorm, dim, job.Scratch, job.HeadAct);
                 job.StealCursors[80] = 0;
             }
@@ -996,14 +1026,13 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             var qkvLive = job.QkvLive + (long)l * job.HistoryPerLayer;
             var site = g.SiteOf(l);
             var hasEngram = site >= 0;
-            if (parallelPool && l > 0) Pool.Barrier(job.Barrier);
             if (splitHyper)
             {
 #if NEEDLE_SIMD
                 if (splitPrepare)
                 {
                     // With a serial MLP only the lead holds the new stream: wait for its combine.
-                    if (!parallelMlp && !parallelPool && l > 0) Pool.Barrier(job.Barrier);
+                    if (!parallelMlp && l > 0) Pool.Barrier(job.Barrier);
                     var source = l == 0 || member == lead || !parallelMlp ? s : privateStream;
                     Ops.RmsStats(source, streamWidth, out var inverse, out var rawPeak);
                     var act = job.StreamAct.Slice(0);
@@ -1033,8 +1062,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                     job.StealCursors[112] = 0;
                     PrepareMixAndPrep(w, ref job, l, site, hasEngram, s, hpre, mixLogits);
                 }
-                else if (parallelPool && member == members - 1)
-                    PoolRow(ref job, s, l, l == 0);
             }
             else if (member == lead)
             {
@@ -1069,8 +1096,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 job.Clock.Lap(Stage.HyperPhi);
                 PrepareMixAndPrep(w, ref job, l, site, hasEngram, s, hpre, mixLogits);
             }
-            else if (parallelPool && member == members - 1)
-                PoolRow(ref job, s, l, l == 0);
             Pool.Barrier(job.Barrier);
             if (hasEngram)
             {
@@ -1107,6 +1132,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             qkvg.Add(w->K, job.KRaw + (ConvTaps - 1) * kWidth, kWidth);
             qkvg.Add(w->V, job.VRaw + (ConvTaps - 1) * vWidth, vWidth);
             qkvg.Add(w->Gate, job.GateOut, g.OutputWidth);
+            if (parallelPool && member == members - 1) PoolRow(ref job, s, l, l == 0);
             MatMulBatch.RunSteal(&qkvg, job.StealCursors + 16, member, members);
             if (member == lead) job.Clock.Lap(Stage.AttentionQkvg);
             Pool.Barrier(job.Barrier);
@@ -1388,34 +1414,8 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         }
     }
 
-    static void PoolRow(ref DecodeJob job, float* s, int row, bool initial)
-    {
-        var head = job.Confidence;
-        var dim = job.Geometry.Dim;
-        var probes = head->Probes;
-        var cell = job.Cell;
-        if (initial) Buffer.MemoryCopy(s, cell, dim * 4, dim * 4);
-        else Ops.Mix4(s, dim, 0.25f, 0.25f, 0.25f, 0.25f, cell);
-        for (var p = 0; p < probes; p++)
-        {
-            var index = row * probes + p;
-            var score = Ops.Dot(cell, head->ProbeVectors + (long)index * dim, dim) * job.InverseRootDim;
-            var acc = job.PoolAcc + (long)index * dim;
-            if (score > job.PoolMax[index])
-            {
-                var rescale = MathF.Exp(job.PoolMax[index] - score);
-                job.PoolSum[index] = job.PoolSum[index] * rescale + 1f;
-                Ops.ScaleAdd(acc, rescale, cell, 1f, dim);
-                job.PoolMax[index] = score;
-            }
-            else
-            {
-                var weight = MathF.Exp(score - job.PoolMax[index]);
-                job.PoolSum[index] += weight;
-                Ops.AddScaled(acc, cell, weight, dim);
-            }
-        }
-    }
+    static void PoolRow(ref DecodeJob job, float* s, int row, bool initial) =>
+        PoolStream(job.Confidence, s, row, initial, job.PoolMax, job.PoolSum, job.PoolAcc);
 
     static void TapsHead(float* taps, int stride, float* h0, float* h1, float* h2, float* dst, float* live0, float* live1, int n)
     {
