@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Needle.Tools;
@@ -222,8 +223,9 @@ public sealed unsafe class ApiBughuntTests
         var directory = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
         while (directory != null && !System.IO.File.Exists(System.IO.Path.Combine(directory.FullName, "src", "Needle.Cli", "Needle.Cli.csproj")))
             directory = directory.Parent;
-        var cli = System.IO.Path.Combine(directory!.FullName, "src", "Needle.Cli", "bin", "Release", "net10.0", "needle.dll");
-        Assert.True(System.IO.File.Exists(cli), "build the CLI first: dotnet build src/Needle.Cli -c Release");
+        var configuration = typeof(ApiBughuntTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        var cli = System.IO.Path.Combine(directory!.FullName, "src", "Needle.Cli", "bin", configuration, "net10.0", "needle.dll");
+        Assert.True(System.IO.File.Exists(cli), $"Could not find the CLI built for the test suite at {cli}");
         var start = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardError = true, RedirectStandardOutput = true };
         start.ArgumentList.Add(cli);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);

@@ -275,6 +275,8 @@ public sealed unsafe class AttentionBatchTests
     [InlineData(8, 2, 62)]
     [InlineData(14, 2, 5)]
     [InlineData(6, 2, 9)]
+    [InlineData(62, 2, 1)]
+    [InlineData(62, 2, 62)]
     public void ShortRowsAreBitIdenticalAtEveryThreadCount(int heads, int kvHeads, int position)
     {
         var random = new Random(heads * 31 + position);
@@ -302,6 +304,12 @@ public sealed unsafe class AttentionBatchTests
                     Heads = heads, KvHeads = kvHeads, QkDim = 48, VDim = 64, Position = position, Capacity = Capacity,
                 };
                 batch.Plan(threads, 1, null, null);
+                if (threads == 1)
+                {
+                    var group = heads / kvHeads;
+                    var minimumTiles = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
+                    Assert.Equal(kvHeads * minimumTiles, batch.TeamTasks);
+                }
                 for (var task = 0; task < batch.TeamTasks; task++) AttentionBatch.RunTask(&batch, task);
                 if (threads == 1) continue;
                 for (var i = 0; i < expected.Length; i++)

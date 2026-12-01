@@ -197,6 +197,30 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Fact]
+    public void StreamingOversizedChunkAllocatesOnlyForTheRetainedWindow()
+    {
+        const int windowSamples = Needle.Whistle.MaxSeconds * Wav.SampleRate;
+        var silence = new float[windowSamples * 3];
+        var single = whistle.Stream("en");
+        var oversized = whistle.Stream("en");
+        _ = whistle.Stream("en").Process(silence.AsSpan(0, windowSamples));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var one = single.Process(silence.AsSpan(0, windowSamples));
+        var windowBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var three = oversized.Process(silence);
+        var oversizedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(one.Text, three.Text);
+        Assert.Equal(one.Pending, three.Pending);
+        Assert.Equal(one.Received * 3, three.Received);
+        Assert.Equal(windowSamples, oversized.BufferedSamples);
+        Assert.True(oversizedBytes <= windowBytes + 4096, $"one window allocated {windowBytes} bytes, oversized chunk allocated {oversizedBytes}");
+    }
+
+    [Fact]
     public void StreamingCommitsWordsThatLeaveTheWindow()
     {
         var pcm = Clip("test_long.wav");
