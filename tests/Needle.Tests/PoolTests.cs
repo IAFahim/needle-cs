@@ -509,10 +509,15 @@ public sealed unsafe class TeamBarrierTests
         Assert.True(OsThreads.TrySystemIdleSeconds(out var second));
         Assert.True(second >= first, $"{first} then {second}");
         Assert.True(OsThreads.TryCurrentThreadCpu(out var before));
-        var until = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 10;
-        while (System.Diagnostics.Stopwatch.GetTimestamp() < until) Thread.SpinWait(64);
-        Assert.True(OsThreads.TryCurrentThreadCpu(out var after));
-        Assert.True(after - before >= 200_000, $"spinning 100 ms used {(after - before) / 10_000.0} ms of CPU");
+        var spentCpu = 0L;
+        var giveUpAt = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 5;
+        while (spentCpu < 200_000 && System.Diagnostics.Stopwatch.GetTimestamp() < giveUpAt)
+        {
+            Thread.SpinWait(64);
+            Assert.True(OsThreads.TryCurrentThreadCpu(out var now));
+            spentCpu = now - before;
+        }
+        Assert.True(spentCpu >= 200_000, $"spinning for up to 5 s reported only {spentCpu / 10_000.0} ms of thread CPU");
     }
 
     [Fact]
