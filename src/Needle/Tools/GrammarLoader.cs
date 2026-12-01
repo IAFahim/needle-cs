@@ -24,6 +24,12 @@ internal static unsafe class GrammarLoader
         program->Root = root;
         program->ToolCount = toolCount;
         program->Serial = Grammar.NextSerial();
+        try { program->MaxPaths = Grammar.CountPaths(program, nodes.Length / Kind.Fields); }
+        catch
+        {
+            Free(program);
+            throw;
+        }
         return program;
     }
 

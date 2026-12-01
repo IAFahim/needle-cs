@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Needle;
@@ -156,14 +157,20 @@ internal sealed unsafe class TokenTrie : IDisposable
         }
         fixed (GrammarState* start = &state)
         {
+            if (start->Alternatives != 0)
+            {
+                Mem.Clear(mask, (nuint)maskWords * 4);
+                Walk(g, start, mask);
+                return;
+            }
             var top = start->Frames + start->Depth - 1;
             var node = g->Nodes + top->Node * Kind.Fields;
             var freeString = node[0] == Kind.Str && top->Phase == 1 && node[1] < 0;
-            GrammarState keyState;
+            Unsafe.SkipInit(out GrammarState keyState);
             var keyPtr = start;
             if (freeString)
             {
-                keyState = *start;
+                GrammarState.Copy(start, &keyState);
                 var kTop = keyState.Frames + keyState.Depth - 1;
                 var minChars = Math.Max(0, node[2]);
                 if (kTop->Aux > minChars) kTop->Aux = minChars;
@@ -182,7 +189,8 @@ internal sealed unsafe class TokenTrie : IDisposable
                 Buffer.MemoryCopy(safeMask, mask, maskBytes, maskBytes);
                 for (var i = 0; i < specialCount; i++)
                 {
-                    var copy = *keyPtr;
+                    Unsafe.SkipInit(out GrammarState copy);
+                    GrammarState.Copy(keyPtr, &copy);
                     var probe = new Tools.NoSink();
                     var ok = true;
                     for (var b = 0; b < specialLength[i] && ok; b++) ok = Grammar.Advance(g, &copy, specialBytes[i][b], ref probe);
@@ -211,6 +219,7 @@ internal sealed unsafe class TokenTrie : IDisposable
         var hash = 1469598103934665603ul;
         hash = (hash ^ (ulong)(nuint)g) * 1099511628211ul;
         hash = (hash ^ (ulong)(uint)depth) * 1099511628211ul;
+        hash = (hash ^ state->Primary.Route) * 1099511628211ul;
         var frames = (ulong*)state->Frames;
         for (var i = 0; i < depth * 3; i++) hash = (hash ^ frames[i]) * 1099511628211ul;
         return hash;
@@ -229,7 +238,7 @@ internal sealed unsafe class TokenTrie : IDisposable
         var states = walkStates;
         var nodes = stackalloc int[MaxTokenBytes + 1];
         var cursors = stackalloc int[MaxTokenBytes + 1];
-        states[0] = *start;
+        GrammarState.Copy(start, states);
         nodes[0] = 0;
         cursors[0] = 0;
         var depth = 0;
@@ -240,7 +249,7 @@ internal sealed unsafe class TokenTrie : IDisposable
             if (index >= edgeCount[node] || depth + 1 >= MaxTokenBytes) { depth--; continue; }
             cursors[depth]++;
             var edge = edgeStart[node] + index;
-            states[depth + 1] = states[depth];
+            GrammarState.Copy(states + depth, states + depth + 1);
             var sink = new Tools.NoSink();
             if (!Grammar.Advance(g, &states[depth + 1], edgeByte[edge], ref sink)) continue;
             var child = edgeNode[edge];

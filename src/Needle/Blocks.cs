@@ -1037,8 +1037,6 @@ internal unsafe struct AttentionBatch
         var group = b->Heads / b->KvHeads;
         var token = task / (b->KvHeads * b->tilesPerGroup);
         var kv = task / b->tilesPerGroup % b->KvHeads;
-        // Distribute the remainder across tiles so each stays within MaxTileHeads
-        // and splitting a multi-head group cannot leave a one-head tail.
         var tile = task % b->tilesPerGroup;
         var width = group / b->tilesPerGroup;
         var wider = group % b->tilesPerGroup;

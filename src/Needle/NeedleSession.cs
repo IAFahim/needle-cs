@@ -208,6 +208,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
     Engine? embedder;
     ToolSet active;
     Grammar grammar;
+    object? candidateSinks;
     bool turnOne = true;
     readonly int[] specHistory;
     readonly uint* specMasks;
@@ -914,6 +915,16 @@ public sealed unsafe partial class NeedleSession : IDisposable
         return flags;
     }
 
+    GrammarCandidateSinks<TSink>? CandidateSinks<TSink>() where TSink : struct, Tools.IGrammarSink
+    {
+        var paths = grammar.Program->MaxPaths;
+        if (paths <= 1) return null;
+        if (candidateSinks is GrammarCandidateSinks<TSink> cached && cached.Current.Length >= paths) return cached;
+        var created = new GrammarCandidateSinks<TSink>(paths);
+        candidateSinks = created;
+        return created;
+    }
+
     Reply GenerateCallsTyped<TSink, TCommand>(ref TurnProgress progress, Span<TCommand> commands, ref TSink sink)
         where TSink : struct, Tools.ICallSink<TCommand>
         where TCommand : struct
@@ -927,6 +938,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         callTextLength = 0;
         var jump = options.JumpForward;
         var state = Grammar.Start(grammar.Program, route);
+        var candidates = CandidateSinks<TSink>();
         var logProbability = 0.0;
         var steps = 0;
         var buffer = stackalloc byte[256];
@@ -959,7 +971,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
             var cursor = &state;
             for (var b = 0; b < length; b++)
             {
-                if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink, candidates)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                 if (record) callText[callTextLength++] = buffer[b];
                 if (sink.TryTakeCall(out var call) && stored < commands.Length) commands[stored++] = call;
             }
@@ -986,7 +998,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                     if (record && callTextLength + forcedLength > callText.Length) return Abandon(ReplyStatus.Failed, FailureReason.CallTextTooLong, progress);
                     for (var b = 0; b < forcedLength; b++)
                     {
-                        if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                        if (!Grammar.Advance(grammar.Program, cursor, buffer[b], ref sink, candidates)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                         if (record) callText[callTextLength++] = buffer[b];
                         if (sink.TryTakeCall(out var forcedCall) && stored < commands.Length) commands[stored++] = forcedCall;
                     }
@@ -1019,7 +1031,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                         var draftCursor = &state;
                         for (var b = 0; b < draftLength; b++)
                         {
-                            if (!Grammar.Advance(grammar.Program, draftCursor, buffer[b], ref sink)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
+                            if (!Grammar.Advance(grammar.Program, draftCursor, buffer[b], ref sink, candidates)) return Abandon(ReplyStatus.Failed, FailureReason.GrammarRejectedToken, progress);
                             if (record) callText[callTextLength++] = buffer[b];
                             if (sink.TryTakeCall(out var draftCall) && stored < commands.Length) commands[stored++] = draftCall;
                         }
@@ -1069,7 +1081,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         {
             lastRepair = CallReplay.Repair(grammar.Program, allTools.Aliases, repairPlan!, repairScratch!, repairRequest!, repairHistory!, repairToday,
                 new ReadOnlySpan<byte>(callText, 0, callTextLength), restored, keyScratch, callSpans, in before, ref sink, commands, ref stored,
-                out restoredCallCount, out restoredLength, out var repairFailure);
+                out restoredCallCount, out restoredLength, out var repairFailure, candidates);
             progress.Flags |= ToFlags(lastRepair);
             if (repairFailure != FailureReason.None) return Failed(repairFailure, progress);
         }
