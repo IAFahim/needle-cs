@@ -218,7 +218,8 @@ public sealed class SpeechTests : IDisposable
         Assert.Equal(one.Pending, three.Pending);
         Assert.Equal(one.Received * 3, three.Received);
         Assert.Equal(windowSamples, oversized.BufferedSamples);
-        Assert.True(oversizedBytes <= windowBytes + 4096, $"one window allocated {windowBytes} bytes, oversized chunk allocated {oversizedBytes}");
+        const int oneWindowOfSampleBytes = windowSamples * sizeof(float);
+        Assert.True(oversizedBytes - windowBytes < oneWindowOfSampleBytes / 16, $"one window allocated {windowBytes} bytes, oversized chunk allocated {oversizedBytes}");
     }
 
     [Fact]
