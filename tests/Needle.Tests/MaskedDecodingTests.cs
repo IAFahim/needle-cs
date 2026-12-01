@@ -200,6 +200,43 @@ public sealed unsafe class MaskedDecodingTests : IDisposable
         Assert.Equal(2, sink.Property);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void TypedCallsThroughAnOverlappingUnionAllocateNothingOnceWarm(bool jumpForward, bool promptLookup)
+    {
+        const string tools = """
+            [{"name":"get_weather","description":"Current weather for a city.","parameters":{"type":"object","properties":{"city":{"anyOf":[{"const":"Lagos"},{"type":"string"}]}},"required":["city"]}}]
+            """;
+        var options = new NeedleOptions { Threads = 1, AutoDate = false, JumpForward = jumpForward, PromptLookup = promptLookup };
+        using var session = new NeedleSession(model, tools, options);
+        var query = "what's it like in Lagos right now?"u8.ToArray();
+        var calls = new byte[512];
+        var json = session.Complete(query, calls, new byte[512], new byte[512]);
+        Assert.Equal(ReplyStatus.Called, json.Status);
+        Assert.Equal("[{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Lagos\"}}]", Encoding.UTF8.GetString(calls, 0, json.Utf8Length));
+        var commands = new int[4];
+        for (var round = 0; round < 3; round++)
+        {
+            session.Reset();
+            var warm = new EventCounter();
+            Assert.Equal(ReplyStatus.Called, session.Complete(query, commands.AsSpan(), ref warm).Status);
+        }
+        session.Reset();
+        var sink = new EventCounter();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var reply = session.Complete(query, commands.AsSpan(), ref sink);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(ReplyStatus.Called, reply.Status);
+        Assert.Equal(1, sink.Calls);
+        Assert.Equal(1, sink.Tool);
+        Assert.Equal(1, sink.Property);
+        Assert.Equal(1, sink.Enum);
+        Assert.Equal(0, sink.StringBytes);
+        Assert.Equal(0, allocated);
+    }
+
     [Fact]
     public void TokenMaskKeepsAllLiveUnionCandidates()
     {

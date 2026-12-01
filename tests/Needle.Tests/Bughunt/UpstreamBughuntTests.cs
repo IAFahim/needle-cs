@@ -274,6 +274,49 @@ public sealed unsafe class UpstreamBughuntTests
         Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[1,false]}}]"));
     }
 
+    [Fact]
+    public void OneOfKeepsEveryBranchThatSharesTheFirstByteLikeAnyOf()
+    {
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"oneOf\":[{\"enum\":[\"auto\"]},{\"type\":\"string\",\"maxLength\":6}]}}") + "]");
+        using var grammar = new Grammar(set.Tools);
+        Assert.Equal(2, grammar.Program->MaxPaths);
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"auto\"}}]"));
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"manual\"}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"automatic\"}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":7}}]"));
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public void ParametersThatAreAUnionOfObjectsAreRejectedByName(string keyword)
+    {
+        var set = new ToolSet("[{\"name\":\"pick\",\"parameters\":{\"" + keyword + "\":[{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}},{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}}}]}}]");
+        var error = Assert.Throws<NotSupportedException>(() => new Grammar(set.Tools).Dispose());
+        Assert.Contains("'pick'", error.Message);
+    }
+
+    [Fact]
+    public void PrecompiledTablesCountTheSameAlternativesAsTheCompiler()
+    {
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"anyOf\":[{\"const\":\"a\"},{\"const\":\"b\"},{\"type\":\"string\"}]}}") + "]");
+        using var grammar = new Grammar(set.Tools);
+        var g = grammar.Program;
+        var lengths = grammar.TableLengths;
+        var loaded = GrammarLoader.Load(new ReadOnlySpan<int>(g->Nodes, lengths.Nodes), new ReadOnlySpan<int>(g->Properties, lengths.Properties),
+            new ReadOnlySpan<int>(g->Literals, lengths.Literals), new ReadOnlySpan<int>(g->Unions, lengths.Unions),
+            new ReadOnlySpan<int>(g->Tools, lengths.Tools), new ReadOnlySpan<byte>(g->Bytes, lengths.Bytes), g->Root, g->ToolCount);
+        try
+        {
+            Assert.Equal(3, g->MaxPaths);
+            Assert.Equal(g->MaxPaths, loaded->MaxPaths);
+        }
+        finally
+        {
+            GrammarLoader.Free(loaded);
+        }
+    }
+
     struct ByteCollector : Tools.IGrammarSink
     {
         public List<byte> Bytes;

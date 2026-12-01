@@ -121,6 +121,8 @@ internal sealed unsafe class Grammar : IDisposable
         foreach (var tool in toolSchemas)
         {
             var parameters = tool.Get("parameters") ?? JsonValue.Object(new List<KeyValuePair<string, JsonValue>>());
+            if (parameters.Get("properties") == null && (parameters.Get("anyOf") ?? parameters.Get("oneOf")) != null)
+                throw new NotSupportedException($"Tool '{tool.GetString("name")}' declares its parameters as anyOf or oneOf; parameters must be one object schema with properties.");
             arguments.Add(CompileObject(parameters, forceObject: true));
         }
         var first = tools.Count / 4;
@@ -147,7 +149,7 @@ internal sealed unsafe class Grammar : IDisposable
         Program->Root = root;
         Program->ToolCount = toolSchemas.Count;
         Program->Serial = NextSerial();
-        try { Program->MaxPaths = CountPaths(Program, arguments, nodes.Count / Kind.Fields); }
+        try { Program->MaxPaths = CountPaths(Program, nodes.Count / Kind.Fields); }
         catch
         {
             Dispose();
@@ -231,10 +233,8 @@ internal sealed unsafe class Grammar : IDisposable
         if (schema.Kind != JsonKind.Object) return Kind.AnyNode;
         if (schema.Get("enum") is { Kind: JsonKind.Array } options && options.Items.Count > 0) return CompileEnum(options.Items);
         if (schema.Get("const") is { } constant) return CompileEnum(new List<JsonValue> { constant });
-        var anyOf = schema.Get("anyOf");
-        var branches = anyOf ?? schema.Get("oneOf");
-        if (branches is { Kind: JsonKind.Array } && branches.Items.Count is > 0 and <= 16)
-            return CompileUnion(branches.Items.ConvertAll(Compile), firstMatchOnly: anyOf == null);
+        var branches = schema.Get("anyOf") ?? schema.Get("oneOf");
+        if (branches is { Kind: JsonKind.Array } && branches.Items.Count is > 0 and <= 16) return CompileUnion(branches.Items.ConvertAll(Compile));
         var type = schema.Get("type");
         if (type is { Kind: JsonKind.Array })
         {
@@ -277,20 +277,22 @@ internal sealed unsafe class Grammar : IDisposable
         return AddNode(Kind.Enum, values.Count, first, 0, 0);
     }
 
-    int CompileUnion(List<int> branches, bool firstMatchOnly = false)
+    int CompileUnion(List<int> branches)
     {
         if (branches.Contains(Kind.NumNode)) branches.RemoveAll(b => b == Kind.IntNode);
         if (branches.Count == 1) return branches[0];
         var first = unions.Count;
         unions.AddRange(branches);
-        return AddNode(Kind.Union, branches.Count, first, firstMatchOnly ? 1 : 0, 0);
+        return AddNode(Kind.Union, branches.Count, first, 0, 0);
     }
 
-    static int CountPaths(GrammarProgram* program, List<int> arguments, int nodeCount)
+    internal static int CountPaths(GrammarProgram* program, int nodeCount)
     {
         var widths = new int[nodeCount];
         var width = 1;
-        foreach (var node in arguments) width = Math.Max(width, CountPaths(program, node, widths));
+        var root = program->Nodes + program->Root * Kind.Fields;
+        for (var tool = 0; tool < root[1]; tool++)
+            width = Math.Max(width, CountPaths(program, program->Tools[(root[2] + tool) * 4 + 2], widths));
         if (width > GrammarState.MaxPaths)
             throw new NotSupportedException($"Tool schema needs more than {GrammarState.MaxPaths} simultaneous grammar alternatives.");
         return width;
@@ -310,11 +312,7 @@ internal sealed unsafe class Grammar : IDisposable
                 for (var i = 0; i < n[1]; i++)
                     width = Math.Max(width, CountPaths(g, g->Properties[(n[2] + i) * 4 + 2], widths));
                 break;
-            case Kind.Union when n[3] != 0:
-                for (var i = 0; i < n[1]; i++) width = Math.Max(width, CountPaths(g, g->Unions[n[2] + i], widths));
-                break;
             case Kind.Union:
-                // Only alternatives that can start with the same byte can be live at the same time.
                 for (var b = 0; b < 256 && width <= GrammarState.MaxPaths; b++)
                 {
                     var total = 0;
@@ -978,7 +976,6 @@ internal sealed unsafe class Grammar : IDisposable
             if (!FirstByteOk(g, branch, c)) continue;
             if (chosen >= 0) return Fork;
             chosen = branch;
-            if (n[3] != 0) break;
         }
         if (chosen < 0) return Reject;
         *f = new Frame { Node = chosen };

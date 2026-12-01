@@ -18,7 +18,7 @@ internal static unsafe class CallReplay
     public static RepairOutcome Repair<TSink, TCommand>(GrammarProgram* program, AliasTable aliases, RepairPlan plan, RepairScratch scratch,
         RepairText request, RepairText history, DateTime? today, ReadOnlySpan<byte> callText, byte[] restored, Span<byte> keyScratch,
         Span<CallSpan> spans, in TSink before, ref TSink sink, Span<TCommand> commands, ref int stored, out int callCount, out int restoredLength,
-        out FailureReason failure)
+        out FailureReason failure, GrammarCandidateSinks<TSink>? candidates = null)
         where TSink : struct, ICallSink<TCommand>
         where TCommand : struct
     {
@@ -39,7 +39,7 @@ internal static unsafe class CallReplay
         if ((outcome & Rewrites) == 0) return outcome;
         // Apply only reports a rewrite once the repaired calls, spans and count are in place.
         sink = before;
-        if (!Replay(program, aliases, new ReadOnlySpan<byte>(restored, 0, restoredLength), spans[..callCount], ref sink, commands, ref stored))
+        if (!Replay(program, aliases, new ReadOnlySpan<byte>(restored, 0, restoredLength), spans[..callCount], ref sink, commands, ref stored, candidates))
             failure = FailureReason.MalformedCalls;
         return outcome;
     }
@@ -55,14 +55,14 @@ internal static unsafe class CallReplay
     // the grammar into the sink. Tool names come from the span's tool index; property keys are matched against the
     // aliases of the object the grammar is in, so a name reused at two depths finds the right alias at each.
     public static bool Replay<TSink, TCommand>(GrammarProgram* program, AliasTable aliases, ReadOnlySpan<byte> json, ReadOnlySpan<CallSpan> spans,
-        ref TSink sink, Span<TCommand> commands, ref int stored)
+        ref TSink sink, Span<TCommand> commands, ref int stored, GrammarCandidateSinks<TSink>? candidates = null)
         where TSink : struct, ICallSink<TCommand>
         where TCommand : struct
     {
         stored = 0;
         var state = Grammar.Start(program);
         var s = &state;
-        var candidates = Grammar.CreateCandidateSinks<TSink>(program);
+        candidates ??= Grammar.CreateCandidateSinks<TSink>(program);
         if (!Feed(program, s, (byte)'[', ref sink, commands, ref stored, candidates)) return false;
         for (var k = 0; k < spans.Length; k++)
         {

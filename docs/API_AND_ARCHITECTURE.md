@@ -64,6 +64,7 @@ flowchart LR
 
 3. **Byte-Level Pushdown Grammar & Constrained Decoding (`Grammar.cs`, `TokenTrie.cs`, `NeedleSession.cs`)**
    - Tool definitions (JSON schemas or `[NeedleTools]` interfaces) compile into an integer bytecode automaton (`GrammarProgram`, max stack depth `GrammarState.MaxDepth = 16`).
+   - Schema contract: a tool's `parameters` is one object schema with `properties` (a `parameters` that is only an `anyOf` or `oneOf` is rejected with `NotSupportedException` naming the tool). Inside it, `anyOf` and `oneOf` both compile to a union of up to 16 branches. Branches that share a first byte stay live together until the bytes rule them out, up to `GrammarState.MaxPaths = 16` paths at once (a schema that could need more is rejected when it compiles). `oneOf` does not check that exactly one branch matches, the same as llama.cpp's schema converter. A `parameters` object with both `properties` and `anyOf` or `oneOf` compiles its properties and ignores the union.
    - `TokenTrie` holds the entire tokenizer byte trie plus a **64-slot mask cache** (`MaskCacheSlots = 64`) keyed by grammar state. At each decode step, `trie.Allow(...)` computes a bitmask over vocabulary IDs:
      - When `allowed <= 256` (`SparseHeadThreshold`), `Engine.LogitsForRows` evaluates **only the valid logit rows** instead of the full vocabulary matrix.
      - With `NeedleOptions.JumpForward = true`, chains where `allowed == 1` advance up to `MaxJumpChunk = 512` tokens in a single prefill chunk without redundant sampling steps.
