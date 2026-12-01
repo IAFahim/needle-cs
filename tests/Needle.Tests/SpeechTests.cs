@@ -204,6 +204,7 @@ public sealed class SpeechTests : IDisposable
         var single = whistle.Stream("en");
         var oversized = whistle.Stream("en");
         _ = whistle.Stream("en").Process(silence.AsSpan(0, windowSamples));
+        _ = whistle.Stream("en").Process(silence);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         var one = single.Process(silence.AsSpan(0, windowSamples));
