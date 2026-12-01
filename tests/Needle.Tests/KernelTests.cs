@@ -140,6 +140,31 @@ public sealed unsafe class AttentionTileTests
             Check(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, capture, expectedOutput, expectedProbabilities, actualScores, actualOutput, actualProbabilities, 2);
     }
 
+#if NEEDLE_SIMD
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(45)]
+    public void WideSixHeadValuesMatchAvx2BitForBit(int count)
+    {
+        if (!Simd.Wide) return;
+        var random = new Random(count);
+        var values = stackalloc sbyte[Positions * 2 * 64];
+        for (var i = 0; i < Positions * 2 * 64; i++) values[i] = (sbyte)random.Next(-127, 128);
+        var scores = stackalloc float[Attention.ScoreFloats(count)];
+        for (var i = 0; i < count * 8; i++) scores[i] = (float)random.NextDouble();
+        var inverse = stackalloc float[8];
+        for (var h = 0; h < 8; h++) inverse[h] = 0.5f + 0.1f * h;
+        var narrow = stackalloc float[6 * 64];
+        var wide = stackalloc float[6 * 64];
+        var tile = new AttentionTile { Heads = 6, Values = values + 64, ValueStride = 128, First = 0, Count = count, Scores = scores, Output = narrow };
+        for (var dim = 0; dim < 64; dim += 16) Attention.AccumulateFloatSix(tile, inverse, dim);
+        tile.Output = wide;
+        Attention.AccumulateFloatSixWide(tile, inverse);
+        for (var i = 0; i < 6 * 64; i++) Assert.Equal(narrow[i], wide[i]);
+    }
+#endif
+
     static AttentionTile Tile(
         sbyte* queries, float* queryScales, int heads, sbyte* keys, float* keyScales, sbyte* values, float* valueScales,
         int kvHeads, int kv, int first, int count, float* scores, float* output, float* probabilities) => new()
@@ -661,7 +686,7 @@ public sealed unsafe class HadamardMlpTests : IDisposable
     [Fact]
     public void WideKroneckerProductMatchesAvx2BitForBit()
     {
-        if (!HadamardMlp.Wide) return;
+        if (!Simd.Wide) return;
         var random = new Random(8);
         var z = Allocate(1024, random, 1f);
         var left = Allocate(1024, random, 1f);

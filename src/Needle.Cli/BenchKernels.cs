@@ -83,6 +83,7 @@ internal static unsafe class BenchKernels
             foreach (var tokens in PrepareTokenCounts)
                 Add(Prepare(cols, bits, tokens));
         Add(Mlp(model));
+        foreach (var positions in new[] { 32, 96, 192 }) Add(AttentionGroup(model, positions));
         Add(SinkhornNormalize());
         Add(ChannelRoundTrip());
         foreach (var row in Vocabulary(model.VocabSize)) Add(row);
@@ -205,6 +206,44 @@ internal static unsafe class BenchKernels
         Mem.Free(residual);
         Mem.Free(scratch);
         return new KernelRow("hadamard_mlp_apply", $"{rows}x{cols} one token", 1, 1, spread, 0, 3.0 * rows * cols * (rows + cols));
+    }
+
+    static KernelRow AttentionGroup(Model model, int positions)
+    {
+        var g = model.Geometry;
+        var group = g.Heads / g.KvHeads;
+        var keyStride = g.KvHeads * g.QkDim;
+        var valueStride = g.KvHeads * g.VDim;
+        var queries = (sbyte*)Mem.Alloc((nuint)(group * g.QkDim));
+        var keys = (sbyte*)Mem.Alloc((nuint)(positions * keyStride));
+        var values = (sbyte*)Mem.Alloc((nuint)(positions * valueStride));
+        var queryScales = (float*)Mem.Alloc((nuint)group * sizeof(float));
+        var keyScales = (float*)Mem.Alloc((nuint)(positions * g.KvHeads) * sizeof(float));
+        var valueScales = (float*)Mem.Alloc((nuint)(positions * g.KvHeads) * sizeof(float));
+        var scores = (float*)Mem.Alloc((nuint)Attention.ScoreFloats(positions) * sizeof(float));
+        var output = (float*)Mem.Alloc((nuint)(group * g.VDim) * sizeof(float));
+        for (var i = 0; i < group * g.QkDim; i++) queries[i] = (sbyte)(i * 37 % 255 - 127);
+        for (var i = 0; i < positions * keyStride; i++) keys[i] = (sbyte)(i * 53 % 255 - 127);
+        for (var i = 0; i < positions * valueStride; i++) values[i] = (sbyte)(i * 29 % 255 - 127);
+        for (var i = 0; i < group; i++) queryScales[i] = 0.01f + i * 0.001f;
+        for (var i = 0; i < positions * g.KvHeads; i++) { keyScales[i] = 0.02f + (i % 7) * 0.001f; valueScales[i] = 0.03f + (i % 5) * 0.001f; }
+        var tile = new AttentionTile
+        {
+            Queries = queries, QueryScales = queryScales, Heads = group,
+            Keys = keys, KeyScales = keyScales, Values = values, ValueScales = valueScales,
+            KeyStride = keyStride, ValueStride = valueStride, ScaleStride = g.KvHeads,
+            First = 0, Count = positions, Scores = scores, Output = output,
+        };
+        var spread = BenchTiming.NanosecondsPerCall(() => Attention.Run(tile));
+        Mem.Free(queries);
+        Mem.Free(keys);
+        Mem.Free(values);
+        Mem.Free(queryScales);
+        Mem.Free(keyScales);
+        Mem.Free(valueScales);
+        Mem.Free(scores);
+        Mem.Free(output);
+        return new KernelRow("attention_group", $"{group} heads x {positions} positions", 1, 1, spread, 0, (double)group * positions * (g.QkDim + g.VDim));
     }
 
     static KernelRow SinkhornNormalize()

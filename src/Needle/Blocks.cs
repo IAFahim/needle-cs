@@ -420,6 +420,7 @@ internal static unsafe class Attention
             Avx.Store(scores + s * Lanes, Avx.Multiply(Avx.LoadVector256(scores + s * Lanes), Vector256.Create(valueScales[(long)s * tile.ScaleStride])));
         if (tile.Heads == MaxTileHeads)
         {
+            if (Simd.Wide) { AccumulateFloatSixWide(tile, inverse); return; }
             for (var firstDim = 0; firstDim < VDim; firstDim += 16)
                 AccumulateFloatSix(tile, inverse, firstDim);
             return;
@@ -434,7 +435,7 @@ internal static unsafe class Attention
                 }
     }
 
-    static void AccumulateFloatSix(in AttentionTile tile, float* inverse, int firstDim)
+    internal static void AccumulateFloatSix(in AttentionTile tile, float* inverse, int firstDim)
     {
         var a00 = Vector256<float>.Zero;
         var a01 = a00;
@@ -484,6 +485,95 @@ internal static unsafe class Attention
         StoreScaledPair(output + 3 * VDim, a30, a31, inverse[3]);
         StoreScaledPair(output + 4 * VDim, a40, a41, inverse[4]);
         StoreScaledPair(output + 5 * VDim, a50, a51, inverse[5]);
+    }
+
+    internal static void AccumulateFloatSixWide(in AttentionTile tile, float* inverse)
+    {
+        var a00 = Vector512<float>.Zero;
+        var a01 = a00;
+        var a02 = a00;
+        var a03 = a00;
+        var a10 = a00;
+        var a11 = a00;
+        var a12 = a00;
+        var a13 = a00;
+        var a20 = a00;
+        var a21 = a00;
+        var a22 = a00;
+        var a23 = a00;
+        var a30 = a00;
+        var a31 = a00;
+        var a32 = a00;
+        var a33 = a00;
+        var a40 = a00;
+        var a41 = a00;
+        var a42 = a00;
+        var a43 = a00;
+        var a50 = a00;
+        var a51 = a00;
+        var a52 = a00;
+        var a53 = a00;
+        var count = tile.Count;
+        var rows = tile.Values + (long)tile.First * tile.ValueStride;
+        var rowStride = tile.ValueStride;
+        var weights = tile.Scores;
+        for (var s = 0; s < count; s++)
+        {
+            var row = rows + (long)s * rowStride;
+            Sse.Prefetch0(row + 4 * rowStride);
+            var v0 = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Sse2.LoadVector128(row)));
+            var v1 = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Sse2.LoadVector128(row + 16)));
+            var v2 = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Sse2.LoadVector128(row + 32)));
+            var v3 = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Sse2.LoadVector128(row + 48)));
+            var w = weights + s * Lanes;
+            var w0 = Vector512.Create(w[0]);
+            a00 = Avx512F.FusedMultiplyAdd(w0, v0, a00);
+            a01 = Avx512F.FusedMultiplyAdd(w0, v1, a01);
+            a02 = Avx512F.FusedMultiplyAdd(w0, v2, a02);
+            a03 = Avx512F.FusedMultiplyAdd(w0, v3, a03);
+            var w1 = Vector512.Create(w[1]);
+            a10 = Avx512F.FusedMultiplyAdd(w1, v0, a10);
+            a11 = Avx512F.FusedMultiplyAdd(w1, v1, a11);
+            a12 = Avx512F.FusedMultiplyAdd(w1, v2, a12);
+            a13 = Avx512F.FusedMultiplyAdd(w1, v3, a13);
+            var w2 = Vector512.Create(w[2]);
+            a20 = Avx512F.FusedMultiplyAdd(w2, v0, a20);
+            a21 = Avx512F.FusedMultiplyAdd(w2, v1, a21);
+            a22 = Avx512F.FusedMultiplyAdd(w2, v2, a22);
+            a23 = Avx512F.FusedMultiplyAdd(w2, v3, a23);
+            var w3 = Vector512.Create(w[3]);
+            a30 = Avx512F.FusedMultiplyAdd(w3, v0, a30);
+            a31 = Avx512F.FusedMultiplyAdd(w3, v1, a31);
+            a32 = Avx512F.FusedMultiplyAdd(w3, v2, a32);
+            a33 = Avx512F.FusedMultiplyAdd(w3, v3, a33);
+            var w4 = Vector512.Create(w[4]);
+            a40 = Avx512F.FusedMultiplyAdd(w4, v0, a40);
+            a41 = Avx512F.FusedMultiplyAdd(w4, v1, a41);
+            a42 = Avx512F.FusedMultiplyAdd(w4, v2, a42);
+            a43 = Avx512F.FusedMultiplyAdd(w4, v3, a43);
+            var w5 = Vector512.Create(w[5]);
+            a50 = Avx512F.FusedMultiplyAdd(w5, v0, a50);
+            a51 = Avx512F.FusedMultiplyAdd(w5, v1, a51);
+            a52 = Avx512F.FusedMultiplyAdd(w5, v2, a52);
+            a53 = Avx512F.FusedMultiplyAdd(w5, v3, a53);
+        }
+        var output = tile.Output;
+        StoreScaledWide(output, a00, a01, a02, a03, inverse[0]);
+        StoreScaledWide(output + VDim, a10, a11, a12, a13, inverse[1]);
+        StoreScaledWide(output + 2 * VDim, a20, a21, a22, a23, inverse[2]);
+        StoreScaledWide(output + 3 * VDim, a30, a31, a32, a33, inverse[3]);
+        StoreScaledWide(output + 4 * VDim, a40, a41, a42, a43, inverse[4]);
+        StoreScaledWide(output + 5 * VDim, a50, a51, a52, a53, inverse[5]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void StoreScaledWide(float* output, Vector512<float> a0, Vector512<float> a1, Vector512<float> a2, Vector512<float> a3, float factor)
+    {
+        var scale = Vector512.Create(factor);
+        Avx512F.Store(output, Avx512F.Multiply(a0, scale));
+        Avx512F.Store(output + 16, Avx512F.Multiply(a1, scale));
+        Avx512F.Store(output + 32, Avx512F.Multiply(a2, scale));
+        Avx512F.Store(output + 48, Avx512F.Multiply(a3, scale));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1361,8 +1451,6 @@ internal static unsafe class HadamardMlp
     }
 
 #if NEEDLE_SIMD
-    public static readonly bool Wide = Simd.UseAvx && Avx512F.IsSupported && Vector512.IsHardwareAccelerated && Environment.GetEnvironmentVariable("NEEDLE_NOAVX512") == null;
-
     [System.Runtime.CompilerServices.SkipLocalsInit]
     public static void KronAvx512(float* z, int activeRows, float* left, float* right, int rows, int cols, int resultRows, float* result) =>
         KronAvx512Range(z, activeRows, left, right, rows, cols, 0, resultRows, result);
@@ -1467,7 +1555,7 @@ internal static unsafe class HadamardMlp
         if (!Blocked(rows, cols)) { Scalar.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
-        if (Wide && cols % 32 == 0) { KronAvx512(z, activeRows, left, right, rows, cols, resultRows, result); return; }
+        if (Simd.Wide && cols % 32 == 0) { KronAvx512(z, activeRows, left, right, rows, cols, resultRows, result); return; }
         KronAvx2Range(z, activeRows, left, right, rows, cols, 0, resultRows, result, tileScratch);
 #endif
     }
@@ -1476,7 +1564,7 @@ internal static unsafe class HadamardMlp
     {
         if (rowStart >= rowEnd) return;
 #if NEEDLE_SIMD
-        if (Wide && cols % 32 == 0) { KronAvx512Range(z, activeRows, left, right, rows, cols, rowStart, rowEnd, result); return; }
+        if (Simd.Wide && cols % 32 == 0) { KronAvx512Range(z, activeRows, left, right, rows, cols, rowStart, rowEnd, result); return; }
         KronAvx2Range(z, activeRows, left, right, rows, cols, rowStart, rowEnd, result, tileScratch);
 #endif
     }
