@@ -518,19 +518,16 @@ public sealed unsafe class TeamBarrierTests
     [Fact]
     public void AdaptiveTeamFollowsTheCheapestSize()
     {
-        // Isolate the timing-based policy from the host load and vCPU count.
         var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
         using var pool = new Pool(policy, sampleSystemIdle: false);
         var barrier = stackalloc TeamBarrier[1];
         var context = new StallContext { Barrier = barrier, Stall = 1 };
-        // A stalled worker makes all parallel sizes slower than the caller alone.
         for (var run = 0; run < 400 && pool.SettledTeamMembers != 1; run++)
         {
             context.Members = pool.TeamMembers;
             pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
         }
         Assert.Equal(1, pool.SettledTeamMembers);
-        // Without the stall, work halves at each doubling of the team.
         context.Stall = 0;
         for (var run = 0; run < 600 && pool.SettledTeamMembers != 4; run++)
         {
