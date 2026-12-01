@@ -518,25 +518,23 @@ public sealed unsafe class TeamBarrierTests
     [Fact]
     public void AdaptiveTeamFollowsTheCheapestSize()
     {
-        using var pool = new Pool(ThreadPolicy.Default.WithThreads(4));
+        var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
+        using var pool = new Pool(policy, sampleSystemIdle: false);
         var barrier = stackalloc TeamBarrier[1];
         var context = new StallContext { Barrier = barrier, Stall = 1 };
-        // Work that halves with each doubling of the team, plus a stall whenever workers take part:
-        // one member wins (4 ms against 7 ms and 6 ms).
-        for (var run = 0; run < 400 && pool.TeamMembers != 1; run++)
+        for (var run = 0; run < 400 && pool.SettledTeamMembers != 1; run++)
         {
             context.Members = pool.TeamMembers;
             pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
         }
-        Assert.Equal(1, pool.TeamMembers);
-        // Without the stall the full team wins again (1 ms against 2 ms and 4 ms).
+        Assert.Equal(1, pool.SettledTeamMembers);
         context.Stall = 0;
-        for (var run = 0; run < 600 && pool.TeamMembers != 4; run++)
+        for (var run = 0; run < 600 && pool.SettledTeamMembers != 4; run++)
         {
             context.Members = pool.TeamMembers;
             pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
         }
-        Assert.Equal(4, pool.TeamMembers);
+        Assert.Equal(4, pool.SettledTeamMembers);
     }
 
     struct StallContext
@@ -549,8 +547,8 @@ public sealed unsafe class TeamBarrierTests
     static void SplitWork(void* context, int member)
     {
         var state = (StallContext*)context;
-        Thread.Sleep(4 / state->Members);
-        if (state->Stall != 0 && state->Members > 1 && member == state->Members - 1) Thread.Sleep(5);
+        Thread.Sleep(16 / state->Members);
+        if (state->Stall != 0 && state->Members > 1 && member == state->Members - 1) Thread.Sleep(16);
         Pool.Barrier(state->Barrier);
     }
 }

@@ -940,7 +940,7 @@ internal unsafe struct AttentionBatch
     public int Heads, KvHeads, QkDim, VDim, Position, Window, Capacity, Frames;
     float* partials;
     int* arrivals;
-    int tileHeads, tilesPerGroup, chunks, planGroups;
+    int tilesPerGroup, chunks, planGroups;
 
     // A decode row whose context reaches SplitFrom positions is split into a fixed number of position chunks,
     // merged in chunk order, so the softmax sums in the same order at every thread count. The count is the
@@ -994,24 +994,12 @@ internal unsafe struct AttentionBatch
                 longest = Math.Max(longest, count);
             }
         var chunkByPos = splittable && (tokens > 1 || longest >= SplitFrom);
-        if (chunkByPos)
-        {
-            tilesPerGroup = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
-            tileHeads = (group + tilesPerGroup - 1) / tilesPerGroup;
-            chunks = tilesPerGroup == 1 && rowsSplit && longest >= SplitFrom ? SplitChunks(KvHeads) : 1;
-        }
-        else
-        {
-            chunks = 1;
-            var desiredTiles = Probabilities == null && tokens == 1 && threads > planGroups
-                ? Math.Clamp((threads + planGroups - 1) / planGroups, 1, Math.Max(1, group / 2))
-                : 1;
-            var minTiles = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
-            var targetTiles = Math.Max(minTiles, desiredTiles);
-            tileHeads = Math.Max(1, (group + targetTiles - 1) / targetTiles);
-            if (group % tileHeads == 1) tileHeads++;
-            tilesPerGroup = (group + tileHeads - 1) / tileHeads;
-        }
+        var minTiles = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
+        var desiredTiles = !chunkByPos && Probabilities == null && tokens == 1 && threads > planGroups
+            ? Math.Clamp((threads + planGroups - 1) / planGroups, 1, Math.Max(1, group / 2))
+            : 1;
+        tilesPerGroup = Math.Max(minTiles, desiredTiles);
+        chunks = chunkByPos && tilesPerGroup == 1 && rowsSplit && longest >= SplitFrom ? SplitChunks(KvHeads) : 1;
         if (chunks == 1 || partials == null || arrivals == null) return;
         this.partials = partials;
         this.arrivals = arrivals;
@@ -1049,8 +1037,13 @@ internal unsafe struct AttentionBatch
         var group = b->Heads / b->KvHeads;
         var token = task / (b->KvHeads * b->tilesPerGroup);
         var kv = task / b->tilesPerGroup % b->KvHeads;
-        var firstHead = kv * group + task % b->tilesPerGroup * b->tileHeads;
-        var countHeads = Math.Min(b->tileHeads, (kv + 1) * group - firstHead);
+        // Distribute the remainder across tiles so each stays within MaxTileHeads
+        // and splitting a multi-head group cannot leave a one-head tail.
+        var tile = task % b->tilesPerGroup;
+        var width = group / b->tilesPerGroup;
+        var wider = group % b->tilesPerGroup;
+        var firstHead = kv * group + tile * width + Math.Min(tile, wider);
+        var countHeads = width + (tile < wider ? 1 : 0);
         b->Span(token, out var first, out var count);
         var scores = stackalloc float[Attention.ScoreFloats(count)];
         var work = b->Tile(token, kv, firstHead, countHeads, first, count, scores);

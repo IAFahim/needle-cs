@@ -694,19 +694,35 @@ public sealed class WhistleStream
 
     public StreamStep Process(ReadOnlySpan<float> chunk)
     {
-        buffer.AddRange(chunk.ToArray());
         received += chunk.Length / (double)Wav.SampleRate;
-        return Pass(final: false);
+        const int windowSamples = Whistle.MaxSeconds * Wav.SampleRate;
+        var skip = Math.Max(0, chunk.Length - windowSamples);
+        chunk = chunk.Slice(skip);
+        var drop = Math.Max(0, buffer.Count - (windowSamples - chunk.Length));
+        var expired = new List<Word>();
+        if (drop != 0 || skip != 0)
+        {
+            buffer.RemoveRange(0, drop);
+            bufferStart += ((long)drop + skip) / (double)Wav.SampleRate;
+            var gone = 0;
+            while (gone < previous.Count && previous[gone].End <= bufferStart) gone++;
+            for (var i = 0; i < gone; i++) expired.Add(previous[i]);
+            previous.RemoveRange(0, gone);
+        }
+        var needed = buffer.Count + chunk.Length;
+        if (buffer.Capacity < needed)
+            buffer.Capacity = Math.Min(windowSamples, Math.Max(needed, buffer.Capacity * 2));
+        foreach (var sample in chunk) buffer.Add(sample);
+        return Pass(final: false, expired);
     }
 
-    public StreamStep Stop() => Pass(final: true);
+    public StreamStep Stop() => Pass(final: true, new List<Word>());
 
     internal int BufferedSamples => buffer.Count;
 
-    StreamStep Pass(bool final)
+    StreamStep Pass(bool final, List<Word> committed)
     {
         var started = Stopwatch.GetTimestamp();
-        var expired = DropExpired();
         var result = whistle.Transcribe(buffer.ToArray(), language ?? detected, keywords, true);
         detected ??= result.Language;
         var words = new List<Word>();
@@ -727,22 +743,8 @@ public sealed class WhistleStream
             previous = pending;
         }
         else previous = words;
-        var committed = expired;
         committed.AddRange(settled);
         var text = string.Join(" ", committed.ConvertAll(w => w.Text));
         return new StreamStep(text, committed, string.Join(" ", pending.ConvertAll(w => w.Text)), result.Language ?? detected, received, (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency);
-    }
-
-    List<Word> DropExpired()
-    {
-        var excess = buffer.Count - Whistle.MaxSeconds * Wav.SampleRate;
-        if (excess <= 0) return new List<Word>();
-        buffer.RemoveRange(0, excess);
-        bufferStart += excess / (double)Wav.SampleRate;
-        var gone = 0;
-        while (gone < previous.Count && previous[gone].End <= bufferStart) gone++;
-        var expired = previous.GetRange(0, gone);
-        previous = previous.GetRange(gone, previous.Count - gone);
-        return expired;
     }
 }

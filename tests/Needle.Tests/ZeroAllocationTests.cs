@@ -38,6 +38,8 @@ internal static class AllocationProbe
         var reasoning = new byte[4096];
         var response = new byte[4096];
         for (var round = 0; round < WarmUpRounds; round++) Round(session, retrieval, round, calls, reasoning, response);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
 
         var unexpected = 0;
         var nativeBefore = MallocProbe.Count;
