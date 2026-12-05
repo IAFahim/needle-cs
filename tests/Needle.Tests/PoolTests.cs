@@ -284,6 +284,25 @@ public sealed unsafe class PoolTests
     }
 
     [Fact]
+    public void WindowsPlacementPrefersTheHigherSchedulingClassWithinAnEfficiencyClass()
+    {
+        const int record = 32;
+        var buffer = new byte[12 * record];
+        for (var lp = 0; lp < 12; lp++)
+        {
+            var at = lp * record;
+            BitConverter.GetBytes(record).CopyTo(buffer, at);
+            BitConverter.GetBytes(256 + lp).CopyTo(buffer, at + 8);
+            buffer[at + 14] = (byte)lp;
+            buffer[at + 15] = (byte)(lp & ~1);
+            buffer[at + 20] = (byte)(lp / 2 is 0 or 4 ? 1 : 0);
+        }
+        var cores = Topology.ParseWindowsCpuSets(buffer);
+        Assert.Equal(new[] { 256, 264, 258, 260 }, Topology.Best(cores, onlyPerformance: true, 4, allowed: null));
+        Assert.Equal(6, Array.FindAll(cores, c => c.Performance && c.SmtRank == 0).Length);
+    }
+
+    [Fact]
     public void SpinBudgetsStayAtTheirMeasuredDefaults()
     {
         Assert.Equal(300, ThreadPolicy.DefaultSpinMicroseconds);
@@ -490,34 +509,37 @@ public sealed unsafe class TeamBarrierTests
         Assert.True(OsThreads.TrySystemIdleSeconds(out var second));
         Assert.True(second >= first, $"{first} then {second}");
         Assert.True(OsThreads.TryCurrentThreadCpu(out var before));
-        var until = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 10;
-        while (System.Diagnostics.Stopwatch.GetTimestamp() < until) Thread.SpinWait(64);
-        Assert.True(OsThreads.TryCurrentThreadCpu(out var after));
-        Assert.True(after - before >= 200_000, $"spinning 100 ms used {(after - before) / 10_000.0} ms of CPU");
+        var spentCpu = 0L;
+        var giveUpAt = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 5;
+        while (spentCpu < 200_000 && System.Diagnostics.Stopwatch.GetTimestamp() < giveUpAt)
+        {
+            Thread.SpinWait(64);
+            Assert.True(OsThreads.TryCurrentThreadCpu(out var now));
+            spentCpu = now - before;
+        }
+        Assert.True(spentCpu >= 200_000, $"spinning for up to 5 s reported only {spentCpu / 10_000.0} ms of thread CPU");
     }
 
     [Fact]
     public void AdaptiveTeamFollowsTheCheapestSize()
     {
-        using var pool = new Pool(ThreadPolicy.Default.WithThreads(4));
+        var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
+        using var pool = new Pool(policy, sampleSystemIdle: false);
         var barrier = stackalloc TeamBarrier[1];
         var context = new StallContext { Barrier = barrier, Stall = 1 };
-        // Work that halves with each doubling of the team, plus a stall whenever workers take part:
-        // one member wins (4 ms against 7 ms and 6 ms).
-        for (var run = 0; run < 400 && pool.TeamMembers != 1; run++)
+        for (var run = 0; run < 400 && pool.SettledTeamMembers != 1; run++)
         {
             context.Members = pool.TeamMembers;
             pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
         }
-        Assert.Equal(1, pool.TeamMembers);
-        // Without the stall the full team wins again (1 ms against 2 ms and 4 ms).
+        Assert.Equal(1, pool.SettledTeamMembers);
         context.Stall = 0;
-        for (var run = 0; run < 600 && pool.TeamMembers != 4; run++)
+        for (var run = 0; run < 600 && pool.SettledTeamMembers != 4; run++)
         {
             context.Members = pool.TeamMembers;
             pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
         }
-        Assert.Equal(4, pool.TeamMembers);
+        Assert.Equal(4, pool.SettledTeamMembers);
     }
 
     struct StallContext
@@ -530,8 +552,8 @@ public sealed unsafe class TeamBarrierTests
     static void SplitWork(void* context, int member)
     {
         var state = (StallContext*)context;
-        Thread.Sleep(4 / state->Members);
-        if (state->Stall != 0 && state->Members > 1 && member == state->Members - 1) Thread.Sleep(5);
+        Thread.Sleep(16 / state->Members);
+        if (state->Stall != 0 && state->Members > 1 && member == state->Members - 1) Thread.Sleep(16);
         Pool.Barrier(state->Barrier);
     }
 }

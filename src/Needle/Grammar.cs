@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -22,6 +23,7 @@ internal unsafe struct GrammarProgram
     public byte* Bytes;
     public int Root;
     public int ToolCount;
+    public int MaxPaths;
     public long Serial;
 }
 
@@ -32,9 +34,10 @@ internal struct Frame
     public ulong Bits;
 }
 
-internal unsafe struct GrammarState
+internal unsafe struct GrammarPath
 {
     public const int MaxDepth = 16;
+    public const int Words = 2 + MaxDepth * 3;
     public int Depth;
     /// <summary>Tools the first call must use (a 4.x trigger matched); 0 means any tool, and no call is then required.</summary>
     public ulong Route;
@@ -47,6 +50,45 @@ internal unsafe struct GrammarState
             fixed (ulong* p = Raw) return (Frame*)p;
         }
     }
+}
+
+internal unsafe struct GrammarState
+{
+    public const int MaxDepth = GrammarPath.MaxDepth;
+    public const int MaxPaths = 16;
+
+    public GrammarPath Primary;
+    public int Alternatives;
+    fixed ulong paths[(MaxPaths - 1) * GrammarPath.Words];
+
+    public int Depth => Primary.Depth;
+    public Frame* Frames => Primary.Frames;
+
+    public GrammarPath* AlternativePaths
+    {
+        get { fixed (ulong* p = paths) return (GrammarPath*)p; }
+    }
+
+    public static void Copy(GrammarState* from, GrammarState* to)
+    {
+        to->Primary = from->Primary;
+        to->Alternatives = from->Alternatives;
+        for (var i = 0; i < from->Alternatives; i++) to->AlternativePaths[i] = from->AlternativePaths[i];
+    }
+}
+
+internal sealed class GrammarCandidateSinks<TSink> where TSink : struct, Tools.IGrammarSink
+{
+    public TSink[] Current;
+    public TSink[] Next;
+
+    public GrammarCandidateSinks(int count)
+    {
+        Current = new TSink[count];
+        Next = new TSink[count];
+    }
+
+    public void Swap() => (Current, Next) = (Next, Current);
 }
 
 internal sealed unsafe class Grammar : IDisposable
@@ -79,6 +121,8 @@ internal sealed unsafe class Grammar : IDisposable
         foreach (var tool in toolSchemas)
         {
             var parameters = tool.Get("parameters") ?? JsonValue.Object(new List<KeyValuePair<string, JsonValue>>());
+            if (parameters.Get("properties") == null && (parameters.Get("anyOf") ?? parameters.Get("oneOf")) != null)
+                throw new NotSupportedException($"Tool '{tool.GetString("name")}' declares its parameters as anyOf or oneOf; parameters must be one object schema with properties.");
             arguments.Add(CompileObject(parameters, forceObject: true));
         }
         var first = tools.Count / 4;
@@ -105,6 +149,12 @@ internal sealed unsafe class Grammar : IDisposable
         Program->Root = root;
         Program->ToolCount = toolSchemas.Count;
         Program->Serial = NextSerial();
+        try { Program->MaxPaths = CountPaths(Program, nodes.Count / Kind.Fields); }
+        catch
+        {
+            Dispose();
+            throw;
+        }
         TableLengths = (nodes.Count, properties.Count, literals.Count, unions.Count, tools.Count, bytes.Count);
     }
 
@@ -236,10 +286,57 @@ internal sealed unsafe class Grammar : IDisposable
         return AddNode(Kind.Union, branches.Count, first, 0, 0);
     }
 
+    internal static int CountPaths(GrammarProgram* program, int nodeCount)
+    {
+        var widths = new int[nodeCount];
+        var width = 1;
+        var root = program->Nodes + program->Root * Kind.Fields;
+        for (var tool = 0; tool < root[1]; tool++)
+            width = Math.Max(width, CountPaths(program, program->Tools[(root[2] + tool) * 4 + 2], widths));
+        if (width > GrammarState.MaxPaths)
+            throw new NotSupportedException($"Tool schema needs more than {GrammarState.MaxPaths} simultaneous grammar alternatives.");
+        return width;
+    }
+
+    static int CountPaths(GrammarProgram* g, int node, int[] widths)
+    {
+        if (widths[node] > 0) return widths[node];
+        var n = g->Nodes + node * Kind.Fields;
+        var width = 1;
+        switch (n[0])
+        {
+            case Kind.Arr:
+                width = CountPaths(g, n[1], widths);
+                break;
+            case Kind.Obj when n[4] == 0:
+                for (var i = 0; i < n[1]; i++)
+                    width = Math.Max(width, CountPaths(g, g->Properties[(n[2] + i) * 4 + 2], widths));
+                break;
+            case Kind.Union:
+                for (var b = 0; b < 256 && width <= GrammarState.MaxPaths; b++)
+                {
+                    var total = 0;
+                    for (var i = 0; i < n[1] && total <= GrammarState.MaxPaths; i++)
+                    {
+                        var branch = g->Unions[n[2] + i];
+                        if (FirstByteOk(g, branch, (byte)b)) total += CountPaths(g, branch, widths);
+                    }
+                    width = Math.Max(width, total);
+                }
+                break;
+        }
+        return widths[node] = width;
+    }
+
+    public static GrammarCandidateSinks<TSink>? CreateCandidateSinks<TSink>(GrammarProgram* g)
+        where TSink : struct, Tools.IGrammarSink =>
+        g->MaxPaths > 1 ? new GrammarCandidateSinks<TSink>(g->MaxPaths) : null;
+
     public static GrammarState Start(GrammarProgram* g, ulong route = 0)
     {
-        var state = new GrammarState { Route = route & ToolMask(g) };
-        Push(&state, g->Root);
+        var state = new GrammarState();
+        state.Primary.Route = route & ToolMask(g);
+        Push(&state.Primary, g->Root);
         return state;
     }
 
@@ -247,7 +344,7 @@ internal sealed unsafe class Grammar : IDisposable
 
     // True when the innermost frame is a schema object waiting for a property name (just after '{' or ','),
     // so a replay can translate an original key into the alias this object expects.
-    internal static bool AwaitsKey(GrammarProgram* g, GrammarState* s, out int first, out int count, out uint used)
+    internal static bool AwaitsKey(GrammarProgram* g, GrammarPath* s, out int first, out int count, out uint used)
     {
         first = 0;
         count = 0;
@@ -265,7 +362,7 @@ internal sealed unsafe class Grammar : IDisposable
     internal static ReadOnlySpan<byte> PropertyName(GrammarProgram* g, int property) =>
         new(g->Bytes + g->Properties[property * 4], g->Properties[property * 4 + 1]);
 
-    static bool Push(GrammarState* s, int node)
+    static bool Push(GrammarPath* s, int node)
     {
         if (s->Depth >= GrammarState.MaxDepth) return false;
         var f = s->Frames + s->Depth++;
@@ -296,7 +393,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    const int Reject = 0, Consumed = 1, Reprocess = 2;
+    const int Reject = 0, Consumed = 1, Reprocess = 2, Fork = 3;
 
     public static bool Advance(GrammarProgram* g, GrammarState* s, byte c)
     {
@@ -304,24 +401,99 @@ internal sealed unsafe class Grammar : IDisposable
         return Advance(g, s, c, ref sink);
     }
 
-    public static bool Advance<TSink>(GrammarProgram* g, GrammarState* s, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    public static bool Advance<TSink>(GrammarProgram* g, GrammarState* s, byte c, ref TSink sink,
+        GrammarCandidateSinks<TSink>? sinks = null) where TSink : struct, Tools.IGrammarSink
+    {
+        if (s->Alternatives != 0) return AdvanceAlternatives(g, s, c, ref sink, sinks, primaryReadyToFork: false);
+        var result = AdvancePath(g, &s->Primary, c, ref sink);
+        return result == Fork
+            ? AdvanceAlternatives(g, s, c, ref sink, sinks, primaryReadyToFork: true)
+            : result == Consumed;
+    }
+
+    static int AdvancePath<TSink>(GrammarProgram* g, GrammarPath* path, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         for (var guard = 0; guard < 12; guard++)
         {
-            if (s->Depth == 0) return false;
-            var result = Step(g, s, s->Frames + s->Depth - 1, c, ref sink);
-            if (result != Reprocess) return result == Consumed;
+            if (path->Depth == 0) return Reject;
+            var result = Step(g, path, path->Frames + path->Depth - 1, c, ref sink);
+            if (result != Reprocess) return result;
         }
-        return false;
+        return Reject;
     }
 
-    static int Pop(GrammarState* s, int result)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool AdvanceAlternatives<TSink>(GrammarProgram* g, GrammarState* state, byte c, ref TSink sink,
+        GrammarCandidateSinks<TSink>? sinks, bool primaryReadyToFork) where TSink : struct, Tools.IGrammarSink
+    {
+        if (sinks == null && typeof(TSink) != typeof(Tools.NoSink))
+            throw new InvalidOperationException("A typed grammar cursor with overlapping alternatives needs candidate sinks.");
+        var next = stackalloc GrammarPath[GrammarState.MaxPaths];
+        var count = 0;
+        var first = state->Primary;
+        Expand(g, &first, c, sink, next, sinks, ref count, primaryReadyToFork);
+        for (var i = 0; i < state->Alternatives; i++)
+        {
+            var alternative = state->AlternativePaths[i];
+            Expand(g, &alternative, c, sinks == null ? sink : sinks.Current[i + 1], next, sinks, ref count);
+        }
+        if (count == 0) return false;
+        state->Primary = next[0];
+        state->Alternatives = count - 1;
+        for (var i = 1; i < count; i++) state->AlternativePaths[i - 1] = next[i];
+        if (sinks != null)
+        {
+            sink = sinks.Next[0];
+            sinks.Swap();
+        }
+        return true;
+    }
+
+    static void Expand<TSink>(GrammarProgram* g, GrammarPath* path, byte c, TSink sink, GrammarPath* output,
+        GrammarCandidateSinks<TSink>? sinks, ref int count, bool readyToFork = false)
+        where TSink : struct, Tools.IGrammarSink
+    {
+        var result = readyToFork ? Fork : AdvancePath(g, path, c, ref sink);
+        if (result == Fork)
+        {
+            var n = g->Nodes + path->Frames[path->Depth - 1].Node * Kind.Fields;
+            for (var i = 0; i < n[1]; i++)
+            {
+                var branch = g->Unions[n[2] + i];
+                if (!FirstByteOk(g, branch, c)) continue;
+                var copy = *path;
+                copy.Frames[copy.Depth - 1] = new Frame { Node = branch };
+                Expand(g, &copy, c, sink, output, sinks, ref count);
+            }
+        }
+        else if (result == Consumed)
+        {
+            for (var i = 0; i < count; i++)
+                if (SamePath(path, output + i)) return;
+            if (count == GrammarState.MaxPaths) throw new InvalidOperationException("Grammar alternative limit exceeded.");
+            output[count] = *path;
+            if (sinks != null) sinks.Next[count] = sink;
+            count++;
+        }
+    }
+
+    static bool SamePath(GrammarPath* a, GrammarPath* b)
+    {
+        if (a->Depth != b->Depth || a->Route != b->Route) return false;
+        var aWords = (ulong*)a->Frames;
+        var bWords = (ulong*)b->Frames;
+        for (var i = 0; i < a->Depth * 3; i++)
+            if (aWords[i] != bWords[i]) return false;
+        return true;
+    }
+
+    static int Pop(GrammarPath* s, int result)
     {
         s->Depth--;
         return result;
     }
 
-    static int Step<TSink>(GrammarProgram* g, GrammarState* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int Step<TSink>(GrammarProgram* g, GrammarPath* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         var n = g->Nodes + f->Node * Kind.Fields;
         switch (n[0])
@@ -336,13 +508,13 @@ internal sealed unsafe class Grammar : IDisposable
             case Kind.Bool: return StepBool(s, f, c, ref sink);
             case Kind.Null: return StepNull(s, f, c, ref sink);
             case Kind.Enum: return StepEnum(g, s, f, n, c, ref sink);
-            case Kind.Union: return StepUnion(g, s, f, n, c);
+            case Kind.Union: return StepUnion(g, f, n, c);
             case Kind.Any: return StepAny(s, f, c);
             default: return Reject;
         }
     }
 
-    static int StepRoot(GrammarProgram* g, GrammarState* s, Frame* f, byte c)
+    static int StepRoot(GrammarProgram* g, GrammarPath* s, Frame* f, byte c)
     {
         switch (f->Phase)
         {
@@ -364,7 +536,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepCall<TSink>(GrammarProgram* g, GrammarState* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepCall<TSink>(GrammarProgram* g, GrammarPath* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         var root = g->Nodes + g->Root * Kind.Fields;
         switch (f->Phase)
@@ -451,7 +623,7 @@ internal sealed unsafe class Grammar : IDisposable
         return Reject;
     }
 
-    static int StepObject<TSink>(GrammarProgram* g, GrammarState* s, Frame* f, int* n, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepObject<TSink>(GrammarProgram* g, GrammarPath* s, Frame* f, int* n, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         var count = n[1];
         var all = count >= 32 ? 0xFFFFFFFFUL : (1UL << count) - 1;
@@ -514,7 +686,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepFreeObject(GrammarState* s, Frame* f, byte c)
+    static int StepFreeObject(GrammarPath* s, Frame* f, byte c)
     {
         switch (f->Phase)
         {
@@ -539,7 +711,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepArray(GrammarState* s, Frame* f, int* n, byte c)
+    static int StepArray(GrammarPath* s, Frame* f, int* n, byte c)
     {
         var max = n[3];
         switch (f->Phase)
@@ -562,7 +734,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepString<TSink>(Frame* f, int* n, GrammarState* s, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepString<TSink>(Frame* f, int* n, GrammarPath* s, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         var max = n[1];
         switch (f->Phase)
@@ -671,7 +843,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepNumber<TSink>(GrammarState* s, Frame* f, bool real, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepNumber<TSink>(GrammarPath* s, Frame* f, bool real, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         var digit = c >= '0' && c <= '9';
         switch (f->Phase)
@@ -721,7 +893,7 @@ internal sealed unsafe class Grammar : IDisposable
         }
     }
 
-    static int StepBool<TSink>(GrammarState* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepBool<TSink>(GrammarPath* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         if (f->Phase == 0)
         {
@@ -737,7 +909,7 @@ internal sealed unsafe class Grammar : IDisposable
         return Pop(s, Consumed);
     }
 
-    static int StepNull<TSink>(GrammarState* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepNull<TSink>(GrammarPath* s, Frame* f, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         if (f->Phase == 0) f->Phase = 1;
         if (c != "null"u8[f->Aux]) return Reject;
@@ -747,7 +919,7 @@ internal sealed unsafe class Grammar : IDisposable
         return Pop(s, Consumed);
     }
 
-    static int StepEnum<TSink>(GrammarProgram* g, GrammarState* s, Frame* f, int* n, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
+    static int StepEnum<TSink>(GrammarProgram* g, GrammarPath* s, Frame* f, int* n, byte c, ref TSink sink) where TSink : struct, Tools.IGrammarSink
     {
         if (f->Phase == 0)
         {
@@ -795,19 +967,22 @@ internal sealed unsafe class Grammar : IDisposable
         return Pop(s, Consumed);
     }
 
-    static int StepUnion(GrammarProgram* g, GrammarState* s, Frame* f, int* n, byte c)
+    static int StepUnion(GrammarProgram* g, Frame* f, int* n, byte c)
     {
+        var chosen = -1;
         for (var i = 0; i < n[1]; i++)
         {
             var branch = g->Unions[n[2] + i];
             if (!FirstByteOk(g, branch, c)) continue;
-            *f = new Frame { Node = branch };
-            return Reprocess;
+            if (chosen >= 0) return Fork;
+            chosen = branch;
         }
-        return Reject;
+        if (chosen < 0) return Reject;
+        *f = new Frame { Node = chosen };
+        return Reprocess;
     }
 
-    static int StepAny(GrammarState* s, Frame* f, byte c)
+    static int StepAny(GrammarPath* s, Frame* f, byte c)
     {
         int node;
         if (c == '"') node = Kind.StrNode;
@@ -827,7 +1002,7 @@ internal sealed unsafe class Grammar : IDisposable
         return ForcedBytes(g, state, destination, ref sink);
     }
 
-    public static int ForcedBytes<TSink>(GrammarProgram* g, GrammarState* state, Span<byte> destination, ref TSink sink)
+    public static int ForcedBytes<TSink>(GrammarProgram* g, GrammarState* state, Span<byte> destination, ref TSink sink, GrammarCandidateSinks<TSink>? sinks = null)
         where TSink : struct, Tools.IGrammarSink
     {
         var written = 0;
@@ -839,14 +1014,15 @@ internal sealed unsafe class Grammar : IDisposable
             var count = 0;
             for (var b = 0; b < 256; b++)
             {
-                var copy = *state;
+                Unsafe.SkipInit(out GrammarState copy);
+                GrammarState.Copy(state, &copy);
                 if (!Advance(g, &copy, (byte)b, ref probe)) continue;
                 count++;
                 if (count > 1) break;
                 only = b;
             }
             if (count != 1) break;
-            if (!Advance(g, state, (byte)only, ref sink)) break;
+            if (!Advance(g, state, (byte)only, ref sink, sinks)) break;
             destination[written++] = (byte)only;
         }
         return written;

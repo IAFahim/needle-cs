@@ -92,8 +92,13 @@ internal sealed unsafe class Pool : IDisposable
     {
     }
 
-    public Pool(ThreadPolicy requested)
+    public Pool(ThreadPolicy requested) : this(requested, sampleSystemIdle: true)
     {
+    }
+
+    internal Pool(ThreadPolicy requested, bool sampleSystemIdle)
+    {
+        idleKnown = sampleSystemIdle;
         policy = WithDiagnosticOverrides(requested);
         spinTicks = policy.SpinMicroseconds * Stopwatch.Frequency / 1_000_000;
         waitTicks = Math.Clamp(policy.SpinMicroseconds, MinWaitMicroseconds, MaxWaitMicroseconds) * Stopwatch.Frequency / 1_000_000;
@@ -216,7 +221,7 @@ internal sealed unsafe class Pool : IDisposable
     double workerCores;
     readonly long[] workerCpu;
     readonly long[] workerCpuSeen;
-    bool idleKnown = true;
+    bool idleKnown;
     readonly double[] teamCost;
 
     public void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier) =>

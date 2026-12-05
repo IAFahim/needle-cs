@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 #if NEEDLE_SIMD
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 #endif
@@ -39,6 +40,8 @@ internal static class Simd
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => AdvSimd.IsSupported && Tiers.Active is CpuTier.Neon or CpuTier.NeonDot;
     }
+
+    public static readonly bool Wide = UseAvx && Avx512F.IsSupported && Vector512.IsHardwareAccelerated && Environment.GetEnvironmentVariable("NEEDLE_NOAVX512") == null;
 #else
     public const bool Enabled = false;
 #endif

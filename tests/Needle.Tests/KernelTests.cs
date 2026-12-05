@@ -140,6 +140,31 @@ public sealed unsafe class AttentionTileTests
             Check(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, capture, expectedOutput, expectedProbabilities, actualScores, actualOutput, actualProbabilities, 2);
     }
 
+#if NEEDLE_SIMD
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(45)]
+    public void WideSixHeadValuesMatchAvx2BitForBit(int count)
+    {
+        if (!Simd.Wide) return;
+        var random = new Random(count);
+        var values = stackalloc sbyte[Positions * 2 * 64];
+        for (var i = 0; i < Positions * 2 * 64; i++) values[i] = (sbyte)random.Next(-127, 128);
+        var scores = stackalloc float[Attention.ScoreFloats(count)];
+        for (var i = 0; i < count * 8; i++) scores[i] = (float)random.NextDouble();
+        var inverse = stackalloc float[8];
+        for (var h = 0; h < 8; h++) inverse[h] = 0.5f + 0.1f * h;
+        var narrow = stackalloc float[6 * 64];
+        var wide = stackalloc float[6 * 64];
+        var tile = new AttentionTile { Heads = 6, Values = values + 64, ValueStride = 128, First = 0, Count = count, Scores = scores, Output = narrow };
+        for (var dim = 0; dim < 64; dim += 16) Attention.AccumulateFloatSix(tile, inverse, dim);
+        tile.Output = wide;
+        Attention.AccumulateFloatSixWide(tile, inverse);
+        for (var i = 0; i < 6 * 64; i++) Assert.Equal(narrow[i], wide[i]);
+    }
+#endif
+
     static AttentionTile Tile(
         sbyte* queries, float* queryScales, int heads, sbyte* keys, float* keyScales, sbyte* values, float* valueScales,
         int kvHeads, int kv, int first, int count, float* scores, float* output, float* probabilities) => new()
@@ -241,6 +266,57 @@ public sealed unsafe class AttentionBatchTests
         }
         if (capture)
             for (var i = 0; i < actualProbabilities.Length; i++) Assert.InRange(actualProbabilities[i] - expectedProbabilities[i], -1e-5f, 1e-5f);
+    }
+
+    [Theory]
+    [InlineData(12, 2, 1)]
+    [InlineData(12, 2, 30)]
+    [InlineData(8, 2, 1)]
+    [InlineData(8, 2, 62)]
+    [InlineData(14, 2, 5)]
+    [InlineData(6, 2, 9)]
+    [InlineData(62, 2, 1)]
+    [InlineData(62, 2, 62)]
+    public void ShortRowsAreBitIdenticalAtEveryThreadCount(int heads, int kvHeads, int position)
+    {
+        var random = new Random(heads * 31 + position);
+        var queries = new sbyte[heads * 48];
+        var queryScales = new float[heads];
+        var keys = new sbyte[Capacity * kvHeads * 48];
+        var values = new sbyte[Capacity * kvHeads * 64];
+        var keyScales = new float[Capacity * kvHeads];
+        var valueScales = new float[Capacity * kvHeads];
+        for (var i = 0; i < queries.Length; i++) queries[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < keys.Length; i++) keys[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < values.Length; i++) values[i] = (sbyte)random.Next(-127, 128);
+        for (var i = 0; i < queryScales.Length; i++) queryScales[i] = 0.3f + 0.05f * (i % 7);
+        for (var i = 0; i < keyScales.Length; i++) { keyScales[i] = 0.0003f * (1 + random.Next(4)); valueScales[i] = 0.003f * (1 + random.Next(4)); }
+        var expected = new float[heads * 64];
+        var actual = new float[heads * 64];
+        fixed (sbyte* q = queries, k = keys, v = values)
+        fixed (float* qs = queryScales, ks = keyScales, vs = valueScales, e = expected, a = actual)
+        {
+            for (var threads = 1; threads <= 16; threads++)
+            {
+                var batch = new AttentionBatch
+                {
+                    Queries = q, QueryScales = qs, Keys = k, KeyScales = ks, Values = v, ValueScales = vs, Output = threads == 1 ? e : a,
+                    Heads = heads, KvHeads = kvHeads, QkDim = 48, VDim = 64, Position = position, Capacity = Capacity,
+                };
+                batch.Plan(threads, 1, null, null);
+                if (threads == 1)
+                {
+                    var group = heads / kvHeads;
+                    var minimumTiles = (group + Attention.MaxTileHeads - 1) / Attention.MaxTileHeads;
+                    Assert.Equal(kvHeads * minimumTiles, batch.TeamTasks);
+                }
+                for (var task = 0; task < batch.TeamTasks; task++) AttentionBatch.RunTask(&batch, task);
+                if (threads == 1) continue;
+                for (var i = 0; i < expected.Length; i++)
+                    Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
+                        $"threads {threads}: value {i} is {actual[i]:r}, {expected[i]:r} at 1 thread");
+            }
+        }
     }
 
     [Theory]
@@ -618,7 +694,7 @@ public sealed unsafe class HadamardMlpTests : IDisposable
     [Fact]
     public void WideKroneckerProductMatchesAvx2BitForBit()
     {
-        if (!HadamardMlp.Wide) return;
+        if (!Simd.Wide) return;
         var random = new Random(8);
         var z = Allocate(1024, random, 1f);
         var left = Allocate(1024, random, 1f);

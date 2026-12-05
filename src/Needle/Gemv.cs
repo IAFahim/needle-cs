@@ -436,7 +436,12 @@ internal static unsafe class Gemv
 
     public static void Tile2(in Cq w, in Activations a, int token, float* y, int ldy, int rowStart, int rowEnd)
     {
-        if (UsePermute)
+        if (UseEvex)
+        {
+            Rows(w, a, token, y, rowStart, rowEnd);
+            Rows(w, a, token + 1, y + ldy, rowStart, rowEnd);
+        }
+        else if (UsePermute)
         {
             if (w.Bits == 2) Tile2Dot<PermuteTwoBitPlanes>(w, a, token, y, ldy, rowStart, rowEnd);
             else Tile2Dot<PermuteFourBitPlanes>(w, a, token, y, ldy, rowStart, rowEnd);

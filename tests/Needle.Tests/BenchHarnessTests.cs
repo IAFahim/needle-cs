@@ -1,11 +1,55 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Needle.Cli;
 using Xunit;
 
 namespace Needle.Tests;
+
+internal static class FreshProcessSessionCtorProbe
+{
+    public const string Variable = "NEEDLE_SESSION_CTOR_PROBE";
+
+    public static BenchE2EOptions Options => new() { Threads = new[] { 1 }, Reps = 1, Warmups = 0, Sets = "golden", DecodeBudget = 8 };
+
+#pragma warning disable CA2255
+    [ModuleInitializer]
+    internal static void Run()
+#pragma warning restore CA2255
+    {
+        if (Environment.GetEnvironmentVariable(Variable) == null) return;
+        Assets.Require();
+        using var model = Model.Open(Assets.Model);
+        var report = BenchE2E.Measure(model, File.ReadAllText(Assets.Tools), Options, "probe", null);
+        Console.Out.WriteLine($"session-ctor-private-bytes {report.Runs[0].Sets[0].SessionCtorPrivateBytes}");
+        Console.Out.Flush();
+        Environment.Exit(0);
+    }
+
+    public static long MeasureInFreshProcess()
+    {
+        var host = Environment.ProcessPath is { } path && Path.GetFileNameWithoutExtension(path) == "dotnet" ? path : Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        var assembly = typeof(FreshProcessSessionCtorProbe).Assembly.Location;
+        var stem = Path.Combine(Path.GetDirectoryName(assembly)!, Path.GetFileNameWithoutExtension(assembly));
+        var start = new ProcessStartInfo(host) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in new[] { "exec", "--runtimeconfig", stem + ".runtimeconfig.json", "--depsfile", stem + ".deps.json", assembly }) start.ArgumentList.Add(argument);
+        start.Environment[Variable] = "1";
+        using var process = Process.Start(start)!;
+        var errorTask = process.StandardError.ReadToEndAsync();
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        if (!process.WaitForExit(300_000))
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw new Xunit.Sdk.XunitException($"session ctor probe hung and was killed; stderr so far: {errorTask.Result}");
+        }
+        var line = outputTask.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? "";
+        Assert.True(line.StartsWith("session-ctor-private-bytes ", StringComparison.Ordinal), $"{line} {errorTask.Result}");
+        return long.Parse(line["session-ctor-private-bytes ".Length..]);
+    }
+}
 
 public sealed class BenchHarnessTests : IDisposable
 {
@@ -20,20 +64,24 @@ public sealed class BenchHarnessTests : IDisposable
     public void Dispose() => model.Dispose();
 
     [Fact]
+    public void SessionConstructionInAFreshProcessReportsPrivateMemory()
+    {
+        var bytes = FreshProcessSessionCtorProbe.MeasureInFreshProcess();
+        if (OperatingSystem.IsMacOS()) Assert.True(bytes >= 0);
+        else Assert.True(bytes > 0, $"a session built in a fresh process reported {bytes} private bytes");
+    }
+
+    [Fact]
     public void EndToEndHarnessReturnsFiniteNumbersAndProfilesEveryPoolRun()
     {
         var options = new BenchE2EOptions { Threads = new[] { 1 }, Reps = 1, Warmups = 0, Sets = "golden", Profile = true, DecodeBudget = 8 };
         var report = BenchE2E.Measure(model, File.ReadAllText(Assets.Tools), options, "test", null);
-        for (var attempt = 0; attempt < 3 && report.Runs[0].Sets[0].SessionCtorPrivateBytes <= 0; attempt++)
-            report = BenchE2E.Measure(model, File.ReadAllText(Assets.Tools), options, "test", null);
 
         var run = Assert.Single(report.Runs);
         var set = Assert.Single(run.Sets);
         Assert.Equal(BenchPrompts.Golden.Length, set.Prompts.Count);
         Assert.True(set.PrefixTokens > 0);
         Assert.True(set.SessionCtorMs > 0);
-        if (OperatingSystem.IsMacOS()) Assert.True(set.SessionCtorPrivateBytes >= 0);
-        else Assert.True(set.SessionCtorPrivateBytes > 0);
         foreach (var prompt in set.Prompts)
         {
             Assert.Equal(0, prompt.Failures);
@@ -60,7 +108,7 @@ public sealed class BenchHarnessTests : IDisposable
         Assert.Equal(1, first.GetProperty("threads").GetInt32());
         Assert.True(first.GetProperty("sets")[0].GetProperty("summary").GetProperty("total_ms").GetProperty("best").GetDouble() > 0);
         Assert.True(first.GetProperty("sets")[0].GetProperty("session_ctor_ms").GetDouble() > 0);
-        Assert.True(first.GetProperty("sets")[0].GetProperty("session_ctor_private_bytes").GetInt64() >= 0);
+        Assert.Equal(JsonValueKind.Number, first.GetProperty("sets")[0].GetProperty("session_ctor_private_bytes").ValueKind);
         Assert.True(first.GetProperty("profile").GetProperty("decode_us_per_token").GetProperty("best").GetDouble() > 0);
         Assert.Contains("mlp", BenchE2E.ToText(report));
         Assert.Contains("ctor", BenchE2E.ToText(report));

@@ -237,14 +237,84 @@ public sealed unsafe class UpstreamBughuntTests
         Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":1.5}}]"));
     }
 
-    [Theory(Skip = "unfixed: a union commits to its first branch whose first byte fits, with no backtracking")]
+    [Theory]
     [InlineData("{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"a\"]},{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}},\"required\":[\"b\"]}]}", "{\"b\":1}")]
     [InlineData("{\"anyOf\":[{\"enum\":[\"auto\"]},{\"type\":\"string\"}]}", "\"manual\"")]
+    [InlineData("{\"anyOf\":[{\"type\":\"string\",\"minLength\":4},{\"type\":\"string\",\"maxLength\":2}]}", "\"ok\"")]
+    [InlineData("{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}}]}", "[true,false]")]
+    [InlineData("{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"common\":{\"type\":\"string\"},\"first\":{\"type\":\"integer\"}},\"required\":[\"common\",\"first\"]},{\"type\":\"object\",\"properties\":{\"common\":{\"type\":\"string\"},\"last\":{\"type\":\"integer\"}},\"required\":[\"common\",\"last\"]}]}", "{\"common\":\"same\",\"last\":2}")]
     public void AUnionAcceptsAValueOfItsLaterBranchThatSharesTheFirstByte(string schema, string value)
     {
         var set = new ToolSet("[" + Tool("t", "{\"x\":" + schema + "}") + "]");
         using var grammar = new Grammar(set.Tools);
         Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":" + value + "}}]"));
+    }
+
+    [Fact]
+    public void OverlappingUnionRejectsSchemasThatExceedTheActiveCandidateLimit()
+    {
+        var branches = string.Join(",", Enumerable.Range(0, 6).Select(i => "{\"const\":\"choice_" + i + "\"}"));
+        var groups = string.Join(",", Enumerable.Repeat("{\"anyOf\":[" + branches + "]}", 3));
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"anyOf\":[" + groups + "]}}") + "]");
+        Assert.Throws<NotSupportedException>(() => new Grammar(set.Tools).Dispose());
+    }
+
+    [Fact]
+    public void AnArrayUnionCannotSwitchBranchBetweenItems()
+    {
+        var set = new ToolSet("""
+            [{"name":"t","parameters":{"type":"object","properties":{"x":{"anyOf":[
+                {"type":"array","items":{"type":"integer"}},
+                {"type":"array","items":{"type":"boolean"}}
+            ]}}}}]
+            """);
+        using var grammar = new Grammar(set.Tools);
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[1,2]}}]"));
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[true,false]}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":[1,false]}}]"));
+    }
+
+    [Fact]
+    public void OneOfKeepsEveryBranchThatSharesTheFirstByteLikeAnyOf()
+    {
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"oneOf\":[{\"enum\":[\"auto\"]},{\"type\":\"string\",\"maxLength\":6}]}}") + "]");
+        using var grammar = new Grammar(set.Tools);
+        Assert.Equal(2, grammar.Program->MaxPaths);
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"auto\"}}]"));
+        Assert.True(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"manual\"}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":\"automatic\"}}]"));
+        Assert.False(Accepts(grammar, "[{\"name\":\"t\",\"arguments\":{\"x\":7}}]"));
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public void ParametersThatAreAUnionOfObjectsAreRejectedByName(string keyword)
+    {
+        var set = new ToolSet("[{\"name\":\"pick\",\"parameters\":{\"" + keyword + "\":[{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}},{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}}}]}}]");
+        var error = Assert.Throws<NotSupportedException>(() => new Grammar(set.Tools).Dispose());
+        Assert.Contains("'pick'", error.Message);
+    }
+
+    [Fact]
+    public void PrecompiledTablesCountTheSameAlternativesAsTheCompiler()
+    {
+        var set = new ToolSet("[" + Tool("t", "{\"x\":{\"anyOf\":[{\"const\":\"a\"},{\"const\":\"b\"},{\"type\":\"string\"}]}}") + "]");
+        using var grammar = new Grammar(set.Tools);
+        var g = grammar.Program;
+        var lengths = grammar.TableLengths;
+        var loaded = GrammarLoader.Load(new ReadOnlySpan<int>(g->Nodes, lengths.Nodes), new ReadOnlySpan<int>(g->Properties, lengths.Properties),
+            new ReadOnlySpan<int>(g->Literals, lengths.Literals), new ReadOnlySpan<int>(g->Unions, lengths.Unions),
+            new ReadOnlySpan<int>(g->Tools, lengths.Tools), new ReadOnlySpan<byte>(g->Bytes, lengths.Bytes), g->Root, g->ToolCount);
+        try
+        {
+            Assert.Equal(3, g->MaxPaths);
+            Assert.Equal(g->MaxPaths, loaded->MaxPaths);
+        }
+        finally
+        {
+            GrammarLoader.Free(loaded);
+        }
     }
 
     struct ByteCollector : Tools.IGrammarSink
