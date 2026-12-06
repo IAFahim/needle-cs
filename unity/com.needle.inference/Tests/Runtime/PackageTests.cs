@@ -3,6 +3,7 @@ using System.Reflection;
 using Needle.BurstKernels;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.Assemblies;
 
 namespace Needle.Unity.Tests
 {
@@ -21,7 +22,7 @@ namespace Needle.Unity.Tests
 
         static Assembly LoadedSidecar()
         {
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var assembly in CurrentAssemblies.GetLoadedAssemblies())
                 if (string.Equals(assembly.GetName().Name, SidecarName, StringComparison.OrdinalIgnoreCase))
                     return assembly;
             return null;

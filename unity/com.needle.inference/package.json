@@ -17,6 +17,11 @@
       "path": "Samples~/Playground"
     },
     {
+      "displayName": "Designer Agent",
+      "description": "Turn typed orders into scene actions with Agent assets and UnityEvents configured in the Inspector.",
+      "path": "Samples~/DesignerAgent"
+    },
+    {
       "displayName": "Squad commander (MonoBehaviour)",
       "description": "Free-form orders for a squad from a text box or voice transcript. Allocation-free on the main thread, no ECS needed.",
       "path": "Samples~/SquadCommander"
