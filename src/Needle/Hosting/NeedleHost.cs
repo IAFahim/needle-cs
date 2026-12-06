@@ -20,7 +20,7 @@ public readonly struct HostOptions
 
 public sealed unsafe class NeedleHost : IDisposable
 {
-    const int MaxBatchCeiling = 16;
+    internal const int MaxBatchCeiling = 16;
     const int LaneBytes = ChannelLimits.CallsCapacity + 2 * ChannelLimits.TextCapacity;
 
     readonly object gate = new();

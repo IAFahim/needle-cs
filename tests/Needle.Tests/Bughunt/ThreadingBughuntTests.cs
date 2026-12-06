@@ -7,9 +7,9 @@ using Xunit;
 
 namespace Needle.Tests.Bughunt;
 
-public sealed unsafe class ThreadingBughuntTests
+public sealed class ThreadingBughuntTests
 {
-    struct SumContext
+    unsafe struct SumContext
     {
         public int* Written;
         public int* Seen;
@@ -17,7 +17,7 @@ public sealed unsafe class ThreadingBughuntTests
         public int Members;
     }
 
-    static void WriteThenSum(void* context, int member)
+    static unsafe void WriteThenSum(void* context, int member)
     {
         var state = (SumContext*)context;
         state->Written[member] = member + 1;
@@ -28,7 +28,7 @@ public sealed unsafe class ThreadingBughuntTests
     }
 
     [Fact]
-    public void PausedTeamStillRendezvousEveryMemberAtTheBarrier()
+    public unsafe void PausedTeamStillRendezvousEveryMemberAtTheBarrier()
     {
         using var pool = new Pool(4);
         var members = pool.Members;
@@ -45,7 +45,7 @@ public sealed unsafe class ThreadingBughuntTests
     }
 
     [Fact]
-    public void PausedPoolOffersASingleMemberTeamThatRunsOnTheCaller()
+    public unsafe void PausedPoolOffersASingleMemberTeamThatRunsOnTheCaller()
     {
         using var pool = new Pool(4);
         pool.Pause();
@@ -62,7 +62,7 @@ public sealed unsafe class ThreadingBughuntTests
 
     static Pool? pausing;
 
-    static void PauseThenRendezvous(void* context, int member)
+    static unsafe void PauseThenRendezvous(void* context, int member)
     {
         var state = (SumContext*)context;
         if (member == state->Members - 1) pausing!.Pause();
@@ -72,7 +72,7 @@ public sealed unsafe class ThreadingBughuntTests
     }
 
     [Fact]
-    public void PauseWhileATeamIsInFlightLetsTheTeamFinish()
+    public unsafe void PauseWhileATeamIsInFlightLetsTheTeamFinish()
     {
         using var pool = new Pool(ThreadPolicy.Default.WithThreads(4).WithSpinMicroseconds(0));
         var members = pool.Members;
@@ -138,7 +138,7 @@ public sealed unsafe class ThreadingBughuntTests
         Assert.Null(second);
     }
 
-    sealed class FakeHost : IDisposable
+    sealed unsafe class FakeHost : IDisposable
     {
         static readonly BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         public readonly NeedleHost Host = new();
@@ -205,7 +205,7 @@ public sealed unsafe class ThreadingBughuntTests
     }
 
     [Fact]
-    public void HostDisposeReturnsWhileRepliesAreUncollected()
+    public async Task HostDisposeReturnsWhileRepliesAreUncollected()
     {
         var fake = new FakeHost(8, 2);
         var channel = fake.Channel;
@@ -215,13 +215,14 @@ public sealed unsafe class ThreadingBughuntTests
         while (channel.HasPendingRequest && Environment.TickCount64 < spin) Thread.Sleep(1);
         Thread.Sleep(50);
         var dispose = Task.Run(fake.Dispose);
-        var finished = dispose.Wait(TimeSpan.FromSeconds(3));
+        var finished = await Task.WhenAny(dispose, Task.Delay(TimeSpan.FromSeconds(3))) == dispose;
         if (!finished)
         {
             var drain = Environment.TickCount64 + 5000;
             while (!dispose.IsCompleted && Environment.TickCount64 < drain) channel.TryReceive(out _);
-            dispose.Wait(TimeSpan.FromSeconds(5));
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
         }
+        await dispose;
         Assert.True(finished, "NeedleHost.Dispose must return even when the client stopped collecting replies");
     }
 
@@ -282,10 +283,10 @@ public sealed unsafe class ThreadingBughuntTests
 
     static int woke;
 
-    static void MarkWoken(void* state) => Volatile.Write(ref woke, 1);
+    static unsafe void MarkWoken(void* state) => Volatile.Write(ref woke, 1);
 
     [Fact]
-    public void ChannelParkHandshakeNeverMissesASubmit()
+    public unsafe void ChannelParkHandshakeNeverMissesASubmit()
     {
         const int Rounds = 400_000;
         var channel = NeedleChannel.Allocate(4, 4);

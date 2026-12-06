@@ -33,7 +33,7 @@ public sealed unsafe class SharedChannel : IDisposable
     public static SharedChannel Create(string path, int requestCapacity = NeedleChannel.DefaultCapacity, int replyCapacity = NeedleChannel.DefaultCapacity)
     {
         if (string.IsNullOrEmpty(path)) throw new ArgumentNullException(nameof(path));
-        NeedleChannel.ComputeLayout(requestCapacity, replyCapacity, out var requestCells, out var replyCells, out var words, out var total);
+        NeedleChannel.ComputeLayout(requestCapacity, replyCapacity, out var requestCells, out var replyCells, out var cancelCells, out var total);
         var file = MapShared(path, FileMode.Create, total);
         try
         {
@@ -44,7 +44,7 @@ public sealed unsafe class SharedChannel : IDisposable
                 view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
                 var block = pointer + view.PointerOffset;
                 Mem.Clear(block, (nuint)total);
-                var channel = NeedleChannel.InitializeBlock(block, requestCells, replyCells, words, shared: 1);
+                var channel = NeedleChannel.InitializeBlock(block, requestCells, replyCells, cancelCells, shared: 1);
                 return new SharedChannel(file, view, path, channel);
             }
             catch

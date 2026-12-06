@@ -138,7 +138,7 @@ internal static unsafe class RingOps
     internal static bool TryEnqueue<T>(Header* header, in T slot, out long position) where T : unmanaged =>
         TryEnqueue(header, in slot, out position, null, 0);
 
-    internal static bool TryEnqueue<T>(Header* header, in T slot, out long position, long* cancelWords, int cancelMask) where T : unmanaged
+    internal static bool TryEnqueue<T>(Header* header, in T slot, out long position, long* cancelSlots, int cancelMask) where T : unmanaged
     {
         var cells = Cells<T>(header);
         long pos;
@@ -158,22 +158,12 @@ internal static unsafe class RingOps
             }
         }
         position = pos;
-        if (cancelWords != null) ClearFlag(cancelWords + ((pos >> 6) & cancelMask), 1L << (int)(pos & 63));
+        if (cancelSlots != null)
+            Volatile.Write(ref cancelSlots[pos & cancelMask], NeedleChannel.CancelGeneration((ulong)pos, cancelMask));
         var target = cells + (pos & header->Mask);
         target->Slot = slot;
         Volatile.Write(ref target->Sequence, pos + 1);
         return true;
-    }
-
-    static void ClearFlag(long* word, long flag)
-    {
-        var current = Volatile.Read(ref *word);
-        while ((current & flag) != 0)
-        {
-            var observed = Interlocked.CompareExchange(ref *word, current & ~flag, current);
-            if (observed == current) return;
-            current = observed;
-        }
     }
 
     internal static bool TryDequeue<T>(Header* header, out T slot, out long position) where T : unmanaged
@@ -219,9 +209,12 @@ public readonly unsafe struct NeedleChannel
     const int SharedOffset = 8;
     const int RequestCellsOffset = 16;
     const int ReplyCellsOffset = 24;
-    const int CancelWordsOffset = 32;
+    const int CancelSlotsOffset = 32;
     const int MagicOffset = 40;
-    const long BlockMagic = 0x31304E48434C444EL;
+    const long PreviousBlockMagic = 0x31304E48434C444EL;
+    const long BlockMagic = 0x32304E48434C444EL;
+    const long Cancelled = 1L;
+    const long GenerationPublished = 2L;
     const int MaxCells = 1 << 30;
 
     const int SleepingOffset = 0;
@@ -233,41 +226,43 @@ public readonly unsafe struct NeedleChannel
     internal readonly long* sleeping;
     internal readonly RingOps.Header* requests;
     internal readonly RingOps.Header* replies;
-    internal readonly long* cancelWords;
+    internal readonly long* cancelSlots;
     internal readonly int cancelMask;
 
-    NeedleChannel(byte* block, long* sleeping, RingOps.Header* requests, RingOps.Header* replies, long* cancelWords, int cancelMask)
+    NeedleChannel(byte* block, long* sleeping, RingOps.Header* requests, RingOps.Header* replies, long* cancelSlots, int cancelMask)
     {
         this.block = block;
         this.sleeping = sleeping;
         this.requests = requests;
         this.replies = replies;
-        this.cancelWords = cancelWords;
+        this.cancelSlots = cancelSlots;
         this.cancelMask = cancelMask;
     }
-    internal static void ComputeLayout(int requestCapacity, int replyCapacity, out int requestCells, out int replyCells, out int words, out int total)
+    internal static void ComputeLayout(int requestCapacity, int replyCapacity, out int requestCells, out int replyCells, out int cancelCells, out int total)
     {
         if (requestCapacity > MaxCells) throw new ArgumentOutOfRangeException(nameof(requestCapacity), $"at most {MaxCells} requests");
         if (replyCapacity > MaxCells) throw new ArgumentOutOfRangeException(nameof(replyCapacity), $"at most {MaxCells} replies");
-        requestCells = PowerOfTwo(requestCapacity);
-        replyCells = PowerOfTwo(replyCapacity);
-        words = CancelWords(requestCells, replyCells);
-        var bytes = LayoutBytes(requestCells, replyCells, words);
+        requestCells = (int)PowerOfTwo(requestCapacity);
+        replyCells = (int)PowerOfTwo(replyCapacity);
+        var slots = RequiredCancelCells(requestCells, replyCells);
+        var bytes = LayoutBytes(requestCells, replyCells, slots);
         if (bytes > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(replyCapacity), $"{requestCapacity} requests and {replyCapacity} replies need {bytes} bytes, more than a channel block can hold");
+        cancelCells = (int)slots;
         total = (int)bytes;
     }
 
-    static int CancelWords(int requestCells, int replyCells) => (int)Math.Max(1, (2L * Math.Max(requestCells, replyCells) + 63) / 64);
+    static long RequiredCancelCells(long requestCells, long replyCells) =>
+        PowerOfTwo(requestCells + replyCells + NeedleHost.MaxBatchCeiling);
 
-    static long LayoutBytes(int requestCells, int replyCells, int words) => Align(CancelOffset(requestCells, replyCells) + (long)words * sizeof(long));
+    static long LayoutBytes(int requestCells, int replyCells, long cancelCells) => Align(CancelOffset(requestCells, replyCells) + cancelCells * sizeof(long));
 
-    internal static NeedleChannel InitializeBlock(byte* block, int requestCells, int replyCells, int words, long shared)
+    internal static NeedleChannel InitializeBlock(byte* block, int requestCells, int replyCells, long cancelCells, long shared)
     {
         var requests = (RingOps.Header*)(block + RequestHeaderOffset);
         var replies = (RingOps.Header*)(block + ReplyHeaderOffset(requestCells));
         RingOps.Initialize<ChannelRequest>(requests, requestCells);
         RingOps.Initialize<ChannelReply>(replies, replyCells);
-        WriteLayout(block, requestCells, replyCells, words, shared);
+        WriteLayout(block, requestCells, replyCells, cancelCells, shared);
         return Attach(block);
     }
 
@@ -277,19 +272,25 @@ public readonly unsafe struct NeedleChannel
     {
         if (length < MagicOffset + sizeof(long)) throw new InvalidDataException("Not a Needle channel block (too short).");
         if (block == null) throw new ArgumentNullException(nameof(block));
-        if (Volatile.Read(ref *(long*)(block + MagicOffset)) != BlockMagic)
+        var magic = Volatile.Read(ref *(long*)(block + MagicOffset));
+        if (magic == PreviousBlockMagic)
+            throw new InvalidDataException("Needle channel layout version 1 is incompatible with version 2. Recreate the shared channel with matching client and host versions.");
+        if (magic != BlockMagic)
             throw new InvalidDataException("Not a Needle channel block (bad magic).");
-        var requestCells = (int)Volatile.Read(ref *(long*)(block + RequestCellsOffset));
-        var replyCells = (int)Volatile.Read(ref *(long*)(block + ReplyCellsOffset));
-        var words = (int)Volatile.Read(ref *(long*)(block + CancelWordsOffset));
-        if (requestCells < 2 || replyCells < 2 || words < 1 ||
-            (requestCells & (requestCells - 1)) != 0 || (replyCells & (replyCells - 1)) != 0 ||
-            words != CancelWords(requestCells, replyCells) || LayoutBytes(requestCells, replyCells, words) > length)
+        var requestCells = Volatile.Read(ref *(long*)(block + RequestCellsOffset));
+        var replyCells = Volatile.Read(ref *(long*)(block + ReplyCellsOffset));
+        var cancelCells = Volatile.Read(ref *(long*)(block + CancelSlotsOffset));
+        if (!ValidRingSize(requestCells) || !ValidRingSize(replyCells) ||
+            cancelCells != RequiredCancelCells(requestCells, replyCells) ||
+            LayoutBytes((int)requestCells, (int)replyCells, cancelCells) > Math.Min(length, int.MaxValue))
             throw new InvalidDataException("Corrupt Needle channel header.");
         var requests = (RingOps.Header*)(block + RequestHeaderOffset);
-        var replies = (RingOps.Header*)(block + ReplyHeaderOffset(requestCells));
-        return new NeedleChannel(block, (long*)(block + SleepingOffset), requests, replies, (long*)(block + CancelOffset(requestCells, replyCells)), words - 1);
+        var replies = (RingOps.Header*)(block + ReplyHeaderOffset((int)requestCells));
+        var cancelSlots = (long*)(block + CancelOffset((int)requestCells, (int)replyCells));
+        return new NeedleChannel(block, (long*)(block + SleepingOffset), requests, replies, cancelSlots, (int)cancelCells - 1);
     }
+
+    static bool ValidRingSize(long cells) => cells >= 2 && cells <= MaxCells && (cells & (cells - 1)) == 0;
 
     public void Free()
     {
@@ -298,10 +299,10 @@ public readonly unsafe struct NeedleChannel
 
     public static NeedleChannel Allocate(int requestCapacity = DefaultCapacity, int replyCapacity = DefaultCapacity)
     {
-        ComputeLayout(requestCapacity, replyCapacity, out var requestCells, out var replyCells, out var words, out var total);
+        ComputeLayout(requestCapacity, replyCapacity, out var requestCells, out var replyCells, out var cancelCells, out var total);
         var block = (byte*)Mem.AlignedAlloc((nuint)total, 64);
         Mem.Clear(block, (nuint)total);
-        return InitializeBlock(block, requestCells, replyCells, words, shared: 0);
+        return InitializeBlock(block, requestCells, replyCells, cancelCells, shared: 0);
     }
 
     public bool IsShared => block != null && Volatile.Read(ref *(long*)(block + SharedOffset)) != 0;
@@ -342,7 +343,7 @@ public readonly unsafe struct NeedleChannel
             ticket = 0;
             return false;
         }
-        if (!RingOps.TryEnqueue(requests, in request, out var position, cancelWords, cancelMask))
+        if (!RingOps.TryEnqueue(requests, in request, out var position, cancelSlots, cancelMask))
         {
             ticket = 0;
             return false;
@@ -385,22 +386,25 @@ public readonly unsafe struct NeedleChannel
     public bool HasCompletedReply => RingOps.HasItems<ChannelReply>(replies);
 
     public bool IsCancelled(ulong ticket) =>
-        (Volatile.Read(ref cancelWords[CancelIndex(ticket)]) & (1L << (int)(ticket & 63))) != 0;
+        Volatile.Read(ref cancelSlots[CancelIndex(ticket)]) == (CancelGeneration(ticket, cancelMask) | Cancelled);
 
     public void Cancel(ulong ticket)
     {
-        var word = cancelWords + CancelIndex(ticket);
-        var flag = 1L << (int)(ticket & 63);
-        var current = Volatile.Read(ref *word);
-        while ((current & flag) == 0)
+        var slot = cancelSlots + CancelIndex(ticket);
+        var generation = CancelGeneration(ticket, cancelMask);
+        var current = Volatile.Read(ref *slot);
+        while (current == generation)
         {
-            var observed = Interlocked.CompareExchange(ref *word, current | flag, current);
+            var observed = Interlocked.CompareExchange(ref *slot, generation | Cancelled, current);
             if (observed == current) return;
             current = observed;
         }
     }
 
-    nint CancelIndex(ulong ticket) => (nint)((ticket >> 6) & (ulong)cancelMask);
+    nint CancelIndex(ulong ticket) => (nint)(ticket & (ulong)cancelMask);
+
+    internal static long CancelGeneration(ulong ticket, int cancelMask) =>
+        unchecked((long)(ticket & ~(ulong)cancelMask)) | GenerationPublished;
 
     bool Submit(byte* utf8, int length, ChannelRequestKind kind, out ulong ticket)
     {
@@ -426,12 +430,12 @@ public readonly unsafe struct NeedleChannel
         ((delegate*<void*, void>)(void*)function)((void*)state);
     }
 
-    static void WriteLayout(byte* block, int requestCells, int replyCells, int words, long shared)
+    static void WriteLayout(byte* block, int requestCells, int replyCells, long cancelCells, long shared)
     {
         Volatile.Write(ref *(long*)(block + SharedOffset), shared);
         Volatile.Write(ref *(long*)(block + RequestCellsOffset), (long)requestCells);
         Volatile.Write(ref *(long*)(block + ReplyCellsOffset), (long)replyCells);
-        Volatile.Write(ref *(long*)(block + CancelWordsOffset), (long)words);
+        Volatile.Write(ref *(long*)(block + CancelSlotsOffset), cancelCells);
         Volatile.Write(ref *(long*)(block + MagicOffset), BlockMagic);
     }
 
@@ -441,9 +445,9 @@ public readonly unsafe struct NeedleChannel
     static long CancelOffset(int requestCells, int replyCells) =>
         Align(ReplyHeaderOffset(requestCells) + sizeof(RingOps.Header) + (long)replyCells * sizeof(RingOps.Cell<ChannelReply>));
 
-    static int PowerOfTwo(int requested)
+    static long PowerOfTwo(long requested)
     {
-        var capacity = 2;
+        var capacity = 2L;
         while (capacity < requested) capacity <<= 1;
         return capacity;
     }

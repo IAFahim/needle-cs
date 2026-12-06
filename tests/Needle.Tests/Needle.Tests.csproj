@@ -28,4 +28,11 @@
     <ProjectReference Include="..\..\src\Needle.Cli\Needle.Cli.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\Needle.Generators\Needle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <Target Name="CopyNetstandardTriggerTestAssembly" AfterTargets="Build">
+    <MSBuild Projects="..\..\src\Needle\Needle.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration);TargetFramework=netstandard2.1">
+      <Output TaskParameter="TargetOutputs" ItemName="_NetstandardNeedleAssembly" />
+    </MSBuild>
+    <Copy SourceFiles="@(_NetstandardNeedleAssembly)" DestinationFolder="$(TargetDir)netstandard2.1" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

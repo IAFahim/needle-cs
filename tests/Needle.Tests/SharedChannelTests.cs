@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -74,6 +75,30 @@ public sealed unsafe class SharedChannelTests
             Assert.True(client.Channel.TrySubmitQuery("cancel me"u8, out var ticket));
             client.Channel.Cancel(ticket);
             Assert.True(server.Channel.IsCancelled(ticket));
+        }
+        finally
+        {
+            DeleteQuiet(path);
+        }
+    }
+
+    [Fact]
+    public void AttachRejectsVersionOneMappings()
+    {
+        var path = SharedChannel.NewPath();
+        try
+        {
+            var oldHeader = new byte[48];
+            BinaryPrimitives.WriteInt64LittleEndian(oldHeader.AsSpan(8), 1);
+            BinaryPrimitives.WriteInt64LittleEndian(oldHeader.AsSpan(16), 64);
+            BinaryPrimitives.WriteInt64LittleEndian(oldHeader.AsSpan(24), 64);
+            BinaryPrimitives.WriteInt64LittleEndian(oldHeader.AsSpan(32), 2);
+            "NDLCHN01"u8.CopyTo(oldHeader.AsSpan(40));
+            File.WriteAllBytes(path, oldHeader);
+
+            var error = Assert.Throws<InvalidDataException>(() => SharedChannel.Open(path));
+            Assert.Contains("layout version 1 is incompatible with version 2", error.Message);
+            Assert.Contains("Recreate the shared channel", error.Message);
         }
         finally
         {

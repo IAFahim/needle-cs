@@ -69,6 +69,7 @@ flowchart LR
      - When `allowed <= 256` (`SparseHeadThreshold`), `Engine.LogitsForRows` evaluates **only the valid logit rows** instead of the full vocabulary matrix.
      - With `NeedleOptions.JumpForward = true`, chains where `allowed == 1` advance up to `MaxJumpChunk = 512` tokens in a single prefill chunk without redundant sampling steps.
      - With `NeedleOptions.PromptLookup = true`, `NeedleSession` speculatively drafts up to `MaxDraftTokens = 4` n-gram tokens from prompt/history constrained by a scratch grammar cursor, verifying them in one forward pass (`CheckpointSpec` / `RestoreSpec` on mismatch).
+   - Tool triggers compile to bounded, case-insensitive Thompson NFAs for literals, character classes, anchors, word boundaries, groups, alternation, and repetition. Matching reuses the session’s decoded text and scratch. Other patterns use .NET regular expressions with a 50 ms timeout.
    - **Confidence Refusal & Primed Prefix Snapshots**: Calls with confidence below `NeedleOptions.RefuseBelow` (`0.1f` default) return `ReplyStatus.Refused` and place parsed calls in `SuppressedCalls` rather than `FunctionCalls`. Pre-evaluated `<system>` + `<tools>` KV cache state can be exported (`ExportPrimedPrefix()`) and passed to new sessions to skip prompt priming.
 
 4. **Compile-Time Zero-Allocation Typed Commands (`Needle.Generators`, `CallSink.cs`, `Utf8Text.cs`)**
@@ -80,9 +81,9 @@ flowchart LR
      - `<Prefix>ToolSet : IToolSet` on C# 11 / `.NET 7+` targets (`ToolSession.Open<TTools>(model, options)`).
 
 5. **Lock-Free Unmanaged Host Channels & IPC (`NeedleChannel.cs`, `NeedleHost.cs`, `VoiceHost.cs`, `SharedChannel.cs`)**
-   - `NeedleChannel` allocates a single 64-byte-aligned unmanaged slab containing two power-of-two lock-free MPMC rings (`requests`, `replies`), wake trampoline slots, and an atomic per-ticket cancellation bitmask (`Cancel(ulong ticket)`).
+   - `NeedleChannel` allocates a single 64-byte-aligned unmanaged slab containing two power-of-two lock-free MPMC rings (`requests`, `replies`), wake trampoline slots, and an atomic cancellation table sized for queued requests, unread replies, and a full claimed batch. Each slot stores its ticket generation and cancellation flag in one word.
    - Game loops and Burst jobs call `TrySubmit*` / `TryReceive` / `Cancel` using blittable fixed-buffer structs (`ChannelRequest`, `ChannelReply`, `CallsUtf8` = 1024 B, `TextUtf8` = 2048 B, `QueryUtf8` = 512 B) with **0 B managed allocation**.
-   - `SharedChannel` maps the exact same lock-free layout over a `MemoryMappedFile` for cross-process communication.
+   - `SharedChannel` maps the exact same lock-free layout over a `MemoryMappedFile` for cross-process communication. Layout version 2 requires clients and hosts built with version 2. Recreate version 1 mappings before attaching.
    - `NeedleHost` owns the model and inference thread, optionally batching up to `MaxBatchSize` (ceiling `16`) concurrent stateless requests through `BatchedSession`.
 
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Needle.Tools;
 using Xunit;
 
@@ -55,7 +56,7 @@ public struct ToolPickSink : IGrammarSink
     public void CallCompleted() { }
 }
 
-public sealed unsafe class ApiBughuntTests
+public sealed class ApiBughuntTests
 {
     [Fact]
     public void Utf8Text_SetFromBytes_TruncatesAtACharacterBoundary()
@@ -116,7 +117,7 @@ public sealed unsafe class ApiBughuntTests
         thread.Dispose();
     }
 
-    static bool Accepts(Grammar grammar, string text, ref ToolPickSink sink)
+    static unsafe bool Accepts(Grammar grammar, string text, ref ToolPickSink sink)
     {
         var state = Grammar.Start(grammar.Program);
         foreach (var b in Encoding.UTF8.GetBytes(text)) if (!Grammar.Advance(grammar.Program, &state, b, ref sink)) return false;
@@ -124,7 +125,7 @@ public sealed unsafe class ApiBughuntTests
     }
 
     [Fact]
-    public void Generator_EnumWithMoreThan64Members_GrammarRejectsMixedLiteralsAndBindsTheRightMember()
+    public unsafe void Generator_EnumWithMoreThan64Members_GrammarRejectsMixedLiteralsAndBindsTheRightMember()
     {
         var program = GrammarLoader.Load(BigEnumCommands.GrammarNodes, BigEnumCommands.GrammarProperties, BigEnumCommands.GrammarLiterals,
             BigEnumCommands.GrammarUnions, BigEnumCommands.GrammarTools, BigEnumCommands.GrammarBytes, BigEnumCommands.GrammarRoot, BigEnumCommands.GrammarToolCount);
@@ -191,7 +192,7 @@ public sealed unsafe class ApiBughuntTests
     }
 
     [Fact]
-    public void Channel_CapacityTooLargeForTheBlock_IsRejectedInsteadOfUndersizingTheAllocation()
+    public unsafe void Channel_CapacityTooLargeForTheBlock_IsRejectedInsteadOfUndersizingTheAllocation()
     {
         var replyCell = sizeof(ChannelReply);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -202,15 +203,15 @@ public sealed unsafe class ApiBughuntTests
     }
 
     [Fact]
-    public void Channel_CapacityAboveTheLargestPowerOfTwo_IsRejectedInsteadOfHanging()
+    public async Task Channel_CapacityAboveTheLargestPowerOfTwo_IsRejectedInsteadOfHanging()
     {
-        var layout = System.Threading.Tasks.Task.Run(() =>
+        var layout = Task.Run(() =>
         {
             try { NeedleChannel.ComputeLayout((1 << 30) + 1, 64, out _, out _, out _, out _); return "returned"; }
             catch (ArgumentOutOfRangeException) { return "rejected"; }
         });
-        Assert.True(layout.Wait(TimeSpan.FromSeconds(5)), "ComputeLayout never returned");
-        Assert.Equal("rejected", layout.Result);
+        Assert.Same(layout, await Task.WhenAny(layout, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.Equal("rejected", await layout);
     }
 
     [Theory]
@@ -238,7 +239,7 @@ public sealed unsafe class ApiBughuntTests
     }
 
     [Fact]
-    public void ToolSet_NestedPropertySharingATopLevelName_KeepsItsNameAndItsRequiredConstraint()
+    public unsafe void ToolSet_NestedPropertySharingATopLevelName_KeepsItsNameAndItsRequiredConstraint()
     {
         var set = new ToolSet("""[{"name":"book","parameters":{"type":"object","properties":{"city":{"type":"string"},"stop":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}},"required":["city","stop"]}}]""");
         var stop = set.Tools[0].Get("parameters")!.Get("properties")!.Get("stop")!;

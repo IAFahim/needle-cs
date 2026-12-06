@@ -246,6 +246,106 @@ public sealed class ChannelTests : IDisposable
     }
 
     [Fact]
+    public void OldTicketDoesNotCancelNewTicket()
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate());
+        var channel = storage.Channel;
+        for (ulong ticket = 0; ticket < 64; ticket++)
+        {
+            Assert.True(channel.TrySubmitQuery("answered"u8, out _));
+            Assert.True(channel.TryClaim(out _, out var claimed));
+            Assert.Equal(ticket, claimed);
+            Assert.True(channel.TryPublishReply(new ChannelReply { Ticket = claimed }));
+        }
+
+        Assert.True(channel.TrySubmitQuery("claimed"u8, out _));
+        Assert.True(channel.TryClaim(out _, out _));
+        ulong last = 0;
+        for (var i = 0; i < 64; i++)
+            Assert.True(channel.TrySubmitQuery("queued"u8, out last));
+
+        Assert.Equal(128UL, last);
+        channel.Cancel(0);
+        Assert.True(channel.IsCancelled(0));
+        Assert.False(channel.IsCancelled(last));
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(64, 64)]
+    [InlineData(3, 65)]
+    public void CancellationCoversEveryOutstandingTicket(int requestCapacity, int replyCapacity)
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(requestCapacity, replyCapacity));
+        var channel = storage.Channel;
+        NeedleChannel.ComputeLayout(requestCapacity, replyCapacity, out var requests, out var replies, out _, out _);
+        for (var i = 0; i < replies; i++)
+        {
+            Assert.True(channel.TrySubmitQuery("answered"u8, out _));
+            Assert.True(channel.TryClaim(out _, out var ticket));
+            Assert.True(channel.TryPublishReply(new ChannelReply { Ticket = ticket }));
+        }
+        for (var i = 0; i < NeedleHost.MaxBatchCeiling; i++)
+        {
+            Assert.True(channel.TrySubmitQuery("claimed"u8, out _));
+            Assert.True(channel.TryClaim(out _, out _));
+        }
+        for (var i = 0; i < requests; i++) Assert.True(channel.TrySubmitQuery("queued"u8, out _));
+
+        var outstanding = (ulong)(replies + NeedleHost.MaxBatchCeiling + requests);
+        var cancelledThrough = outstanding / 2;
+        for (ulong ticket = 0; ticket < cancelledThrough; ticket++) channel.Cancel(ticket);
+        for (ulong ticket = 0; ticket < outstanding; ticket++)
+            Assert.Equal(ticket < cancelledThrough, channel.IsCancelled(ticket));
+    }
+
+    [Fact]
+    public void ConcurrentCancellationCannotFollowAReusedSlot()
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(2, 2));
+        var channel = storage.Channel;
+        NeedleChannel.ComputeLayout(2, 2, out _, out _, out var slots, out _);
+        using var started = new ManualResetEventSlim();
+        using var stop = new CancellationTokenSource();
+        var retiring = 0L;
+        var canceller = new Thread(() =>
+        {
+            started.Set();
+            while (!stop.IsCancellationRequested)
+                channel.Cancel((ulong)Volatile.Read(ref retiring));
+        }) { IsBackground = true };
+        canceller.Start();
+        started.Wait();
+        try
+        {
+            for (ulong i = 0; i < (ulong)slots; i++)
+            {
+                Assert.True(channel.TrySubmitQuery("old"u8, out _));
+                Assert.True(channel.TryClaim(out _, out _));
+            }
+            for (ulong i = (ulong)slots; i < 50_000; i++)
+            {
+                var old = i - (ulong)slots;
+                Volatile.Write(ref retiring, (long)old);
+                Assert.True(channel.TrySubmitQuery("new"u8, out var ticket));
+                Assert.Equal(i, ticket);
+                channel.Cancel(old);
+                channel.Cancel(ticket ^ (1UL << 63));
+                Assert.False(channel.IsCancelled(old));
+                Assert.False(channel.IsCancelled(ticket));
+                Assert.True(channel.TryClaim(out _, out var claimed));
+                channel.Cancel(claimed);
+                Assert.True(channel.IsCancelled(ticket));
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            canceller.Join();
+        }
+    }
+
+    [Fact]
     public void PayloadLongerThanCapacityIsRejected()
     {
         Assert.False(channel.TrySubmitQuery(new byte[ChannelLimits.QueryCapacity + 1], out var ticket));

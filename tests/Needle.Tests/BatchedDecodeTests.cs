@@ -12,7 +12,7 @@ using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
-public sealed unsafe class BatchedDecodeTests : IDisposable
+public sealed class BatchedDecodeTests : IDisposable
 {
     readonly Model model;
     readonly ITestOutputHelper output;
@@ -44,14 +44,14 @@ public sealed unsafe class BatchedDecodeTests : IDisposable
             Assert.True(expected[i] == actual[i], $"{label}: logit {i} differs ({expected[i]} vs {actual[i]})");
     }
 
-    float PooledConfidence(Engine engine, float[] pooled, float[] scratch)
+    unsafe float PooledConfidence(Engine engine, float[] pooled, float[] scratch)
     {
         fixed (float* p = pooled)
         fixed (float* s = scratch)
             return engine.ConfidenceLogit(p, s);
     }
 
-    float PooledConfidence(BatchedEngine engine, int slot, float[] pooled, float[] scratch)
+    unsafe float PooledConfidence(BatchedEngine engine, int slot, float[] pooled, float[] scratch)
     {
         fixed (float* p = pooled)
         fixed (float* s = scratch)
@@ -61,7 +61,7 @@ public sealed unsafe class BatchedDecodeTests : IDisposable
     [Theory]
     [InlineData(1)]
     [InlineData(4)]
-    public void EngineBatchMatchesSingleFeed(int threads)
+    public unsafe void EngineBatchMatchesSingleFeed(int threads)
     {
         var policy = ThreadPolicy.Default.WithThreads(threads);
         using var single0 = new Engine(model, policy, 512, 16) { Pooling = true };
@@ -131,7 +131,7 @@ public sealed unsafe class BatchedDecodeTests : IDisposable
         AssertLogitsEqual(LogitsOf(singleA), BatchRow(batched, 1), "reordered row slot 0");
     }
 
-    static float[] BatchRow(BatchedEngine engine, int compactRow)
+    static unsafe float[] BatchRow(BatchedEngine engine, int compactRow)
     {
         var vocab = engine.VocabSize;
         var copy = new float[vocab];
@@ -228,7 +228,7 @@ public sealed unsafe class BatchedDecodeTests : IDisposable
     }
 
     [Fact]
-    public void MidFlightCancelStopsOnlyThatLane()
+    public async Task MidFlightCancelStopsOnlyThatLane()
     {
         var options = Options(4);
         var tools = BenchPrompts.GameToolsJson;
@@ -245,7 +245,7 @@ public sealed unsafe class BatchedDecodeTests : IDisposable
             while (Volatile.Read(ref batch.TurnGate) == 0 && Environment.TickCount64 < deadline) spin.SpinOnce();
             Assert.NotEqual(0, Volatile.Read(ref batch.TurnGate));
             batch.RequestCancel(3);
-            var actual = task.Result;
+            var actual = await task;
             if (!actual[3].Success && actual[3].Error == "cancelled")
             {
                 for (var i = 0; i < queries.Length; i++)
