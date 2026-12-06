@@ -138,12 +138,12 @@ public sealed unsafe class UpstreamBughuntTests
         return bytes.ToArray();
     }
 
-    static Tokenizer SyntheticTokenizer(byte* blob, int length)
+    static Tokenizer SyntheticTokenizer(byte* blob, int length, int maxInput = 4096)
     {
         var model = (Model)RuntimeHelpers.GetUninitializedObject(typeof(Model));
         typeof(Model).GetField("TokenizerBlob", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(model, Pointer.Box(blob, typeof(byte*)));
         typeof(Model).GetField("TokenizerLength", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(model, (nuint)length);
-        return new Tokenizer(model, 4096);
+        return new Tokenizer(model, maxInput);
     }
 
     static List<(string, float, byte)> BaseVocabulary()
@@ -151,6 +151,76 @@ public sealed unsafe class UpstreamBughuntTests
         var pieces = new List<(string, float, byte)> { ("<pad>", 0, 2), ("</s>", 0, 2), ("<s>", 0, 2), ("<unk>", 0, 1) };
         for (var b = 0; b < 256; b++) pieces.Add(($"<0x{b:X2}>", 0, 4));
         return pieces;
+    }
+
+    [Fact]
+    public void TokenizerCompactHeapPreservesStaleCandidateAndTieRules()
+    {
+        var pieces = BaseVocabulary();
+        foreach (var p in new[] { "a", "b", "c", "d", "x", "y", ">" }) pieces.Add((p, 0, 0));
+        pieces.AddRange(new[] {
+            ("ab", 9f, (byte)0), ("bc", 10f, (byte)0), ("cd", 8f, (byte)0),
+            ("abc", 7f, (byte)0), ("bcd", 6f, (byte)0),
+            ("xy", 5f, (byte)0), ("yx", 5f, (byte)0),
+            ("<x", 0f, (byte)3), ("<x>", 0f, (byte)3)
+        });
+        var blob = SyntheticBlob(pieces, false);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length);
+            var ids = new int[64];
+            var count = tokenizer.Encode("abcd<x>xyx"u8, ids, false);
+            Assert.Equal(new[] { "abc", "d", "<x>", "xy", "x" },
+                ids[..count].Select(tokenizer.PieceText).ToArray());
+        }
+    }
+
+    [Fact]
+    public void ShortPieceLookupKeepsFirstDuplicateAndDoesNotAliasAnAbsentRow()
+    {
+        var pieces = BaseVocabulary();
+        var a = pieces.Count;
+        pieces.Add(("a", 0, 0));
+        pieces.Add(("a", 3, 0));
+        var ab = pieces.Count;
+        pieces.Add(("ab", 2, 0));
+        pieces.Add(("ab", 9, 0));
+        var q = pieces.Count;
+        pieces.Add(("q", 0, 0));
+        var blob = SyntheticBlob(pieces, false);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length);
+            var ids = new int[8];
+            Assert.Equal(4, tokenizer.Encode("abaqa"u8, ids, false));
+            Assert.Equal(new[] { ab, a, q, a }, ids[..4]);
+        }
+    }
+
+    [Fact]
+    public void TokenizerHandlesCapacityBoundaryAndMalformedUtf8WithoutAllocating()
+    {
+        const int maxInput = 1 << 16;
+        var pieces = BaseVocabulary();
+        pieces.Add(("▁", 0, 0));
+        var blob = SyntheticBlob(pieces, true);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length, maxInput);
+            var spaces = new byte[maxInput];
+            Array.Fill(spaces, (byte)' ');
+            var ids = new int[maxInput + 1];
+
+            Assert.Equal(maxInput + 1, tokenizer.Encode(spaces, ids));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var count = tokenizer.Encode(spaces, ids);
+            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            Assert.Equal(maxInput + 1, count);
+            Assert.All(ids, id => Assert.Equal(pieces.Count - 1, id));
+
+            Assert.Equal(4, tokenizer.Encode(new byte[] { 0xC0, 0x20 }, ids, false));
+            Assert.Equal(new[] { 4 + 0xC0, 4 + 0xE2, 4 + 0x96, 4 + 0x81 }, ids[..4]);
+        }
     }
 
     [Fact]
