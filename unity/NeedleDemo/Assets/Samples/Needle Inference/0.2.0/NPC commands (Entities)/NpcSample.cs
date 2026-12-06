@@ -82,6 +82,8 @@ namespace Needle.Samples
             void Execute(Entity entity, [EntityIndexInQuery] int sortKey, ref DynamicBuffer<NpcCommandElement> commands, ref NeedleOutcome outcome)
             {
                 commands.Clear();
+                Ecb.RemoveComponent<NeedleOutcome>(sortKey, entity);
+                if (outcome.Status != ReplyStatus.Called) return;
                 var handler = new NpcHandler();
                 unsafe
                 {
@@ -90,7 +92,6 @@ namespace Needle.Samples
                     var list = (NpcCommand*)UnsafeUtility.AddressOf(ref outcome.Calls);
                     for (var i = 0; i < count; i++) { NpcCommands.Dispatch(ref handler, list[i]); commands.Add(new NpcCommandElement { Command = handler.Last }); }
                 }
-                Ecb.RemoveComponent<NeedleOutcome>(sortKey, entity);
             }
         }
     }
