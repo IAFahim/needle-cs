@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using Needle;
 
@@ -68,25 +67,15 @@ internal static class Prime
 
         try
         {
-            using var model = Model.Open(modelPath);
-            var build = Stopwatch.StartNew();
-            using var session = new NeedleSession(model, toolsJson, sessionOptions);
-            build.Stop();
-            var tokens = session.ContextUsed;
-            var bytes = session.ExportPrimedPrefix();
-            File.WriteAllBytes(outPath, bytes);
-
-            var restore = Stopwatch.StartNew();
-            using var revived = new NeedleSession(model, toolsJson, bytes, sessionOptions);
-            restore.Stop();
-            if (revived.ContextUsed != tokens)
+            var result = PrimedPrefixBaker.Bake(modelPath, toolsJson, outPath, sessionOptions, includeModelOpenInBuildTime: false);
+            if (result.ValidationError is { } error)
             {
-                Console.Error.WriteLine($"primed prefix mismatch: baked {tokens} tokens, restored {revived.ContextUsed}");
+                Console.Error.WriteLine(error);
                 return 1;
             }
 
-            Console.Error.WriteLine($"prime: {tokens} tokens in {build.Elapsed.TotalMilliseconds:F1} ms, wrote {bytes.Length} bytes -> {outPath}");
-            Console.Error.WriteLine($"prime: restored {tokens} tokens in {restore.Elapsed.TotalMilliseconds:F1} ms (context {context}, threads {threads})");
+            Console.Error.WriteLine($"prime: {result.Tokens} tokens in {result.BuildMs:F1} ms, wrote {result.BytesWritten} bytes -> {outPath}");
+            Console.Error.WriteLine($"prime: restored {result.Tokens} tokens in {result.RestoreMs:F1} ms (context {context}, threads {threads})");
             Console.WriteLine(outPath);
             return 0;
         }

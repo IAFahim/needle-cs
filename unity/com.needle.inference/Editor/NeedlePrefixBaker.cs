@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
@@ -63,36 +62,16 @@ namespace Needle.Editor
                 Threading = ThreadPolicy.Game.WithThreads(Math.Clamp(Environment.ProcessorCount / 2, 1, 8)),
             };
 
-            Stopwatch build = Stopwatch.StartNew();
-            using (Model model = Model.Open(modelPath))
+            var result = PrimedPrefixBaker.Bake(modelPath, toolsJson, outputPath, options, includeModelOpenInBuildTime: true);
+            if (result.ValidationError != null)
             {
-                int tokens;
-                byte[] bytes;
-                using (NeedleSession session = new NeedleSession(model, toolsJson, options))
-                {
-                    build.Stop();
-                    tokens = session.ContextUsed;
-                    bytes = session.ExportPrimedPrefix();
-                }
-                File.WriteAllBytes(outputPath, bytes);
-
-                Stopwatch restore = Stopwatch.StartNew();
-                using (NeedleSession revived = new NeedleSession(model, toolsJson, bytes, options))
-                {
-                    restore.Stop();
-                    if (revived.ContextUsed != tokens)
-                    {
-                        throw new InvalidOperationException("primed prefix mismatch: baked " + tokens + " tokens, restored " + revived.ContextUsed);
-                    }
-                }
-                double buildMs = build.Elapsed.TotalMilliseconds;
-                double restoreMs = restore.Elapsed.TotalMilliseconds;
-                UnityEngine.Debug.Log("[Needle] primed prefix: " + tokens + " tokens in " + buildMs.ToString("F1") + " ms, wrote " + bytes.Length + " bytes -> " + outputPath);
-                UnityEngine.Debug.Log("[Needle] primed prefix: restored " + tokens + " tokens in " + restoreMs.ToString("F1") + " ms (context " + context + ")");
-                if (restoreMs > 50)
-                {
-                    UnityEngine.Debug.LogWarning("[Needle] primed prefix restore took " + restoreMs.ToString("F1") + " ms, above the 50 ms N64 budget on this machine.");
-                }
+                throw new InvalidOperationException(result.ValidationError);
+            }
+            UnityEngine.Debug.Log("[Needle] primed prefix: " + result.Tokens + " tokens in " + result.BuildMs.ToString("F1") + " ms, wrote " + result.BytesWritten + " bytes -> " + outputPath);
+            UnityEngine.Debug.Log("[Needle] primed prefix: restored " + result.Tokens + " tokens in " + result.RestoreMs.ToString("F1") + " ms (context " + context + ")");
+            if (result.RestoreMs > 50)
+            {
+                UnityEngine.Debug.LogWarning("[Needle] primed prefix restore took " + result.RestoreMs.ToString("F1") + " ms, above the 50 ms N64 budget on this machine.");
             }
             AssetDatabase.Refresh();
             return outputPath;

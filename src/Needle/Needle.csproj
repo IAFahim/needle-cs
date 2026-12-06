@@ -16,6 +16,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Needle.Tests" />
     <InternalsVisibleTo Include="needle" />
+    <InternalsVisibleTo Include="Needle.PrefixBaker" />
     <InternalsVisibleTo Include="Needle.Unity" />
     <InternalsVisibleTo Include="Needle.Unity.Tests" />
   </ItemGroup>
