@@ -282,7 +282,7 @@ public readonly unsafe struct NeedleChannel
         var requestCells = (int)Volatile.Read(ref *(long*)(block + RequestCellsOffset));
         var replyCells = (int)Volatile.Read(ref *(long*)(block + ReplyCellsOffset));
         var words = (int)Volatile.Read(ref *(long*)(block + CancelWordsOffset));
-        if (requestCells < 1 || replyCells < 1 || words < 1 ||
+        if (requestCells < 2 || replyCells < 2 || words < 1 ||
             (requestCells & (requestCells - 1)) != 0 || (replyCells & (replyCells - 1)) != 0 ||
             words != CancelWords(requestCells, replyCells) || LayoutBytes(requestCells, replyCells, words) > length)
             throw new InvalidDataException("Corrupt Needle channel header.");
@@ -443,7 +443,7 @@ public readonly unsafe struct NeedleChannel
 
     static int PowerOfTwo(int requested)
     {
-        var capacity = 1;
+        var capacity = 2;
         while (capacity < requested) capacity <<= 1;
         return capacity;
     }

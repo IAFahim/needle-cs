@@ -42,6 +42,7 @@ namespace Needle.Samples.Playground
 
         const float ArenaHalfExtent = 16f;
         const string InputControlName = "NeedleOrderInput";
+        const string MissingModelMessage = "Model files are missing. Open Tools > Needle > Set Up Demo Files.";
 
         const string AssistantToolsJson =
             "[{\"name\":\"get_weather\",\"description\":\"Get the current weather for a city.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"}},\"required\":[\"city\"]}}," +
@@ -79,7 +80,7 @@ namespace Needle.Samples.Playground
         volatile bool voiceReady;
         volatile bool voiceLoading;
 
-        volatile string initError = "";
+        readonly string[] initErrors = new string[3];
 
         ulong pendingTicket;
         int pendingMode = -1;
@@ -176,7 +177,7 @@ namespace Needle.Samples.Playground
             }
             catch (Exception e)
             {
-                initError = e.Message;
+                UnityEngine.Debug.LogWarning(e.Message);
             }
 
             StartHostForModeAsync(activeMode, selectedThreads);
@@ -272,19 +273,18 @@ namespace Needle.Samples.Playground
             string needlePath = Path.Combine(streamingDir, ModelFile);
             string whistlePath = Path.Combine(streamingDir, WhistleFile);
 
-            if (!File.Exists(needlePath))
-            {
-                initError = "Missing " + ModelFile + " in StreamingAssets. Copy from ref/hf/ or run tools/fetch.sh.";
-                lastStatus = initError;
-                return;
-            }
-
             int gen;
             lock (stateGate)
             {
                 if (mode == 0 && (squadReady || squadLoading)) return;
                 if (mode == 1 && (campReady || campLoading)) return;
                 if (mode == 2 && (voiceReady || voiceLoading)) return;
+                if (!File.Exists(needlePath) || (mode == 2 && !File.Exists(whistlePath)))
+                {
+                    Volatile.Write(ref initErrors[mode], MissingModelMessage);
+                    return;
+                }
+                Volatile.Write(ref initErrors[mode], null);
                 gen = initGeneration;
                 if (mode == 0) squadLoading = true;
                 else if (mode == 1) campLoading = true;
@@ -344,7 +344,6 @@ namespace Needle.Samples.Playground
                     }
                     else
                     {
-                        if (!File.Exists(whistlePath)) throw new FileNotFoundException("Missing whistle model: " + whistlePath);
                         var vh = new VoiceHost();
                         var vc = vh.Start(new VoiceHostOptions
                         {
@@ -373,10 +372,11 @@ namespace Needle.Samples.Playground
                 {
                     lock (stateGate)
                     {
+                        if (isDisposed || gen != initGeneration) return;
+                        Volatile.Write(ref initErrors[mode], e.GetType().Name + ": " + e.Message);
                         if (mode == 0) squadLoading = false;
                         else if (mode == 1) campLoading = false;
                         else voiceLoading = false;
-                        initError = e.GetType().Name + ": " + e.Message;
                     }
                 }
             })
@@ -432,7 +432,7 @@ namespace Needle.Samples.Playground
                 if (!squadReady || squadHost == null)
                 {
                     StartHostForModeAsync(0, selectedThreads);
-                    lastStatus = "Loading Squad engine...";
+                    lastStatus = Volatile.Read(ref initErrors[0]) ?? "Loading Squad engine...";
                     return false;
                 }
                 if (hasPending && pendingMode == 0) squadHost.Cancel(pendingTicket);
@@ -450,7 +450,7 @@ namespace Needle.Samples.Playground
                 if (!campReady || campHost == null)
                 {
                     StartHostForModeAsync(1, selectedThreads);
-                    lastStatus = "Loading Smart Camp engine...";
+                    lastStatus = Volatile.Read(ref initErrors[1]) ?? "Loading Smart Camp engine...";
                     return false;
                 }
                 if (hasPending && pendingMode == 1) campHost.Cancel(pendingTicket);
@@ -466,7 +466,7 @@ namespace Needle.Samples.Playground
             if (!voiceReady || voiceHost == null)
             {
                 StartHostForModeAsync(2, selectedThreads);
-                lastStatus = "Loading Assistant + Whistle...";
+                lastStatus = Volatile.Read(ref initErrors[2]) ?? "Loading Assistant + Whistle...";
                 return false;
             }
             if (!voiceHost.Channel.TrySubmitQuery(utf8, out ulong vTicket)) return false;
@@ -483,7 +483,7 @@ namespace Needle.Samples.Playground
             if (!voiceReady || voiceHost == null)
             {
                 SelectMode(2);
-                lastStatus = "Loading Whistle + Assistant...";
+                lastStatus = Volatile.Read(ref initErrors[2]) ?? "Loading Whistle + Assistant...";
                 return false;
             }
 
@@ -559,7 +559,7 @@ namespace Needle.Samples.Playground
 
         void Update()
         {
-            if (AutoDemo && !autoDemoSent && squadReady && (Time.realtimeSinceStartupAsDouble - enableTime) > 0.45)
+            if (AutoDemo && !autoDemoSent && activeMode == 0 && squadReady && (Time.realtimeSinceStartupAsDouble - enableTime) > 0.45)
             {
                 autoDemoSent = true;
                 RunOrder("switch to wedge formation and move to 5, 4");
@@ -1279,25 +1279,29 @@ namespace Needle.Samples.Playground
             GUILayout.BeginArea(new Rect(dock.x + 10f, dock.y + 10f, dock.width - 20f, dock.height - 20f));
 
             bool modeReady = activeMode == 0 ? squadReady : activeMode == 1 ? campReady : voiceReady;
-            string pillText = hasPending ? "THINKING..." : modeReady ? "ENGINE READY (" + activeThreadId + "T)" : "LOADING MODEL...";
+            bool modeLoading = activeMode == 0 ? squadLoading : activeMode == 1 ? campLoading : voiceLoading;
+            bool modePending = hasPending && (pendingMode == activeMode || (activeMode == 2 && pendingMode == 3));
+            string initError = Volatile.Read(ref initErrors[activeMode]);
+            string pillText = modeReady ? (modePending ? "THINKING..." : "ENGINE READY (" + activeThreadId + "T)")
+                : initError != null || !modeLoading ? "ENGINE UNAVAILABLE" : "LOADING MODEL...";
             GUIStyle pill = new GUIStyle(GUI.skin.box);
             pill.fontStyle = FontStyle.Bold;
             pill.fontSize = 12;
             pill.alignment = TextAnchor.MiddleCenter;
             pill.normal.textColor = Color.white;
-            pill.normal.background = modeReady && !hasPending ? greenPillTex : amberPillTex;
+            pill.normal.background = modeReady && !modePending ? greenPillTex : amberPillTex;
             GUILayout.Box(pillText, pill, GUILayout.ExpandWidth(true), GUILayout.Height(24f));
 
             if (!string.IsNullOrEmpty(initError))
             {
-                GUILayout.Label("Error: " + initError, labelStyle);
+                GUILayout.Label(initError, labelStyle);
             }
 
             GUILayout.Space(6f);
             GUILayout.Label("Type Natural-Language Command (Press Enter):", mutedStyle);
 
             Event ev = Event.current;
-            bool submitOnEnter = ev.type == EventType.KeyDown
+            bool submitOnEnter = modeReady && ev.type == EventType.KeyDown
                 && (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter)
                 && GUI.GetNameOfFocusedControl() == InputControlName;
             if (submitOnEnter)
@@ -1306,6 +1310,8 @@ namespace Needle.Samples.Playground
                 RunOrder(inputOrder);
             }
 
+            bool guiEnabled = GUI.enabled;
+            GUI.enabled = guiEnabled && modeReady;
             GUILayout.BeginHorizontal();
             GUI.SetNextControlName(InputControlName);
             inputOrder = GUILayout.TextField(inputOrder ?? "", 256, inputStyle, GUILayout.Height(30f), GUILayout.ExpandWidth(true), GUILayout.MinWidth(100f));
@@ -1356,6 +1362,7 @@ namespace Needle.Samples.Playground
             }
 
             GUILayout.EndScrollView();
+            GUI.enabled = guiEnabled;
             GUILayout.EndArea();
         }
 

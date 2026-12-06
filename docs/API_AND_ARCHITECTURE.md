@@ -1031,12 +1031,6 @@ Importable via **Window -> Package Manager -> Needle Inference -> Samples**:
 4. **`Voice`** (`Samples~/Voice`): Minimal Whistle `PushToTalk` speech-to-text sample.
 
 ### Opening `unity/NeedleDemo` Locally
-Large weight/audio binaries are git-ignored under `unity/NeedleDemo/Assets/StreamingAssets/`. Before opening `unity/NeedleDemo` in Unity 7 (`7000.0+`):
+Run `tools/fetch.sh` from the repository root to download the model and audio files. Open `unity/NeedleDemo` in Unity 7 (`7000.0+`). Choose **Tools > Needle > Set Up Demo Files** and select the repository's `ref` folder. The setup copies the missing demo files into the project's `Assets/StreamingAssets`.
 
-```sh
-tools/fetch.sh
-mkdir -p unity/NeedleDemo/Assets/StreamingAssets
-cp ref/hf/needle3.cact ref/hf/whistle/whistle.cact ref/audio/*.wav unity/NeedleDemo/Assets/StreamingAssets/
-```
-
-Then open `unity/NeedleDemo` in Unity and open `Assets/Samples/Needle Inference/0.2.0/Playground (3D Arena + HUD)/Scenes/NeedlePlayground.unity` and press Play.
+Choose **Tools > Needle > Open Playground Scene** and press Play.

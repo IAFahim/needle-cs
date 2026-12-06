@@ -292,9 +292,9 @@ public sealed unsafe partial class NeedleSession : IDisposable
         chosenTools = retrieval ? new int[Math.Max(0, this.options.RetrievalTopK)] : Array.Empty<int>();
         activeTools = retrieval ? new int[Math.Max(0, this.options.RetrievalTopK)] : Array.Empty<int>();
         active = allTools;
-        grammar = precompiled != null ? new Grammar(precompiled) : new Grammar(active.Tools);
         try
         {
+            grammar = precompiled != null ? new Grammar(precompiled) : new Grammar(active.Tools);
             if (retrieval)
             {
                 if (primedPrefix.Length > 0) throw new ArgumentException("a primed prefix cannot be combined with tool retrieval; raise RetrievalTopK or drop the prefix");
@@ -1448,7 +1448,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         embedder?.Dispose();
         tokenizer.Dispose();
         trie.Dispose();
-        grammar.Dispose();
+        grammar?.Dispose();
         Mem.Free(mask);
         Mem.Free(reasoningMask);
         Mem.Free(decisionMask);

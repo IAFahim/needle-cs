@@ -76,6 +76,35 @@ public sealed class ChannelTests : IDisposable
     }
 
     [Fact]
+    public void ARingAskedForOneCellKeepsTwoQueuedRequestsAndReplies()
+    {
+        using var single = new DisposableChannel(NeedleChannel.Allocate(1, 1));
+        var channel = single.Channel;
+        for (ulong round = 0; round < 50; round++)
+        {
+            Assert.True(channel.TrySubmitQuery("first"u8, out var first));
+            Assert.True(channel.TrySubmitQuery("second"u8, out var second));
+            Assert.False(channel.TrySubmitQuery("overflow"u8, out _));
+            Assert.True(channel.TryClaim(out var request, out var claimed));
+            Assert.Equal(first, claimed);
+            Assert.True("first"u8.SequenceEqual(Utf8.AsSpan(ref request.Utf8, request.Utf8Length)));
+            Assert.True(channel.TryClaim(out request, out claimed));
+            Assert.Equal(second, claimed);
+            Assert.True("second"u8.SequenceEqual(Utf8.AsSpan(ref request.Utf8, request.Utf8Length)));
+            Assert.False(channel.TryClaim(out _, out _));
+
+            Assert.True(channel.TryPublishReply(new ChannelReply { Ticket = first }));
+            Assert.True(channel.TryPublishReply(new ChannelReply { Ticket = second }));
+            Assert.False(channel.TryPublishReply(new ChannelReply { Ticket = ulong.MaxValue }));
+            Assert.True(channel.TryReceive(out var received));
+            Assert.Equal(first, received.Ticket);
+            Assert.True(channel.TryReceive(out received));
+            Assert.Equal(second, received.Ticket);
+            Assert.False(channel.TryReceive(out _));
+        }
+    }
+
+    [Fact]
     public void RingPositionsWrapWithoutCorruption()
     {
         var roundTrips = 10_000;
@@ -113,11 +142,13 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
-    [Fact]
-    public void MultipleProducersAndConsumersLoseNoTickets()
+    [Theory]
+    [InlineData(256, 262_144)]
+    [InlineData(1, 8_192)]
+    public void MultipleProducersAndConsumersLoseNoTickets(int capacity, int perProducer)
     {
-        const int producers = 4, consumers = 4, perProducer = 262_144;
-        var stress = NeedleChannel.Allocate(256, 256);
+        const int producers = 4, consumers = 4;
+        var stress = NeedleChannel.Allocate(capacity, capacity);
         try
         {
             var remaining = producers * perProducer;

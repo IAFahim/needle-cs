@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Xunit;
 
 namespace Needle.Tests.Bughunt;
@@ -219,19 +220,26 @@ internal static unsafe class MemoryProbe
                 channel.Free();
                 throw new InvalidOperationException("allocated");
             }
-            var bytes = File.ReadAllBytes(path);
-            Model model;
-            if (mode.StartsWith("guarded", StringComparison.Ordinal)) model = Model.FromMemory(GuardedMemory.AgainstGuardPage(bytes), (nuint)bytes.Length);
-            else model = Model.FromBytes(bytes);
-            using (model)
+            if (mode == "rejected-tool-schema")
             {
-                if (mode.EndsWith("tokenizer", StringComparison.Ordinal))
-                {
-                    using var tokenizer = new Tokenizer(model);
-                }
-                if (mode == "vocabulary") model.GetVocabulary();
+                outcome = MemoryBughuntLeakTests.MeasureRejectedToolSchema(path);
             }
-            outcome = "loaded";
+            else
+            {
+                var bytes = File.ReadAllBytes(path);
+                Model model;
+                if (mode.StartsWith("guarded", StringComparison.Ordinal)) model = Model.FromMemory(GuardedMemory.AgainstGuardPage(bytes), (nuint)bytes.Length);
+                else model = Model.FromBytes(bytes);
+                using (model)
+                {
+                    if (mode.EndsWith("tokenizer", StringComparison.Ordinal))
+                    {
+                        using var tokenizer = new Tokenizer(model);
+                    }
+                    if (mode == "vocabulary") model.GetVocabulary();
+                }
+                outcome = "loaded";
+            }
         }
         catch (Exception e)
         {
@@ -255,6 +263,7 @@ internal static unsafe class MemoryProbe
             foreach (var part in new[] { "exec", "--runtimeconfig", stem + ".runtimeconfig.json", "--depsfile", stem + ".deps.json", assembly }) start.ArgumentList.Add(part);
             start.Environment[Variable] = $"{mode}:{argument ?? file}";
             start.Environment["DOTNET_DbgEnableMiniDump"] = "0";
+            if (mode == "rejected-tool-schema") start.Environment["MALLOC_ARENA_MAX"] = "1";
             using var process = Process.Start(start)!;
             var errors = process.StandardError.ReadToEndAsync();
             var output = process.StandardOutput.ReadToEndAsync();
@@ -466,6 +475,57 @@ public sealed unsafe class MemoryBughuntTests
 
 public sealed unsafe class MemoryBughuntLeakTests
 {
+    [Fact]
+    public void RejectedToolSchemaReleasesWorkersAndNativeBuffers()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        MemoryProbe.AssertOutcome("rejected-tool-schema", Array.Empty<byte>(), "probe released", "0 workers", Assets.Model);
+    }
+
+    internal static string MeasureRejectedToolSchema(string modelPath)
+    {
+        const string schema = """[{"name":"pick","parameters":{"oneOf":[{"type":"object","properties":{"choice":{"type":"string"}}}]}}]""";
+        var options = new NeedleOptions { Threading = ThreadPolicy.Game.WithThreads(2) };
+        using var model = Model.Open(modelPath);
+        model.GetVocabulary();
+
+        void Reject()
+        {
+            var error = Assert.Throws<NotSupportedException>(() => new NeedleSession(model, schema, options).Dispose());
+            Assert.Contains("'pick'", error.Message);
+        }
+
+        Reject();
+        var before = VirtualBytes();
+        for (var i = 0; i < 8; i++) Reject();
+        int workers = CountNeedleWorkers();
+        var deadline = Environment.TickCount64 + 1000;
+        while (workers != 0 && Environment.TickCount64 < deadline)
+        {
+            Thread.Sleep(5);
+            workers = CountNeedleWorkers();
+        }
+        var grown = VirtualBytes() - before;
+        var status = workers == 0 && grown < 192L << 20 ? "released" : "leaked";
+        return $"{status}: {workers} workers, address space grew by {grown >> 20} MiB";
+    }
+
+    static int CountNeedleWorkers()
+    {
+        int workers = 0;
+        foreach (var thread in Directory.EnumerateDirectories("/proc/self/task"))
+        {
+            try
+            {
+                if (File.ReadAllText(Path.Combine(thread, "comm")).StartsWith("needle-", StringComparison.Ordinal))
+                    workers++;
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+        return workers;
+    }
+
     static long VirtualBytes()
     {
         foreach (var line in File.ReadAllLines("/proc/self/status"))

@@ -1,27 +1,113 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
 
 namespace Needle.Samples.Playground.Editor
 {
     public static class NeedlePlaygroundSetup
     {
-        [MenuItem("Tools/Needle/Rebuild Playground Scene")]
+        [MenuItem("Tools/Needle/Open Playground Scene")]
         public static void CreateAndSave()
         {
             string root = ResolveSampleRoot();
+            string scenePath = root + "/Scenes/NeedlePlayground.unity";
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            if (File.Exists(scenePath)) OpenPlaygroundScene(scenePath);
+            else BuildScene(root, scenePath, false);
+        }
+
+        [MenuItem("Tools/Needle/Rebuild Playground Scene...")]
+        static void Rebuild()
+        {
+            string root = ResolveSampleRoot();
+            string scenePath = root + "/Scenes/NeedlePlayground.unity";
+            bool exists = File.Exists(scenePath);
+            if (exists && !EditorUtility.DisplayDialog("Rebuild Playground Scene",
+                "Replace all GameObjects in " + scenePath + " with the original Playground layout?",
+                "Rebuild", "Cancel")) return;
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            BuildScene(root, scenePath, exists);
+        }
+
+        [MenuItem("Tools/Needle/Set Up Demo Files")]
+        static void SetUpDemoFiles()
+        {
+            const string title = "Set Up Demo Files";
+            string folder = EditorUtility.OpenFolderPanel("Choose the downloaded demo files folder (ref)", "", "");
+            if (string.IsNullOrEmpty(folder)) return;
+
+            string destination = Application.streamingAssetsPath;
+            var installed = new List<string>();
+            var missing = new List<string>();
+            try
+            {
+                foreach (string relative in new[] { "hf/needle3.cact", "hf/whistle/whistle.cact", "audio/record.wav", "audio/hotword.wav", "audio/test.wav" })
+                {
+                    string fileName = Path.GetFileName(relative);
+                    string target = Path.Combine(destination, fileName);
+                    if (File.Exists(target)) continue;
+
+                    string source = Path.Combine(folder, relative);
+                    if (!File.Exists(source)) source = Path.Combine(folder, fileName);
+                    if (!File.Exists(source))
+                    {
+                        missing.Add(fileName);
+                        continue;
+                    }
+
+                    Directory.CreateDirectory(destination);
+                    string temporary = Path.Combine(destination, "." + Guid.NewGuid().ToString("N") + ".tmp");
+                    try
+                    {
+                        File.Copy(source, temporary);
+                        File.Move(temporary, target);
+                    }
+                    finally
+                    {
+                        File.Delete(temporary);
+                    }
+                    installed.Add(fileName);
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                EditorUtility.DisplayDialog(title, e.Message, "OK");
+                return;
+            }
+            finally
+            {
+                if (installed.Count > 0) AssetDatabase.Refresh();
+            }
+
+            string message = installed.Count == 0 ? "No new files were copied." : "Copied to " + destination + ":\n" + string.Join("\n", installed);
+            if (missing.Count > 0) message += "\n\nStill missing:\n" + string.Join("\n", missing);
+            if (installed.Count > 0 && EditorApplication.isPlaying) message += "\n\nRestart Play mode to load the installed files.";
+            EditorUtility.DisplayDialog(title, message, "OK");
+        }
+
+        static Scene OpenPlaygroundScene(string scenePath)
+        {
+            var scene = SceneManager.GetSceneByPath(scenePath);
+            if (!scene.isLoaded) return EditorSceneManager.OpenScene(scenePath);
+            SceneManager.SetActiveScene(scene);
+            return scene;
+        }
+
+        static void BuildScene(string root, string scenePath, bool rebuild)
+        {
             string texturesDir = root + "/Textures";
             string materialsDir = root + "/Materials";
-            string scenesDir = root + "/Scenes";
-            string scenePath = scenesDir + "/NeedlePlayground.unity";
             string gridTexturePath = texturesDir + "/ArenaGrid.png";
 
             EnsureFolder(texturesDir);
             EnsureFolder(materialsDir);
-            EnsureFolder(scenesDir);
+            EnsureFolder(root + "/Scenes");
 
             var litShader = GraphicsSettings.currentRenderPipeline != null
                 ? Shader.Find("Universal Render Pipeline/Lit")
@@ -30,35 +116,38 @@ namespace Needle.Samples.Playground.Editor
                 litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
 
             Texture2D gridTex = CreateOrLoadArenaTexture(gridTexturePath);
-            var mFloor = CreateOrUpdateMaterial(materialsDir + "/M_Floor.mat", litShader, new Color(0.95f, 0.98f, 1f), 0.25f, 0.1f, false, Color.black, gridTex, new Vector2(6f, 6f));
-            var mTrim = CreateOrUpdateMaterial(materialsDir + "/M_FloorTrim.mat", litShader, new Color(0.08f, 0.11f, 0.17f), 0.35f, 0.3f, false, Color.black, null, Vector2.one);
-            var mAccentRing = CreateOrUpdateMaterial(materialsDir + "/M_AccentRing.mat", litShader, new Color(0.14f, 0.45f, 0.72f), 0.4f, 0.2f, true, new Color(0.06f, 0.24f, 0.42f), null, Vector2.one);
-            var mCommander = CreateOrUpdateMaterial(materialsDir + "/M_Commander.mat", litShader, new Color(0.18f, 0.74f, 0.98f), 0.5f, 0.25f, true, new Color(0.05f, 0.26f, 0.42f), null, Vector2.one);
-            var mLyra = CreateOrUpdateMaterial(materialsDir + "/M_Lyra.mat", litShader, new Color(0.22f, 0.86f, 0.62f), 0.45f, 0.2f, true, new Color(0.04f, 0.26f, 0.18f), null, Vector2.one);
-            var mKael = CreateOrUpdateMaterial(materialsDir + "/M_Kael.mat", litShader, new Color(0.36f, 0.56f, 0.96f), 0.45f, 0.25f, true, new Color(0.08f, 0.16f, 0.36f), null, Vector2.one);
-            var mVex = CreateOrUpdateMaterial(materialsDir + "/M_Vex.mat", litShader, new Color(0.64f, 0.44f, 0.96f), 0.45f, 0.2f, true, new Color(0.18f, 0.10f, 0.34f), null, Vector2.one);
-            var mMira = CreateOrUpdateMaterial(materialsDir + "/M_Mira.mat", litShader, new Color(0.95f, 0.72f, 0.24f), 0.5f, 0.2f, true, new Color(0.28f, 0.18f, 0.04f), null, Vector2.one);
-            var mOrc = CreateOrUpdateMaterial(materialsDir + "/M_Orc.mat", litShader, new Color(0.82f, 0.22f, 0.24f), 0.4f, 0.15f, false, Color.black, null, Vector2.one);
-            var mStone = CreateOrUpdateMaterial(materialsDir + "/M_Stone.mat", litShader, new Color(0.22f, 0.26f, 0.34f), 0.25f, 0.15f, false, Color.black, null, Vector2.one);
-            var mTimber = CreateOrUpdateMaterial(materialsDir + "/M_Timber.mat", litShader, new Color(0.34f, 0.24f, 0.17f), 0.2f, 0.05f, false, Color.black, null, Vector2.one);
-            var mSteel = CreateOrUpdateMaterial(materialsDir + "/M_Steel.mat", litShader, new Color(0.62f, 0.68f, 0.78f), 0.7f, 0.8f, false, Color.black, null, Vector2.one);
-            var mLamp = CreateOrUpdateMaterial(materialsDir + "/M_Lamp.mat", litShader, new Color(1.0f, 0.8f, 0.35f), 0.6f, 0.1f, true, new Color(0.95f, 0.72f, 0.25f), null, Vector2.one);
-            var mGate = CreateOrUpdateMaterial(materialsDir + "/M_Gate.mat", litShader, new Color(0.2f, 0.9f, 0.5f), 0.7f, 0.2f, true, new Color(0.12f, 0.6f, 0.32f), null, Vector2.one);
-            var mOrb = CreateOrUpdateMaterial(materialsDir + "/M_Orb.mat", litShader, new Color(0.28f, 0.30f, 0.42f), 0.8f, 0.3f, true, new Color(0.16f, 0.20f, 0.38f), null, Vector2.one);
-            var mWaypoint = CreateOrUpdateMaterial(materialsDir + "/M_Waypoint.mat", litShader, new Color(0.15f, 0.92f, 1.0f), 0.7f, 0.2f, true, new Color(0.12f, 0.85f, 1.0f), null, Vector2.one);
-            var mBeaconRed = CreateOrUpdateMaterial(materialsDir + "/M_BeaconRed.mat", litShader, new Color(0.95f, 0.24f, 0.28f), 0.6f, 0.2f, true, new Color(0.9f, 0.18f, 0.2f), null, Vector2.one);
+            var mFloor = CreateOrLoadMaterial(materialsDir + "/M_Floor.mat", litShader, new Color(0.95f, 0.98f, 1f), 0.25f, 0.1f, false, Color.black, gridTex, new Vector2(6f, 6f));
+            var mTrim = CreateOrLoadMaterial(materialsDir + "/M_FloorTrim.mat", litShader, new Color(0.08f, 0.11f, 0.17f), 0.35f, 0.3f, false, Color.black, null, Vector2.one);
+            var mAccentRing = CreateOrLoadMaterial(materialsDir + "/M_AccentRing.mat", litShader, new Color(0.14f, 0.45f, 0.72f), 0.4f, 0.2f, true, new Color(0.06f, 0.24f, 0.42f), null, Vector2.one);
+            var mCommander = CreateOrLoadMaterial(materialsDir + "/M_Commander.mat", litShader, new Color(0.18f, 0.74f, 0.98f), 0.5f, 0.25f, true, new Color(0.05f, 0.26f, 0.42f), null, Vector2.one);
+            var mLyra = CreateOrLoadMaterial(materialsDir + "/M_Lyra.mat", litShader, new Color(0.22f, 0.86f, 0.62f), 0.45f, 0.2f, true, new Color(0.04f, 0.26f, 0.18f), null, Vector2.one);
+            var mKael = CreateOrLoadMaterial(materialsDir + "/M_Kael.mat", litShader, new Color(0.36f, 0.56f, 0.96f), 0.45f, 0.25f, true, new Color(0.08f, 0.16f, 0.36f), null, Vector2.one);
+            var mVex = CreateOrLoadMaterial(materialsDir + "/M_Vex.mat", litShader, new Color(0.64f, 0.44f, 0.96f), 0.45f, 0.2f, true, new Color(0.18f, 0.10f, 0.34f), null, Vector2.one);
+            var mMira = CreateOrLoadMaterial(materialsDir + "/M_Mira.mat", litShader, new Color(0.95f, 0.72f, 0.24f), 0.5f, 0.2f, true, new Color(0.28f, 0.18f, 0.04f), null, Vector2.one);
+            var mOrc = CreateOrLoadMaterial(materialsDir + "/M_Orc.mat", litShader, new Color(0.82f, 0.22f, 0.24f), 0.4f, 0.15f, false, Color.black, null, Vector2.one);
+            var mStone = CreateOrLoadMaterial(materialsDir + "/M_Stone.mat", litShader, new Color(0.22f, 0.26f, 0.34f), 0.25f, 0.15f, false, Color.black, null, Vector2.one);
+            var mTimber = CreateOrLoadMaterial(materialsDir + "/M_Timber.mat", litShader, new Color(0.34f, 0.24f, 0.17f), 0.2f, 0.05f, false, Color.black, null, Vector2.one);
+            var mSteel = CreateOrLoadMaterial(materialsDir + "/M_Steel.mat", litShader, new Color(0.62f, 0.68f, 0.78f), 0.7f, 0.8f, false, Color.black, null, Vector2.one);
+            var mLamp = CreateOrLoadMaterial(materialsDir + "/M_Lamp.mat", litShader, new Color(1.0f, 0.8f, 0.35f), 0.6f, 0.1f, true, new Color(0.95f, 0.72f, 0.25f), null, Vector2.one);
+            var mGate = CreateOrLoadMaterial(materialsDir + "/M_Gate.mat", litShader, new Color(0.2f, 0.9f, 0.5f), 0.7f, 0.2f, true, new Color(0.12f, 0.6f, 0.32f), null, Vector2.one);
+            var mOrb = CreateOrLoadMaterial(materialsDir + "/M_Orb.mat", litShader, new Color(0.28f, 0.30f, 0.42f), 0.8f, 0.3f, true, new Color(0.16f, 0.20f, 0.38f), null, Vector2.one);
+            var mWaypoint = CreateOrLoadMaterial(materialsDir + "/M_Waypoint.mat", litShader, new Color(0.15f, 0.92f, 1.0f), 0.7f, 0.2f, true, new Color(0.12f, 0.85f, 1.0f), null, Vector2.one);
+            var mBeaconRed = CreateOrLoadMaterial(materialsDir + "/M_BeaconRed.mat", litShader, new Color(0.95f, 0.24f, 0.28f), 0.6f, 0.2f, true, new Color(0.9f, 0.18f, 0.2f), null, Vector2.one);
 
-            Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-
-            RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.26f, 0.33f, 0.46f);
-            RenderSettings.ambientEquatorColor = new Color(0.16f, 0.20f, 0.28f);
-            RenderSettings.ambientGroundColor = new Color(0.08f, 0.10f, 0.14f);
-            RenderSettings.fog = true;
-            RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor = new Color(0.05f, 0.07f, 0.11f);
-            RenderSettings.fogStartDistance = 42f;
-            RenderSettings.fogEndDistance = 105f;
+            Scene scene = rebuild ? OpenPlaygroundScene(scenePath) : EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            const string undoName = "Build Playground Scene";
+            Undo.IncrementCurrentGroup();
+            int undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(undoName);
+            if (rebuild)
+            {
+                foreach (var existing in scene.GetRootGameObjects())
+                    Undo.DestroyObjectImmediate(existing);
+            }
+            else
+            {
+                SetDefaultRenderSettings();
+            }
 
             var sunGo = new GameObject("SunLight");
             sunGo.transform.rotation = Quaternion.Euler(52f, -32f, 0f);
@@ -149,14 +238,23 @@ namespace Needle.Samples.Playground.Editor
             controller.Threads = 4;
             controller.AutoDemo = true;
 
+            foreach (var created in scene.GetRootGameObjects())
+                Undo.RegisterCreatedObjectUndo(created, undoName);
+            Undo.CollapseUndoOperations(undoGroup);
             EditorSceneManager.SaveScene(scene, scenePath);
-            EditorBuildSettings.scenes = new EditorBuildSettingsScene[]
-            {
-                new EditorBuildSettingsScene(scenePath, true)
-            };
-            PlayerSettings.runInBackground = true;
-            AssetDatabase.SaveAssets();
-            AssetDatabase.Refresh();
+        }
+
+        static void SetDefaultRenderSettings()
+        {
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.26f, 0.33f, 0.46f);
+            RenderSettings.ambientEquatorColor = new Color(0.16f, 0.20f, 0.28f);
+            RenderSettings.ambientGroundColor = new Color(0.08f, 0.10f, 0.14f);
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Linear;
+            RenderSettings.fogColor = new Color(0.05f, 0.07f, 0.11f);
+            RenderSettings.fogStartDistance = 42f;
+            RenderSettings.fogEndDistance = 105f;
         }
 
         static string ResolveSampleRoot()
@@ -187,6 +285,9 @@ namespace Needle.Samples.Playground.Editor
 
         static Texture2D CreateOrLoadArenaTexture(string gridTexturePath)
         {
+            if (File.Exists(gridTexturePath))
+                return AssetDatabase.LoadAssetAtPath<Texture2D>(gridTexturePath);
+
             const int size = 512;
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
             var pixels = new Color32[size * size];
@@ -235,7 +336,7 @@ namespace Needle.Samples.Playground.Editor
             return AssetDatabase.LoadAssetAtPath<Texture2D>(gridTexturePath);
         }
 
-        static Material CreateOrUpdateMaterial(
+        static Material CreateOrLoadMaterial(
             string path,
             Shader shader,
             Color baseColor,
@@ -247,15 +348,9 @@ namespace Needle.Samples.Playground.Editor
             Vector2 texScale)
         {
             var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (mat == null)
-            {
-                mat = new Material(shader);
-                AssetDatabase.CreateAsset(mat, path);
-            }
-            else
-            {
-                mat.shader = shader;
-            }
+            if (mat != null) return mat;
+            if (File.Exists(path)) throw new IOException("Cannot create a material over " + path);
+            mat = new Material(shader);
 
             mat.color = baseColor;
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
@@ -282,7 +377,7 @@ namespace Needle.Samples.Playground.Editor
                 mat.DisableKeyword("_EMISSION");
             }
 
-            EditorUtility.SetDirty(mat);
+            AssetDatabase.CreateAsset(mat, path);
             return mat;
         }
 

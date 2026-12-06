@@ -6,27 +6,79 @@ using Needle;
 
 namespace Needle.Editor
 {
-    public static class NeedlePrefixBaker
+    public sealed class NeedlePrefixBaker : EditorWindow
     {
+        [SerializeField] string modelPath = "";
+        [SerializeField] string toolsPath = "";
+        [SerializeField] string systemPrompt = "";
+        [SerializeField] int contextSize = 2048;
+        string resultMessage;
+        MessageType resultType;
+
         [MenuItem("Needle/Bake Primed Prefix...")]
         public static void BakeFromDialog()
         {
-            string modelPath = EditorUtility.OpenFilePanel("Needle model (.cact)", Application.streamingAssetsPath, "cact");
-            if (string.IsNullOrEmpty(modelPath))
+            GetWindow<NeedlePrefixBaker>("Bake Primed Prefix");
+        }
+
+        void OnGUI()
+        {
+            EditorGUILayout.HelpBox("Use the same model, tool list, system prompt and context size as the game. Automatic date insertion must be off.", MessageType.Info);
+
+            string model = ChooseFile("Needle model (.cact)", modelPath, Application.streamingAssetsPath, "cact");
+            string tools = ChooseFile("Tool set (.json)", toolsPath,
+                string.IsNullOrEmpty(model) ? Application.streamingAssetsPath : Path.GetDirectoryName(model), "json");
+            int context = EditorGUILayout.IntField("Context size", contextSize);
+            EditorGUILayout.LabelField("System prompt");
+            string system = EditorGUILayout.TextArea(systemPrompt, GUILayout.MinHeight(60f));
+            if (model != modelPath || tools != toolsPath || context != contextSize || system != systemPrompt)
             {
-                return;
+                Undo.RecordObject(this, "Change Primed Prefix Settings");
+                modelPath = model;
+                toolsPath = tools;
+                contextSize = context;
+                systemPrompt = system;
+                resultMessage = null;
             }
-            string toolsPath = EditorUtility.OpenFilePanel("Tool set (.json)", Path.GetDirectoryName(modelPath), "json");
-            if (string.IsNullOrEmpty(toolsPath))
+
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(modelPath) || string.IsNullOrEmpty(toolsPath)))
             {
-                return;
+                if (GUILayout.Button("Bake Primed Prefix")) ChooseDestinationAndBake();
             }
+            if (!string.IsNullOrEmpty(resultMessage)) EditorGUILayout.HelpBox(resultMessage, resultType);
+        }
+
+        static string ChooseFile(string label, string path, string directory, string extension)
+        {
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.LabelField(label, path);
+            if (GUILayout.Button("Browse...", GUILayout.Width(80f)))
+            {
+                string selected = EditorUtility.OpenFilePanel(label, directory, extension);
+                if (!string.IsNullOrEmpty(selected)) path = selected;
+            }
+            EditorGUILayout.EndHorizontal();
+            return path;
+        }
+
+        void ChooseDestinationAndBake()
+        {
             string outputPath = EditorUtility.SaveFilePanel("Save primed prefix", Path.GetDirectoryName(modelPath), Path.GetFileNameWithoutExtension(modelPath) + ".prefix", "prefix");
-            if (string.IsNullOrEmpty(outputPath))
+            if (string.IsNullOrEmpty(outputPath)) return;
+            if (File.Exists(outputPath) && !EditorUtility.DisplayDialog("Replace Primed Prefix",
+                "Replace " + outputPath + "?", "Replace", "Cancel")) return;
+
+            try
             {
-                return;
+                BakePrimedPrefix(modelPath, File.ReadAllText(toolsPath), outputPath, systemPrompt, contextSize);
+                resultMessage = "Saved primed prefix to " + outputPath;
+                resultType = MessageType.Info;
             }
-            BakePrimedPrefix(modelPath, File.ReadAllText(toolsPath), outputPath);
+            catch (Exception e)
+            {
+                resultMessage = e.Message;
+                resultType = MessageType.Error;
+            }
         }
 
         public static string BakePrimedPrefix(string modelPath, string toolsJson, string outputPath)
