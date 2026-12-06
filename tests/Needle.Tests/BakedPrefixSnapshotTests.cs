@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using Needle.Tests.Bughunt;
 using Xunit;
@@ -50,6 +51,51 @@ public sealed class BakedPrefixSnapshotTests : IDisposable
         using var restored = new NeedleSession(model, ToolsJson, actualBytes, options);
         Assert.Equal(result.Tokens, restored.ContextUsed);
         Assert.Equal(expectedBytes, restored.ExportPrimedPrefix());
+    }
+
+    [Fact]
+    public void SnapshotRejectsDifferentWeightsWithTheSameGeometry()
+    {
+        using var original = Model.Open(modelPath);
+        using var session = new NeedleSession(original, ToolsJson);
+        var snapshot = session.ExportPrimedPrefix();
+
+        var weights = File.ReadAllBytes(modelPath);
+        var codebookBytes = BinaryPrimitives.ReadInt32LittleEndian(weights.AsSpan(8)) * sizeof(float);
+        var embeddingRecord = ModelInfo.HeaderBytes + codebookBytes;
+        var embeddingOffset = (int)BinaryPrimitives.ReadInt64LittleEndian(weights.AsSpan(embeddingRecord + 20));
+        weights[embeddingOffset] ^= 1;
+        using var different = Model.FromBytes(weights);
+        Assert.Equal(original.Info.HiddenSize, different.Info.HiddenSize);
+        Assert.Equal(original.VocabSize, different.VocabSize);
+        var error = Assert.Throws<ArgumentException>(() => new NeedleSession(different, ToolsJson, snapshot));
+        Assert.Contains("different model", error.Message);
+    }
+
+    [Fact]
+    public void VersionOneSnapshotAsksTheCallerToRebake()
+    {
+        using var model = Model.Open(modelPath);
+        using var session = new NeedleSession(model, ToolsJson);
+        var snapshot = session.ExportPrimedPrefix();
+        BinaryPrimitives.WriteInt32LittleEndian(snapshot.AsSpan(sizeof(int)), 1);
+        var error = Assert.Throws<ArgumentException>(() => new NeedleSession(model, ToolsJson, snapshot));
+        Assert.Contains("rebake", error.Message);
+    }
+
+    [Fact]
+    public void ExplicitEmptySnapshotIsRejectedBySessionAndHost()
+    {
+        using var model = Model.Open(modelPath);
+        var error = Assert.Throws<ArgumentException>(() => new NeedleSession(model, ToolsJson, ReadOnlySpan<byte>.Empty));
+        Assert.Contains("primed prefix", error.Message);
+
+        File.WriteAllBytes(outputPath, Array.Empty<byte>());
+        using var host = new NeedleHost();
+        Assert.Throws<ArgumentException>(() => host.Start(new HostOptions
+        {
+            ModelPath = modelPath, ToolsJson = ToolsJson, PrimedPrefixPath = outputPath,
+        }));
     }
 
     [Fact]

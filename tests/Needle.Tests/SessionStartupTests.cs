@@ -48,6 +48,15 @@ public sealed class SessionStartupTests : IDisposable
     }
 
     [Fact]
+    public void RetrievalShortlistCannotBeExportedAsAFullCatalog()
+    {
+        using var session = new NeedleSession(model, Tools, new NeedleOptions { RetrievalTopK = 1 });
+        session.Complete("what's it like in Lagos right now?");
+        var error = Assert.Throws<InvalidOperationException>(() => session.ExportPrimedPrefix());
+        Assert.Contains("retrieval", error.Message);
+    }
+
+    [Fact]
     public void WarmUpLeavesTheSessionPrimedAndIdentical()
     {
         using var warmed = new NeedleSession(model, Tools, Options);

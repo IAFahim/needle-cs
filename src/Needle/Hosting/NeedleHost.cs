@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 
 namespace Needle;
@@ -27,15 +24,13 @@ public sealed unsafe class NeedleHost : IDisposable
     const int LaneBytes = ChannelLimits.CallsCapacity + 2 * ChannelLimits.TextCapacity;
 
     readonly object gate = new();
-    readonly ulong[] inFlight = new ulong[MaxBatchCeiling];
     ThreadPolicy policy;
     Model? model;
     NeedleSession? session;
     BatchedSession? batch;
     string batchTools = "";
     NeedleOptions batchOptions = new();
-    int batchLanes;
-    bool batchRetired;
+    int lastBatchLane = -1;
     bool typedHost;
     int maxBatch = MaxBatchCeiling;
     Thread? worker;
@@ -43,8 +38,6 @@ public sealed unsafe class NeedleHost : IDisposable
     Runner runner = null!;
     byte* scratch;
     GCHandle self;
-    long runningTicket = -1;
-    int inFlightCount;
     bool statelessQueries;
     int started;
     int disposed;
@@ -52,11 +45,7 @@ public sealed unsafe class NeedleHost : IDisposable
 
     delegate Reply Runner(ref ChannelRequest request, byte* bottom);
 
-    public NeedleChannel Start(in HostOptions options)
-    {
-        typedHost = false;
-        return StartCore(in options, Run);
-    }
+    public NeedleChannel Start(in HostOptions options) => StartCore(in options, Run, typed: false);
 
     public NeedleChannel StartTyped<TSink, TCommand>(in HostOptions options)
         where TSink : struct, Tools.ICallSink<TCommand>
@@ -64,16 +53,16 @@ public sealed unsafe class NeedleHost : IDisposable
     {
         if (sizeof(TCommand) > ChannelLimits.CallsCapacity)
             throw new ArgumentException($"{typeof(TCommand).Name} is {sizeof(TCommand)} bytes, larger than the {ChannelLimits.CallsCapacity}-byte calls buffer of a channel reply", nameof(TCommand));
-        typedHost = true;
-        return StartCore(in options, RunTyped<TSink, TCommand>);
+        return StartCore(in options, RunTyped<TSink, TCommand>, typed: true);
     }
 
-    NeedleChannel StartCore(in HostOptions options, Runner run)
+    NeedleChannel StartCore(in HostOptions options, Runner run, bool typed)
     {
         if (Interlocked.Exchange(ref started, 1) != 0 || Volatile.Read(ref disposed) != 0)
             throw new InvalidOperationException("NeedleHost was already started");
         try
         {
+            typedHost = typed;
             runner = run;
             statelessQueries = options.StatelessQueries;
             maxBatch = options.MaxBatchSize < 1 ? MaxBatchCeiling : Math.Min(MaxBatchCeiling, options.MaxBatchSize);
@@ -112,16 +101,7 @@ public sealed unsafe class NeedleHost : IDisposable
         }
     }
 
-    public void Cancel(ulong ticket)
-    {
-        channel.Cancel(ticket);
-        if (Interlocked.Read(ref runningTicket) == (long)ticket) session!.RequestCancel();
-        var active = batch;
-        if (active == null) return;
-        var count = Volatile.Read(ref inFlightCount);
-        for (var i = 0; i < count; i++)
-            if (Volatile.Read(ref inFlight[i]) == ticket) { active.RequestCancel(i); break; }
-    }
+    public void Cancel(ulong ticket) => channel.Cancel(ticket);
 
     public void Dispose()
     {
@@ -147,47 +127,49 @@ public sealed unsafe class NeedleHost : IDisposable
 
     void ServeDrain(Span<ChannelRequest> requests, Span<ulong> tickets)
     {
-        var count = requests.Length;
         Span<Reply> results = stackalloc Reply[MaxBatchCeiling];
-        Span<bool> cancelled = stackalloc bool[MaxBatchCeiling];
+        results.Clear();
         Span<int> queryAt = stackalloc int[MaxBatchCeiling];
-        Span<int> singleAt = stackalloc int[MaxBatchCeiling];
         var queries = 0;
-        var singles = 0;
-        var batchable = !typedHost && batchOptions.Stateless && !batchRetired;
-        for (var i = 0; i < count; i++)
+        var hasToolResult = false;
+        for (var i = 0; i < requests.Length; i++)
         {
-            var skip = channel.IsCancelled(tickets[i]);
-            cancelled[i] = skip;
-            if (skip) continue;
-            if (batchable && requests[i].Kind == ChannelRequestKind.Query)
+            if (channel.IsCancelled(tickets[i]))
+            {
+                results[i] = CancelledReply();
+                continue;
+            }
+            if (requests[i].Kind == ChannelRequestKind.Query)
                 queryAt[queries++] = i;
             else
-                singleAt[singles++] = i;
+                hasToolResult = true;
         }
-        if (queries >= 2 && batch != null && !batchRetired)
+        if (queries >= 2 && !hasToolResult && batch != null)
         {
-            for (var s = 0; s < singles; s++)
-            {
-                var i = singleAt[s];
-                RunSingleAt(ref requests[i], tickets[i], Lane(i), ref results[i]);
-            }
-            RunBatchQueries(queryAt.Slice(0, queries), requests, tickets, results);
+            RunBatchQueries(queryAt[..queries], requests, tickets, results);
             session!.Reset();
         }
         else
         {
-            for (var i = 0; i < count; i++)
-                if (!cancelled[i]) RunSingleAt(ref requests[i], tickets[i], Lane(i), ref results[i]);
+            for (var i = 0; i < requests.Length; i++)
+                if (results[i].Status != ReplyStatus.Cancelled)
+                    results[i] = RunSingleAt(ref requests[i], tickets[i], Lane(i));
         }
-        PublishDrain(requests, tickets, results, cancelled);
+        PublishDrain(tickets, results);
     }
 
-    void RunSingleAt(ref ChannelRequest request, ulong ticket, byte* bottom, ref Reply result)
+    Reply RunSingleAt(ref ChannelRequest request, ulong ticket, byte* bottom)
     {
-        Volatile.Write(ref runningTicket, (long)ticket);
-        result = channel.IsCancelled(ticket) ? CancelledReply() : runner(ref request, bottom);
-        Volatile.Write(ref runningTicket, -1);
+        if (channel.IsCancelled(ticket)) return CancelledReply();
+        if (request.Kind == ChannelRequestKind.ToolResult && lastBatchLane >= 0)
+        {
+            batch!.ContinueHostLane(lastBatchLane, RequestBytes(ref request), ticket, channel);
+            return BatchReply(lastBatchLane, bottom);
+        }
+        lastBatchLane = -1;
+        session?.SetHostTicket(channel, ticket);
+        var result = runner(ref request, bottom);
+        return result.Utf8Length > ChannelLimits.CallsCapacity ? result with { Utf8Length = 0 } : result;
     }
 
     void CreateBatchSession()
@@ -201,147 +183,45 @@ public sealed unsafe class NeedleHost : IDisposable
         catch (Exception)
         {
             next?.Dispose();
-            batchRetired = true;
             return;
         }
         batch = next;
-        batchLanes = maxBatch;
     }
 
-    void RunBatchQueries(Span<int> lanes, Span<ChannelRequest> requests, Span<ulong> tickets, Span<Reply> results)
+    void RunBatchQueries(ReadOnlySpan<int> lanes, Span<ChannelRequest> requests, ReadOnlySpan<ulong> tickets, Span<Reply> results)
     {
-        var active = batch!;
-        var width = batchLanes;
+        var inputs = new byte[lanes.Length][];
+        Span<ulong> batchTickets = stackalloc ulong[lanes.Length];
         for (var j = 0; j < lanes.Length; j++)
-            Volatile.Write(ref inFlight[j], tickets[lanes[j]]);
-        Volatile.Write(ref inFlightCount, lanes.Length);
-        CallResult[] laneResults;
-        try
         {
-            var inputs = new string[width];
-            for (var j = 0; j < lanes.Length; j++)
-            {
-                var at = lanes[j];
-                inputs[j] = Encoding.UTF8.GetString(Utf8.AsSpan(ref requests[at].Utf8, Math.Min(requests[at].Utf8Length, ChannelLimits.QueryCapacity)));
-            }
-            for (var j = lanes.Length; j < width; j++) inputs[j] = "";
-            laneResults = active.Complete(inputs);
+            inputs[j] = RequestBytes(ref requests[lanes[j]]);
+            batchTickets[j] = tickets[lanes[j]];
         }
-        finally
-        {
-            Volatile.Write(ref inFlightCount, 0);
-        }
+        batch!.RunHostBatch(inputs, batchTickets, channel);
+        lastBatchLane = -1;
         for (var j = 0; j < lanes.Length; j++)
-            ConvertResult(laneResults[j], Lane(lanes[j]), ref results[lanes[j]]);
-    }
-
-    void ConvertResult(CallResult lane, byte* bottom, ref Reply result)
-    {
-        var calls = new Span<byte>(bottom, ChannelLimits.CallsCapacity);
-        var reasoning = new Span<byte>(bottom + ChannelLimits.CallsCapacity, ChannelLimits.TextCapacity);
-        var response = new Span<byte>(bottom + ChannelLimits.CallsCapacity + ChannelLimits.TextCapacity, ChannelLimits.TextCapacity);
-        var elapsedTicks = (long)(lane.TotalMs * Stopwatch.Frequency / 1000.0);
-        var firstTokenTicks = (long)(lane.TimeToFirstTokenMs * Stopwatch.Frequency / 1000.0);
-        var prefillTicks = lane.PrefillTokens > 0 && lane.PrefillTps > 0
-            ? (long)(lane.PrefillTokens / lane.PrefillTps * Stopwatch.Frequency)
-            : 0;
-        if (!lane.Success)
         {
-            if (lane.Error == "cancelled")
-            {
-                result = new Reply(ReplyStatus.Cancelled, FailureReason.None, ReplyFlags.None,
-                    float.NaN, float.NaN, float.NaN, 0, 0, 0, 0, 0, 0, 0, 0, elapsedTicks);
-                return;
-            }
-            var failedFlags = ReplyFlags.None;
-            var failedReasoning = CopyText(lane.Reasoning, reasoning, ref failedFlags, ReplyFlags.ReasoningTruncated);
-            result = new Reply(ReplyStatus.Failed, FailureFromError(lane.Error), failedFlags,
-                float.NaN, float.NaN, float.NaN, 0, 0, failedReasoning, 0,
-                lane.PrefillTokens, lane.DecodeTokens, prefillTicks, firstTokenTicks, elapsedTicks);
-            return;
+            var reply = BatchReply(j, Lane(lanes[j]));
+            results[lanes[j]] = reply;
+            if (reply.Status != ReplyStatus.Cancelled) lastBatchLane = j;
         }
-        var refused = lane.SuppressedCalls.Count > 0;
-        var status = refused ? ReplyStatus.Refused
-            : lane.FunctionCalls.Count > 0 ? ReplyStatus.Called : ReplyStatus.Responded;
-        var flags = ReplyFlags.None;
-        var reasoningLength = CopyText(lane.Reasoning, reasoning, ref flags, ReplyFlags.ReasoningTruncated);
-        var responseLength = status == ReplyStatus.Responded
-            ? CopyText(lane.Response, response, ref flags, ReplyFlags.ResponseTruncated)
-            : 0;
-        var source = refused ? lane.SuppressedCalls : lane.FunctionCalls;
-        var callBytes = 0;
-        if (status != ReplyStatus.Responded)
-        {
-            callBytes = RenderCalls(source, calls);
-            if (callBytes < 0)
-            {
-                result = new Reply(ReplyStatus.Failed, FailureReason.CallsBufferTooSmall, flags,
-                    lane.Confidence ?? float.NaN, lane.HeadConfidence ?? float.NaN, lane.DecodeConfidence ?? float.NaN,
-                    source.Count, 0, reasoningLength, 0,
-                    lane.PrefillTokens, lane.DecodeTokens, prefillTicks, firstTokenTicks, elapsedTicks);
-                return;
-            }
-        }
-        result = new Reply(status, FailureReason.None, flags,
-            lane.Confidence ?? float.NaN, lane.HeadConfidence ?? float.NaN, lane.DecodeConfidence ?? float.NaN,
-            source.Count, callBytes, reasoningLength, responseLength,
-            lane.PrefillTokens, lane.DecodeTokens, prefillTicks, firstTokenTicks, elapsedTicks);
     }
 
-    static int CopyText(string text, Span<byte> destination, ref ReplyFlags flags, ReplyFlags truncated)
-    {
-        if (string.IsNullOrEmpty(text)) return 0;
-        if (Encoding.UTF8.GetByteCount(text) <= destination.Length)
-            return Encoding.UTF8.GetBytes(text, destination);
-        var encoder = Encoding.UTF8.GetEncoder();
-        int written;
-        fixed (char* chars = text)
-        fixed (byte* bytes = destination)
-            encoder.Convert(chars, text.Length, bytes, destination.Length, true, out _, out written, out _);
-        flags |= truncated;
-        return written;
-    }
+    static byte[] RequestBytes(ref ChannelRequest request) =>
+        Utf8.AsSpan(ref request.Utf8, Math.Min(request.Utf8Length, ChannelLimits.QueryCapacity)).ToArray();
 
-    static int RenderCalls(IReadOnlyList<FunctionCall> calls, Span<byte> destination)
-    {
-        var builder = new StringBuilder(256);
-        builder.Append('[');
-        for (var i = 0; i < calls.Count; i++)
-        {
-            if (i > 0) builder.Append(',');
-            builder.Append("{\"name\":");
-            JsonValue.WriteString(builder, calls[i].Name);
-            builder.Append(",\"arguments\":");
-            builder.Append(calls[i].ArgumentsJson);
-            builder.Append('}');
-        }
-        builder.Append(']');
-        var text = builder.ToString();
-        if (Encoding.UTF8.GetByteCount(text) > destination.Length) return -1;
-        return Encoding.UTF8.GetBytes(text, destination);
-    }
+    Reply BatchReply(int lane, byte* bottom) => batch!.WriteHostReply(lane,
+        new Span<byte>(bottom, ChannelLimits.CallsCapacity),
+        new Span<byte>(bottom + ChannelLimits.CallsCapacity, ChannelLimits.TextCapacity),
+        new Span<byte>(bottom + ChannelLimits.CallsCapacity + ChannelLimits.TextCapacity, ChannelLimits.TextCapacity));
 
-    static FailureReason FailureFromError(string? error) => error switch
+    void PublishDrain(ReadOnlySpan<ulong> tickets, ReadOnlySpan<Reply> results)
     {
-        "the query is empty" => FailureReason.EmptyInput,
-        "the input exceeds the maximum size" => FailureReason.InputTooLong,
-        "context capacity exceeded" => FailureReason.ContextExhausted,
-        "call exceeded the token budget" => FailureReason.CallTokenBudgetExceeded,
-        "the generated call exceeds the call text buffer" => FailureReason.CallTextTooLong,
-        "grammar admits no token" => FailureReason.GrammarDeadEnd,
-        "grammar rejected the generated token" => FailureReason.GrammarRejectedToken,
-        "the generated calls are malformed" => FailureReason.MalformedCalls,
-        "frame budget exceeded" => FailureReason.FrameBudgetExceeded,
-        _ => FailureReason.MalformedCalls,
-    };
-
-    void PublishDrain(Span<ChannelRequest> requests, Span<ulong> tickets, Span<Reply> results, Span<bool> cancelled)
-    {
-        for (var i = 0; i < requests.Length; i++)
+        for (var i = 0; i < tickets.Length; i++)
         {
             ChannelReply reply = default;
             reply.Ticket = tickets[i];
-            reply.Reply = cancelled[i] ? CancelledReply() : results[i];
+            reply.Reply = results[i];
             var bottom = Lane(i);
             new ReadOnlySpan<byte>(bottom, reply.Reply.Utf8Length)
                 .CopyTo(Utf8.AsSpan(ref reply.Calls, reply.Reply.Utf8Length));

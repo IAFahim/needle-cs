@@ -85,6 +85,9 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     int specLength;
     float* qkvHistory, engramHistory;
     int* previousTokens;
+    static long nextSnapshotOwner;
+    readonly long snapshotOwner = Interlocked.Increment(ref nextSnapshotOwner);
+    bool hasPrefix;
     int markedLength;
     int prefixVersion;
     int specVersion;
@@ -397,6 +400,10 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         historyPending = false;
         poolPending = false;
         Length = 0;
+        markedLength = 0;
+        hasPrefix = false;
+        prefixVersion++;
+        specVersion++;
     }
 
     internal void CopyFrom(EngineCore<TClock> source, bool copyLogits = true)
@@ -419,13 +426,15 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         internal readonly int Token0;
         internal readonly int Token1;
         internal readonly int Version;
+        internal readonly long Owner;
 
-        internal PrefixSnapshot(int length, int token0, int token1, int version)
+        internal PrefixSnapshot(int length, int token0, int token1, int version, long owner)
         {
             Length = length;
             Token0 = token0;
             Token1 = token1;
             Version = version;
+            Owner = owner;
         }
     }
 
@@ -463,6 +472,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     internal PrefixSnapshot ImportPrimedPrefix(ReadOnlySpan<byte> source)
     {
+        if (source.Length < sizeof(int)) throw new ArgumentException("primed prefix is truncated");
         int length;
         fixed (byte* src = source)
         {
@@ -491,11 +501,12 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Length = length;
             markedLength = length;
+            hasPrefix = true;
             historyPending = false;
             poolPending = false;
             prefixVersion++;
         }
-        return new PrefixSnapshot(length, previousTokens[0], previousTokens[1], prefixVersion);
+        return new PrefixSnapshot(length, previousTokens[0], previousTokens[1], prefixVersion, snapshotOwner);
     }
 
     static void CopyPrefix<T>(T* from, T* to, long offset, long count) where T : unmanaged =>
@@ -508,12 +519,18 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         snapshotTokens[1] = previousTokens[1];
         if (!poolPending) Buffer.MemoryCopy(poolMax, snapshotPoolMax, poolBytes, poolBytes);
         markedLength = Length;
+        hasPrefix = true;
         prefixVersion++;
-        return new PrefixSnapshot(markedLength, previousTokens[0], previousTokens[1], prefixVersion);
+        return new PrefixSnapshot(markedLength, previousTokens[0], previousTokens[1], prefixVersion, snapshotOwner);
     }
 
     public void Rewind()
     {
+        if (!hasPrefix)
+        {
+            Reset();
+            return;
+        }
         previousTokens[0] = snapshotTokens[0];
         previousTokens[1] = snapshotTokens[1];
         historyPending = true;
@@ -523,7 +540,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     public void Rewind(in PrefixSnapshot token)
     {
-        if (token.Version <= 0 || token.Version != prefixVersion || token.Length != markedLength ||
+        if (token.Owner != snapshotOwner || token.Version <= 0 || token.Version != prefixVersion || token.Length != markedLength ||
             token.Token0 != snapshotTokens[0] || token.Token1 != snapshotTokens[1])
             throw new ArgumentException("stale or foreign prefix snapshot");
         Rewind();
@@ -534,7 +551,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         Buffer.MemoryCopy(state, specSnapshot, stateBytes, stateBytes);
         specLength = Length;
         specVersion++;
-        return new PrefixSnapshot(specLength, previousTokens[0], previousTokens[1], -specVersion);
+        return new PrefixSnapshot(specLength, previousTokens[0], previousTokens[1], -specVersion, snapshotOwner);
     }
 
     internal void RestoreSpec()
@@ -545,7 +562,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     internal void RestoreSpec(in PrefixSnapshot token)
     {
-        if (token.Version >= 0 || token.Version != -specVersion || token.Length != specLength)
+        if (token.Owner != snapshotOwner || token.Version >= 0 || token.Version != -specVersion || token.Length != specLength)
             throw new ArgumentException("stale or foreign speculative snapshot");
         var snapTokens = (int*)((byte*)specSnapshot + ((byte*)previousTokens - (byte*)state));
         if (token.Token0 != snapTokens[0] || token.Token1 != snapTokens[1])

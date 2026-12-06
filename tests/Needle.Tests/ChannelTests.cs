@@ -338,6 +338,35 @@ public sealed class ChannelTests : IDisposable
     }
 
     [Fact]
+    public unsafe void HostCancellationDuringTurnEntryIsNotCleared()
+    {
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions { ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools) });
+        var runnerField = typeof(NeedleHost).GetField("runner", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var installed = (Delegate)runnerField.GetValue(host)!;
+        var original = installed.Method.CreateDelegate<TestRunner>(host);
+        ulong cancelled = 0;
+        Reply CancelFirst(ref ChannelRequest request, byte* scratch)
+        {
+            host.Cancel(cancelled);
+            return original(ref request, scratch);
+        }
+        TestRunner wrapper = CancelFirst;
+        runnerField.SetValue(host, wrapper.Method.CreateDelegate(runnerField.FieldType, wrapper.Target));
+
+        var request = new ChannelRequest { Kind = ChannelRequestKind.Query };
+        var query = "what's it like in Lagos right now?"u8;
+        request.Utf8Length = query.Length;
+        query.CopyTo(Utf8.AsSpan(ref request.Utf8, query.Length));
+        Assert.True(channel.TryEnqueueSilent(in request, out cancelled));
+        channel.Wake();
+        Assert.True(WaitForReply(channel, cancelled, out var reply));
+        Assert.Equal(ReplyStatus.Cancelled, reply.Reply.Status);
+    }
+
+    unsafe delegate Reply TestRunner(ref ChannelRequest request, byte* scratch);
+
+    [Fact]
     public void HostSubmitWakeAndReceiveAllocateNothingOnTheCallerThread()
     {
         Assets.Require();

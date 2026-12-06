@@ -75,9 +75,11 @@ public sealed unsafe class BatchedSession : IDisposable
         public ReplyFlags Flags;
         public bool TurnOne;
         public int CancelRequested;
-        public int RestoredCallCount;
-        public CallResult Result;
+        public Reply Result;
+        public byte[]? ExpandedCalls;
         public bool Finished;
+        public Triggers? Triggers;
+        public ulong Route;
         public RepairPlan? Plan;
         public RepairScratch? RepairScratch;
         public RepairText? Request;
@@ -174,6 +176,7 @@ public sealed unsafe class BatchedSession : IDisposable
                 : null;
             var callBytes = Math.Max(1, options.MaxCallTokens) * MaxPieceBytes;
             lane.CallText = new byte[callBytes];
+            lane.Triggers = Triggers.Compile(tools, toolsJson, maxInputBytes);
             lane.Calls = new byte[callBytes + CallsHeadroomBytes];
             lane.CallSpans = new CallSpan[Math.Max(1, options.MaxCallTokens)];
             lane.KeyScratch = new byte[Math.Max(64, tools.Aliases.LongestPropertyAlias + 2)];
@@ -217,9 +220,7 @@ public sealed unsafe class BatchedSession : IDisposable
         var inputs = new byte[laneCount][];
         for (var i = 0; i < laneCount; i++) inputs[i] = Encoding.UTF8.GetBytes(queries[i] ?? "");
         RunBatch(inputs, false);
-        var results = new CallResult[laneCount];
-        for (var i = 0; i < laneCount; i++) results[i] = lanes[i].Result;
-        return results;
+        return StringResults();
     }
 
     public CallResult[] CompleteWithToolResult(string[] toolJsons)
@@ -228,15 +229,49 @@ public sealed unsafe class BatchedSession : IDisposable
         var inputs = new byte[laneCount][];
         for (var i = 0; i < laneCount; i++) inputs[i] = Encoding.UTF8.GetBytes(toolJsons[i] ?? "");
         RunBatch(inputs, true);
+        return StringResults();
+    }
+
+    CallResult[] StringResults()
+    {
         var results = new CallResult[laneCount];
-        for (var i = 0; i < laneCount; i++) results[i] = lanes[i].Result;
+        for (var i = 0; i < laneCount; i++) results[i] = ToCallResult(ref lanes[i]);
         return results;
     }
 
-    void RunBatch(byte[][] inputs, bool toolResult)
+    internal void RunHostBatch(byte[][] inputs, ReadOnlySpan<ulong> tickets, in NeedleChannel channel) =>
+        RunBatch(inputs, false, channel, tickets);
+
+    internal void ContinueHostLane(int lane, byte[] input, ulong ticket, in NeedleChannel channel) =>
+        RunBatch(new[] { input }, true, channel, new ReadOnlySpan<ulong>(&ticket, 1), lane);
+
+    internal Reply WriteHostReply(int index, Span<byte> calls, Span<byte> reasoning, Span<byte> response)
+    {
+        ref var lane = ref lanes[index];
+        var reply = lane.Result;
+        var reasoningLength = Math.Min(reply.ReasoningLength, reasoning.Length);
+        var responseLength = Math.Min(reply.ResponseLength, response.Length);
+        lane.Reasoning.AsSpan(0, reasoningLength).CopyTo(reasoning);
+        lane.Response.AsSpan(0, responseLength).CopyTo(response);
+        var flags = reply.Flags;
+        if (reasoningLength < reply.ReasoningLength) flags |= ReplyFlags.ReasoningTruncated;
+        if (responseLength < reply.ResponseLength) flags |= ReplyFlags.ResponseTruncated;
+        reply = reply with { ReasoningLength = reasoningLength, ResponseLength = responseLength, Flags = flags };
+        if (reply.Utf8Length > calls.Length)
+            return reply with { Status = ReplyStatus.Failed, Failure = FailureReason.CallsBufferTooSmall, Utf8Length = 0 };
+        (lane.ExpandedCalls ?? lane.Calls).AsSpan(0, reply.Utf8Length).CopyTo(calls);
+        return reply;
+    }
+
+    void RunBatch(byte[][] inputs, bool toolResult, NeedleChannel hostChannel = default, ReadOnlySpan<ulong> tickets = default, int firstLane = 0)
     {
         var started = Stopwatch.GetTimestamp();
-        for (var i = 0; i < laneCount; i++) PrefillLane(i, inputs[i], toolResult, started);
+        var end = firstLane + inputs.Length;
+        var hosted = hostChannel.block != null;
+        for (var i = firstLane; i < end; i++) Volatile.Write(ref lanes[i].CancelRequested, 0);
+        for (var i = firstLane; i < end; i++)
+            PrefillLane(i, inputs[i - firstLane], toolResult, started, hosted && toolResult,
+                hosted && hostChannel.IsCancelled(tickets[i - firstLane]));
         Volatile.Write(ref TurnGate, Stopwatch.GetTimestamp());
         var tokens = stackalloc int[MaxLanes * MaxRunTokens];
         var slots = stackalloc int[MaxLanes * MaxRunTokens];
@@ -246,12 +281,12 @@ public sealed unsafe class BatchedSession : IDisposable
             var rows = 0;
             var headCount = 0;
             var active = 0;
-            for (var i = 0; i < laneCount; i++)
+            for (var i = firstLane; i < end; i++)
             {
                 ref var lane = ref lanes[i];
                 if (lane.Finished) continue;
                 active++;
-                if (System.Threading.Volatile.Read(ref lane.CancelRequested) != 0)
+                if (Volatile.Read(ref lane.CancelRequested) != 0 || hosted && hostChannel.IsCancelled(tickets[i - firstLane]))
                 {
                     FailLane(ref lane, ReplyStatus.Cancelled, FailureReason.None);
                     continue;
@@ -277,15 +312,18 @@ public sealed unsafe class BatchedSession : IDisposable
             }
             if (active == 0) break;
             if (rows > 0) engine.ForwardBatch(tokens, slots, rows, heads, headCount);
-            for (var i = 0; i < laneCount; i++)
+            for (var i = firstLane; i < end; i++)
             {
                 ref var lane = ref lanes[i];
-                if (!lane.Finished) AdvanceLane(ref lane);
+                if (lane.Finished) continue;
+                if (hosted && hostChannel.IsCancelled(tickets[i - firstLane]))
+                    FailLane(ref lane, ReplyStatus.Cancelled, FailureReason.None);
+                else AdvanceLane(ref lane);
             }
         }
     }
 
-    void PrefillLane(int index, byte[] input, bool toolResult, long started)
+    void PrefillLane(int index, byte[] input, bool toolResult, long started, bool preserveConversation, bool cancelled)
     {
         ref var lane = ref lanes[index];
         lane.Started = started;
@@ -301,18 +339,20 @@ public sealed unsafe class BatchedSession : IDisposable
         lane.CallTextLength = 0;
         lane.Flags = ReplyFlags.None;
         lane.Outcome = RepairOutcome.None;
+        lane.Route = 0;
+        lane.ExpandedCalls = null;
         lane.PendingCount = 0;
         lane.First = true;
         lane.Finished = false;
-        System.Threading.Volatile.Write(ref lane.CancelRequested, 0);
-        lane.TurnOne = true;
-        engine.RewindSlot(lane.Slot);
+        if (!preserveConversation) Reset(index);
+        if (cancelled) { FailLane(ref lane, ReplyStatus.Cancelled, FailureReason.None); return; }
         if (!toolResult && input.Length == 0) { FailLane(ref lane, ReplyStatus.Failed, FailureReason.EmptyInput); return; }
         if (input.Length > maxInputBytes) { FailLane(ref lane, ReplyStatus.Failed, FailureReason.InputTooLong); return; }
         var count = EncodePrompt(ref lane, input, toolResult);
         if (engine.SlotLength(lane.Slot) + count > engine.Capacity) { FailLane(ref lane, ReplyStatus.Failed, FailureReason.ContextExhausted); return; }
         lane.TurnOne = false;
         lane.PromptTokens = count;
+        if (!toolResult && lane.Triggers != null) lane.Route = lane.Triggers.Match(input);
         // A lane rewinds to its primed tools every turn, so repair sees what a stateless session sees.
         if (lane.History != null)
         {
@@ -375,7 +415,7 @@ public sealed unsafe class BatchedSession : IDisposable
 
     void AdvanceThinkTail(ref Lane lane)
     {
-        var decision = ArgMax(decisionMask, engine.BatchLogitsRow(lane.CompactIndex));
+        var decision = lane.Route != 0 ? ToolCallStart : ArgMax(decisionMask, engine.BatchLogitsRow(lane.CompactIndex));
         if (decision < 0) { FailLane(ref lane, ReplyStatus.Failed, FailureReason.GrammarDeadEnd); return; }
         lane.Steps = 0;
         if (decision == ImEnd || decision == EndOfText)
@@ -398,7 +438,7 @@ public sealed unsafe class BatchedSession : IDisposable
     void StartCall(ref Lane lane)
     {
         lane.Phase = Phase.Call;
-        lane.State = Grammar.Start(lane.Grammar.Program);
+        lane.State = Grammar.Start(lane.Grammar.Program, lane.Route);
         trie.Allow(lane.Grammar.Program, lane.State, lane.Mask);
         lane.CurMask = lane.Mask;
         lane.Allowed = MaskCount(lane.Mask, maskWords);
@@ -493,23 +533,16 @@ public sealed unsafe class BatchedSession : IDisposable
             return;
         }
         if (required <= calls.Length) Repair(ref lane, calls, ref required, ref restored);
-        lane.RestoredCallCount = restored;
         lane.ElapsedTicks = Stopwatch.GetTimestamp() - lane.Started;
-        // Same rule as NeedleSession: below the floor, or any argument the grounding gate flagged, withholds the calls.
-        var refused = confidence < options.RefuseBelow || (lane.Outcome & RepairOutcome.Ungrounded) != 0;
         if (required > calls.Length)
         {
             var exact = new byte[required];
             CallRestorer.TryRestore(lane.Tools.Aliases, new ReadOnlySpan<byte>(lane.CallText, 0, lane.CallTextLength), exact, lane.KeyScratch, lane.CallSpans, out _, out _);
             Repair(ref lane, exact, ref required, ref restored);
-            lane.RestoredCallCount = restored;
-            lane.Result = ToCallResult(ref lane, ReplyStatus.Failed, FailureReason.CallsBufferTooSmall, float.NaN, float.NaN, float.NaN, restored, required, exact);
+            lane.ExpandedCalls = exact;
         }
-        else
-        {
-            var status = refused ? ReplyStatus.Refused : ReplyStatus.Called;
-            lane.Result = ToCallResult(ref lane, status, FailureReason.None, confidence, (float)head, (float)decode, restored, required, calls);
-        }
+        var status = CallReplay.Status(restored, confidence, options.RefuseBelow, lane.Route, lane.Outcome);
+        lane.Result = MakeReply(ref lane, status, FailureReason.None, confidence, (float)head, (float)decode, restored, required);
         lane.Finished = true;
     }
 
@@ -526,7 +559,7 @@ public sealed unsafe class BatchedSession : IDisposable
         lane.PendingCount = 0;
         var confidence = (float)HeadProbability(ref lane);
         lane.ElapsedTicks = Stopwatch.GetTimestamp() - lane.Started;
-        lane.Result = ToCallResult(ref lane, ReplyStatus.Responded, FailureReason.None, confidence, confidence, float.NaN, 0, 0, Array.Empty<byte>());
+        lane.Result = MakeReply(ref lane, ReplyStatus.Responded, FailureReason.None, confidence, confidence, float.NaN, 0, 0);
         lane.Finished = true;
     }
 
@@ -534,9 +567,13 @@ public sealed unsafe class BatchedSession : IDisposable
     {
         engine.RewindSlot(lane.Slot);
         lane.ElapsedTicks = Stopwatch.GetTimestamp() - lane.Started;
-        lane.Result = ToCallResult(ref lane, status, reason, float.NaN, float.NaN, float.NaN, 0, 0, Array.Empty<byte>());
+        lane.Result = MakeReply(ref lane, status, reason, float.NaN, float.NaN, float.NaN, 0, 0);
         lane.Finished = true;
     }
+
+    static Reply MakeReply(ref Lane lane, ReplyStatus status, FailureReason failure, float confidence, float head, float decode, int callCount, int callBytes) =>
+        new(status, failure, lane.Flags, confidence, head, decode, callCount, callBytes, lane.ReasoningLength, lane.ResponseLength,
+            lane.PromptTokens, lane.DecodeTokens, lane.PrefillTicks, lane.FirstTokenTicks, lane.ElapsedTicks);
 
     float* PickLogits(ref Lane lane) => lane.First ? lane.Logits : engine.BatchLogitsRow(lane.CompactIndex);
 
@@ -698,13 +735,15 @@ public sealed unsafe class BatchedSession : IDisposable
         length += written;
     }
 
-    CallResult ToCallResult(ref Lane lane, ReplyStatus status, FailureReason failure, float confidence, float head, float decode, int callCount, int required, byte[] calls)
+    CallResult ToCallResult(ref Lane lane)
     {
+        var reply = lane.Result;
+        var status = reply.Status;
         var ticksPerSecond = (double)Stopwatch.Frequency;
         var reasoning = Encoding.UTF8.GetString(lane.Reasoning, 0, lane.ReasoningLength).Trim();
         if (status == ReplyStatus.Cancelled) return new CallResult { Success = false, Error = "cancelled", Reasoning = reasoning };
-        if (status == ReplyStatus.Failed && failure != FailureReason.CallsBufferTooSmall)
-            return new CallResult { Success = false, Error = Describe(failure), Reasoning = reasoning };
+        if (status == ReplyStatus.Failed)
+            return new CallResult { Success = false, Error = Describe(reply.Failure), Reasoning = reasoning };
 
         var timing = new CallResult
         {
@@ -720,7 +759,7 @@ public sealed unsafe class BatchedSession : IDisposable
             {
                 Reasoning = reasoning,
                 Response = Encoding.UTF8.GetString(lane.Response, 0, lane.ResponseLength).Trim(),
-                Confidence = confidence,
+                Confidence = reply.Confidence,
                 PrefillTokens = timing.PrefillTokens,
                 DecodeTokens = timing.DecodeTokens,
                 TimeToFirstTokenMs = timing.TimeToFirstTokenMs,
@@ -728,22 +767,23 @@ public sealed unsafe class BatchedSession : IDisposable
                 DecodeTps = timing.DecodeTps,
                 TotalMs = timing.TotalMs,
             };
-        var resultCalls = new FunctionCall[callCount];
+        var calls = lane.ExpandedCalls ?? lane.Calls;
+        var resultCalls = new FunctionCall[reply.CallCount];
         for (var i = 0; i < resultCalls.Length; i++)
         {
             var span = lane.CallSpans[i];
             resultCalls[i] = new FunctionCall(lane.Tools.Aliases.OriginalTool(span.Tool), Encoding.UTF8.GetString(calls, span.ArgumentsStart, span.ArgumentsLength));
         }
-        var refused = status == ReplyStatus.Refused;
+        var refused = status == ReplyStatus.Refused && lane.ExpandedCalls == null;
         return new CallResult
         {
             Validation = Validation(ref lane),
             FunctionCalls = refused ? Array.Empty<FunctionCall>() : resultCalls,
             SuppressedCalls = refused ? resultCalls : Array.Empty<FunctionCall>(),
             Reasoning = reasoning,
-            Confidence = confidence,
-            HeadConfidence = lane.ConfidenceScratch == null ? null : head,
-            DecodeConfidence = decode,
+            Confidence = lane.ExpandedCalls == null ? reply.Confidence : float.NaN,
+            HeadConfidence = lane.ConfidenceScratch == null ? null : lane.ExpandedCalls == null ? reply.HeadConfidence : float.NaN,
+            DecodeConfidence = lane.ExpandedCalls == null ? reply.DecodeConfidence : float.NaN,
             PrefillTokens = timing.PrefillTokens,
             DecodeTokens = timing.DecodeTokens,
             TimeToFirstTokenMs = timing.TimeToFirstTokenMs,

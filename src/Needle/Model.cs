@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 
 namespace Needle;
@@ -318,6 +319,7 @@ public sealed unsafe class Model : IDisposable
     int disposed;
     Vocabulary? vocabulary;
     readonly object vocabularyGate = new();
+    byte[]? fingerprint;
 
     internal Vocabulary GetVocabulary()
     {
@@ -325,6 +327,25 @@ public sealed unsafe class Model : IDisposable
         {
             vocabulary ??= new Vocabulary(this);
             return vocabulary;
+        }
+    }
+
+    internal ReadOnlySpan<byte> ContentFingerprint()
+    {
+        lock (vocabularyGate)
+        {
+            if (fingerprint != null) return fingerprint;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var address = memory.Address;
+            var remaining = memory.Length;
+            while (remaining != 0)
+            {
+                var length = remaining > int.MaxValue ? int.MaxValue : (int)remaining;
+                hash.AppendData(new ReadOnlySpan<byte>(address, length));
+                address += length;
+                remaining -= (nuint)length;
+            }
+            return fingerprint = hash.GetHashAndReset();
         }
     }
 

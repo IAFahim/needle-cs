@@ -204,6 +204,8 @@ public sealed unsafe partial class NeedleSession : IDisposable
     int callTextLength;
     int restoredCallCount;
     int cancelRequested;
+    NeedleChannel hostChannel;
+    ulong hostTicket;
     int disposed;
     Engine? embedder;
     ToolSet active;
@@ -233,11 +235,11 @@ public sealed unsafe partial class NeedleSession : IDisposable
     }
 
     public NeedleSession(Model model, string toolsJson, ReadOnlySpan<byte> primedPrefix, NeedleOptions? options = null)
-        : this(model, toolsJson, null, primedPrefix, options)
+        : this(model, toolsJson, null, primedPrefix, options, hasPrimedPrefix: true)
     {
     }
 
-    internal NeedleSession(Model model, string toolsJson, GrammarProgram* precompiled, ReadOnlySpan<byte> primedPrefix, NeedleOptions? options)
+    internal NeedleSession(Model model, string toolsJson, GrammarProgram* precompiled, ReadOnlySpan<byte> primedPrefix, NeedleOptions? options, bool hasPrimedPrefix = false)
     {
         this.model = model;
         this.options = options ?? new NeedleOptions();
@@ -297,10 +299,10 @@ public sealed unsafe partial class NeedleSession : IDisposable
             grammar = precompiled != null ? new Grammar(precompiled) : new Grammar(active.Tools);
             if (retrieval)
             {
-                if (primedPrefix.Length > 0) throw new ArgumentException("a primed prefix cannot be combined with tool retrieval; raise RetrievalTopK or drop the prefix");
+                if (hasPrimedPrefix) throw new ArgumentException("a primed prefix cannot be combined with tool retrieval; raise RetrievalTopK or drop the prefix");
                 IndexTools();
             }
-            else if (primedPrefix.Length > 0) ImportPrimedPrefix(primedPrefix);
+            else if (hasPrimedPrefix) ImportPrimedPrefix(primedPrefix);
             else Prime(active);
         }
         catch
@@ -341,6 +343,12 @@ public sealed unsafe partial class NeedleSession : IDisposable
     }
 
     public void RequestCancel() => System.Threading.Volatile.Write(ref cancelRequested, 1);
+
+    internal void SetHostTicket(in NeedleChannel channel, ulong ticket)
+    {
+        hostChannel = channel;
+        hostTicket = ticket;
+    }
 
     static string BuildSystem(string text, bool autoDate)
     {
@@ -412,8 +420,10 @@ public sealed unsafe partial class NeedleSession : IDisposable
     }
 
     const int PrefixMagic = 0x3150444E;
-    const int PrefixVersion = 1;
+    const int PrefixVersion = 2;
     const int PrefixHeaderInts = 10;
+    const int PrefixKeyBytes = PrefixHeaderInts * sizeof(int);
+    const int PrefixHeaderBytes = PrefixKeyBytes + 32;
 
     static uint PrefixHash(string text)
     {
@@ -424,7 +434,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
 
     void WritePrefixHeader(Span<byte> destination)
     {
-        var ints = MemoryMarshal.Cast<byte, int>(destination.Slice(0, PrefixHeaderInts * sizeof(int)));
+        var ints = MemoryMarshal.Cast<byte, int>(destination[..PrefixKeyBytes]);
         ints[0] = PrefixMagic;
         ints[1] = PrefixVersion;
         ints[2] = model.Geometry.Dim;
@@ -434,25 +444,30 @@ public sealed unsafe partial class NeedleSession : IDisposable
         ints[6] = (int)PrefixHash(allTools.Render());
         ints[7] = (int)PrefixHash(system);
         ints[8] = engine.MarkedLength;
+        model.ContentFingerprint().CopyTo(destination[PrefixKeyBytes..PrefixHeaderBytes]);
     }
 
     public byte[] ExportPrimedPrefix()
     {
-        var bytes = new byte[PrefixHeaderInts * sizeof(int) + (int)engine.PrimedPrefixBytes];
+        if (retrieval) throw new InvalidOperationException("a primed prefix cannot be exported with tool retrieval; raise RetrievalTopK to use the full catalog");
+        var bytes = new byte[PrefixHeaderBytes + (int)engine.PrimedPrefixBytes];
         WritePrefixHeader(bytes);
-        engine.ExportPrimedPrefix(bytes.AsSpan(PrefixHeaderInts * sizeof(int)));
+        engine.ExportPrimedPrefix(bytes.AsSpan(PrefixHeaderBytes));
         return bytes;
     }
 
     void ImportPrimedPrefix(ReadOnlySpan<byte> primedPrefix)
     {
-        if (primedPrefix.Length < PrefixHeaderInts * sizeof(int)) throw new ArgumentException("primed prefix is truncated");
-        var ints = MemoryMarshal.Cast<byte, int>(primedPrefix.Slice(0, PrefixHeaderInts * sizeof(int)));
-        if (ints[0] != PrefixMagic || ints[1] != PrefixVersion) throw new ArgumentException("primed prefix format is not recognized");
+        if (primedPrefix.Length < 2 * sizeof(int)) throw new ArgumentException("primed prefix is truncated");
+        var ints = MemoryMarshal.Cast<byte, int>(primedPrefix[..Math.Min(primedPrefix.Length, PrefixKeyBytes)]);
+        if (ints[0] != PrefixMagic) throw new ArgumentException("primed prefix format is not recognized");
+        if (ints[1] != PrefixVersion) throw new ArgumentException($"unsupported primed prefix version {ints[1]}; rebake the prefix with this version of Needle");
+        if (primedPrefix.Length < PrefixHeaderBytes) throw new ArgumentException("primed prefix is truncated");
         if (ints[2] != model.Geometry.Dim || ints[3] != model.Geometry.Layers || ints[4] != model.VocabSize ||
-            ints[5] != contextCapacity || ints[6] != (int)PrefixHash(allTools.Render()) || ints[7] != (int)PrefixHash(system))
+            ints[5] != contextCapacity || ints[6] != (int)PrefixHash(allTools.Render()) || ints[7] != (int)PrefixHash(system) ||
+            !primedPrefix[PrefixKeyBytes..PrefixHeaderBytes].SequenceEqual(model.ContentFingerprint()))
             throw new ArgumentException("primed prefix was created for a different model, tool set, system prompt or context");
-        engine.ImportPrimedPrefix(primedPrefix.Slice(PrefixHeaderInts * sizeof(int)));
+        engine.ImportPrimedPrefix(primedPrefix[PrefixHeaderBytes..]);
         turnOne = true;
         specPrimedLength = 0;
         specHistoryLength = 0;
@@ -558,6 +573,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         turn = default;
         turn.Progress.Started = Stopwatch.GetTimestamp();
         System.Threading.Volatile.Write(ref cancelRequested, 0);
+        if (HostCancelled) return !End(Abandon(ReplyStatus.Cancelled, FailureReason.None, turn.Progress));
         if (!toolResult && input.Length == 0) return !End(Failed(FailureReason.EmptyInput, turn.Progress));
         if (input.Length > maxInputBytes) return !End(Failed(FailureReason.InputTooLong, turn.Progress));
         if (retrieval && typed) return !End(Failed(FailureReason.ToolContextFailed, turn.Progress));
@@ -588,6 +604,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
     /// </summary>
     bool StepTurn(Span<byte> calls, Span<byte> reasoning, Span<byte> response)
     {
+        if (HostCancelled) return End(Abandon(ReplyStatus.Cancelled, FailureReason.None, turn.Progress));
         switch (turn.Phase)
         {
             case TurnPhase.Prefill:
@@ -937,6 +954,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         var before = record ? sink : default;
         callTextLength = 0;
         var jump = options.JumpForward;
+        var budget = options.FrameBudget;
         var state = Grammar.Start(grammar.Program, route);
         var candidates = CandidateSinks<TSink>();
         var logProbability = 0.0;
@@ -979,6 +997,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
             steps++;
             progress.DecodeTokens++;
             RecordSpecHistory(pick);
+            if (!budget.IsUnlimited && FrameBudgetHit(progress, budget)) return Abandon(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, progress);
             chunkIds[0] = pick;
             var chunkCount = 1;
             var maskFresh = false;
@@ -1006,6 +1025,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                     steps++;
                     progress.DecodeTokens++;
                     RecordSpecHistory(forced);
+                    if (!budget.IsUnlimited && FrameBudgetHit(progress, budget)) return Abandon(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, progress);
                 }
             }
             if (jump && chunkCount > 1 && CancelRequested) return Abandon(ReplyStatus.Cancelled, FailureReason.None, progress);
@@ -1039,6 +1059,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
                         logProbability += Math.Log(Math.Max(draftProbs[j], 1e-9));
                         steps++;
                         progress.DecodeTokens++;
+                        if (!budget.IsUnlimited && FrameBudgetHit(progress, budget)) return Abandon(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, progress);
                     }
                     chunkCount = draftStart + accepted;
                     specFed = accepted == drafts;
@@ -1095,7 +1116,9 @@ public sealed unsafe partial class NeedleSession : IDisposable
             progress.ReasoningLength, 0, progress.PromptTokens, progress.DecodeTokens, progress.PrefillTicks, progress.FirstTokenTicks, Stopwatch.GetTimestamp() - progress.Started);
     }
 
-    bool CancelRequested => System.Threading.Volatile.Read(ref cancelRequested) != 0;
+    bool HostCancelled => hostChannel.block != null && hostChannel.IsCancelled(hostTicket);
+
+    bool CancelRequested => System.Threading.Volatile.Read(ref cancelRequested) != 0 || HostCancelled;
 
     static bool FrameBudgetHit(in TurnProgress progress, in FrameBudget budget)
     {

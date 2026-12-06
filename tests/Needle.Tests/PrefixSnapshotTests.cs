@@ -130,6 +130,33 @@ public sealed unsafe class PrefixSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void ResetInvalidatesSnapshotsEvenAfterFeedingTheSameTail()
+    {
+        using var engine = new Engine(model, 128, 16);
+        engine.Feed([500, 600, 700], computeLogits: false);
+        var mark = engine.Mark();
+        var draft = engine.CheckpointSpec();
+        engine.Reset();
+        engine.Feed([800, 600, 700]);
+        Assert.Throws<ArgumentException>(() => engine.Rewind(mark));
+        Assert.Throws<ArgumentException>(() => engine.RestoreSpec(draft));
+        engine.Rewind();
+        Assert.Equal(0, engine.Length);
+    }
+
+    [Fact]
+    public void EnginesWithIdenticalMarksRejectEachOthersSnapshots()
+    {
+        using var first = Primed(out var firstMark);
+        using var second = Primed(out var secondMark);
+        var draft = first.CheckpointSpec();
+        second.CheckpointSpec();
+        Assert.Throws<ArgumentException>(() => second.Rewind(firstMark));
+        Assert.Throws<ArgumentException>(() => second.RestoreSpec(draft));
+        second.Rewind(secondMark);
+    }
+
+    [Fact]
     public void TokenRollbackAllocatesNothing()
     {
         using var engine = Primed(out var token);

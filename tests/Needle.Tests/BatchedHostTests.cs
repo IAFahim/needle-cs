@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using Xunit;
@@ -174,6 +176,123 @@ public sealed class BatchedHostTests
         tickets[0] = Submit(channel, queries[0]);
         for (var i = 1; i < queries.Length; i++) tickets[i] = Submit(channel, queries[i]);
         return tickets;
+    }
+
+    static object HostField(NeedleHost host, string field) =>
+        typeof(NeedleHost).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
+
+    static void WaitUntilParked(NeedleHost host)
+    {
+        var worker = (Thread)HostField(host, "worker");
+        Assert.True(SpinWait.SpinUntil(() => (worker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, 10_000));
+    }
+
+    static ulong Enqueue(NeedleChannel channel, ReadOnlySpan<byte> text, ChannelRequestKind kind = ChannelRequestKind.Query)
+    {
+        var request = new ChannelRequest { Kind = kind, Utf8Length = text.Length };
+        text.CopyTo(Utf8.AsSpan(ref request.Utf8, text.Length));
+        Assert.True(channel.TryEnqueueSilent(in request, out var ticket));
+        return ticket;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ToolResultContinuesTheLastQueryInTicketOrder(bool sameDrain)
+    {
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools), StatelessQueries = true, MaxBatchSize = 3,
+        });
+        WaitUntilParked(host);
+        var first = Enqueue(channel, "what's it like in Paris right now?"u8);
+        var second = Enqueue(channel, "what's it like in Lagos right now?"u8);
+        var result = "{\"temp_c\":27,\"sky\":\"clear\"}"u8;
+        if (!sameDrain)
+        {
+            channel.Wake();
+            ReceiveAll(channel, [first, second]);
+            WaitUntilParked(host);
+        }
+        var followUp = Enqueue(channel, result, ChannelRequestKind.ToolResult);
+        channel.Wake();
+        var actual = ReceiveAll(channel, sameDrain ? [first, second, followUp] : [followUp])[followUp];
+
+        using var single = new NeedleHost();
+        var reference = single.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools), StatelessQueries = true, MaxBatchSize = 1,
+        });
+        var queryTicket = Submit(reference, "what's it like in Lagos right now?");
+        ReceiveAll(reference, [queryTicket]);
+        Assert.True(reference.TrySubmitToolResult(result, out var resultTicket));
+        var expected = ReceiveAll(reference, [resultTicket])[resultTicket];
+        Assert.Equal(ReplyStatus.Responded, expected.Reply.Status);
+        Assert.Equal(expected.Reply.Status, actual.Reply.Status);
+        Assert.Equal(ResponseOf(expected).Trim(), ResponseOf(actual).Trim());
+    }
+
+    [Fact]
+    public void BatchedFrameBudgetReportsTheLaneProgress()
+    {
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools), StatelessQueries = true, MaxBatchSize = 2,
+            Session = new NeedleOptions { FrameBudget = FrameBudget.FromTokens(3) },
+        });
+        WaitUntilParked(host);
+        var first = Enqueue(channel, "what's it like in Lagos right now?"u8);
+        var second = Enqueue(channel, "what's it like in Lagos right now?"u8);
+        channel.Wake();
+        foreach (var reply in ReceiveAll(channel, [first, second]).Values)
+        {
+            Assert.Equal(ReplyStatus.Failed, reply.Reply.Status);
+            Assert.Equal(FailureReason.FrameBudgetExceeded, reply.Reply.Failure);
+            Assert.Equal(3, reply.Reply.DecodeTokens);
+            Assert.True(reply.Reply.PromptTokens > 0);
+            Assert.True(reply.Reply.FirstTokenTicks > 0);
+        }
+    }
+
+    [Fact]
+    public void BatchedDeclinePreservesTheEmptyCallListAndRepairFlag()
+    {
+        const string tools = """
+[{"name":"turn_on_light","description":"Turn on a light.","triggers":["^don't turn on the kitchen light$"],"parameters":{"type":"object","properties":{"room":{"type":"string"}},"required":["room"]}}]
+""";
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = tools, StatelessQueries = true, MaxBatchSize = 2,
+        });
+        WaitUntilParked(host);
+        var first = Enqueue(channel, "don't turn on the kitchen light"u8);
+        var second = Enqueue(channel, "don't turn on the kitchen light"u8);
+        channel.Wake();
+        foreach (var reply in ReceiveAll(channel, [first, second]).Values)
+        {
+            Assert.Equal(ReplyStatus.Declined, reply.Reply.Status);
+            Assert.True(reply.Reply.Flags.HasFlag(ReplyFlags.Negated));
+            Assert.Equal(0, reply.Reply.CallCount);
+            Assert.Equal("[]", CallsOf(reply));
+        }
+    }
+
+    [Fact]
+    public void RejectedTypedStartLeavesTheRunningHostAbleToBatch()
+    {
+        using var host = new NeedleHost();
+        var options = Options(1, 2);
+        var channel = host.Start(options);
+        Assert.Throws<InvalidOperationException>(() => host.StartTyped<GameSink, GameCommand>(options));
+        WaitUntilParked(host);
+        var first = Enqueue(channel, "what's it like in Lagos right now?"u8);
+        var second = Enqueue(channel, "what's it like in Lagos right now?"u8);
+        channel.Wake();
+        ReceiveAll(channel, [first, second]);
+        Assert.NotEqual(0, Volatile.Read(ref ((BatchedSession)HostField(host, "batch")).TurnGate));
     }
 
     [Fact]
