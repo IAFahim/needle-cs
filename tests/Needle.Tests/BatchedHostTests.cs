@@ -163,11 +163,10 @@ public sealed class BatchedHostTests
         Assert.True(batchedMs < legacyMs, $"batched ({batchedMs:0} ms) should beat legacy singles ({legacyMs:0} ms)");
     }
 
-    static double Time(NeedleChannel channel, string query)
+    static ChannelReply RoundTrip(NeedleChannel channel, string query)
     {
-        var sw = Stopwatch.StartNew();
-        ReceiveAll(channel, new[] { Submit(channel, query) });
-        return sw.Elapsed.TotalMilliseconds;
+        var ticket = Submit(channel, query);
+        return ReceiveAll(channel, new[] { ticket })[ticket];
     }
 
     static ulong[] SubmitAll(NeedleChannel channel, string[] queries)
@@ -299,23 +298,31 @@ public sealed class BatchedHostTests
     public void SingleRequestLatencyMatchesSingleHost()
     {
         Assets.Require();
-        const int threads = 4;
+        const int threads = 1;
         const string query = "stop everything";
-        // Both hosts stay up and take turns, and each keeps its best round: a 4-core runner's background
-        // noise and whichever host happened to run first then cancel out of the comparison.
         using var batched = new NeedleHost();
         using var single = new NeedleHost();
-        var batchedChannel = batched.Start(Options(threads, maxBatch: 16));
+        var batchedChannel = batched.Start(Options(threads, maxBatch: 2));
         var singleChannel = single.Start(Options(threads, maxBatch: 1));
-        ReceiveAll(batchedChannel, new[] { Submit(batchedChannel, query) });
-        ReceiveAll(singleChannel, new[] { Submit(singleChannel, query) });
-        double batchedMs = double.MaxValue, singleMs = double.MaxValue;
-        for (var round = 0; round < 5; round++)
+        var batch = Assert.IsType<BatchedSession>(HostField(batched, "batch"));
+        var batchedReply = RoundTrip(batchedChannel, query);
+        var singleReply = RoundTrip(singleChannel, query);
+        AssertSameReply(query, singleReply, batchedReply);
+
+        long batchedTicks = long.MaxValue, singleTicks = long.MaxValue;
+        for (var round = 0; round < 8; round++)
         {
-            batchedMs = Math.Min(batchedMs, Time(batchedChannel, query));
-            singleMs = Math.Min(singleMs, Time(singleChannel, query));
+            var batchedFirst = round % 2 == 0;
+            var first = RoundTrip(batchedFirst ? batchedChannel : singleChannel, query);
+            var second = RoundTrip(batchedFirst ? singleChannel : batchedChannel, query);
+            batchedTicks = Math.Min(batchedTicks, (batchedFirst ? first : second).Reply.ElapsedTicks);
+            singleTicks = Math.Min(singleTicks, (batchedFirst ? second : first).Reply.ElapsedTicks);
         }
-        output.WriteLine($"single-request batched {batchedMs:0} ms vs single {singleMs:0} ms (x{batchedMs / singleMs:0.00})");
-        Assert.True(batchedMs < 2 * singleMs, $"batched single {batchedMs:0} ms should stay near single {singleMs:0} ms");
+        Assert.Equal(0, Volatile.Read(ref batch.TurnGate));
+        var batchedMs = batchedTicks * 1000.0 / Reply.TicksPerSecond;
+        var singleMs = singleTicks * 1000.0 / Reply.TicksPerSecond;
+        output.WriteLine($"single-request inference with batching enabled {batchedMs:F2} ms vs single {singleMs:F2} ms");
+        Assert.True(batchedTicks > 0 && singleTicks > 0 && batchedMs < 2 * singleMs,
+            $"batched single {batchedMs:F2} ms should stay near single {singleMs:F2} ms");
     }
 }

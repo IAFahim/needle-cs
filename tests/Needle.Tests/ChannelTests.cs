@@ -148,19 +148,29 @@ public sealed class ChannelTests : IDisposable
     public void MultipleProducersAndConsumersLoseNoTickets(int capacity, int perProducer)
     {
         const int producers = 4, consumers = 4;
+        const int stallMilliseconds = 60_000;
         var stress = NeedleChannel.Allocate(capacity, capacity);
+        var threads = new Thread[consumers + producers];
+        var started = 0;
+        var stop = 0;
         try
         {
-            var remaining = producers * perProducer;
-            var seen = new int[producers * perProducer];
+            var total = producers * perProducer;
+            var remaining = total;
+            var seen = new int[total];
+            var tickets = new int[total];
             string? failure = null;
-            var producerThreads = new Thread[producers];
-            var consumerThreads = new Thread[consumers];
+
+            void Fail(string message)
+            {
+                Interlocked.CompareExchange(ref failure, message, null);
+                Volatile.Write(ref stop, 1);
+            }
 
             for (var p = 0; p < producers; p++)
             {
                 var producer = p;
-                producerThreads[p] = new Thread(() =>
+                threads[consumers + p] = new Thread(() =>
                 {
                     try
                     {
@@ -170,63 +180,85 @@ public sealed class ChannelTests : IDisposable
                         {
                             BinaryPrimitives.WriteInt32LittleEndian(payload, producer);
                             BinaryPrimitives.WriteInt64LittleEndian(payload.Slice(4), seq);
-                            while (!stress.TrySubmitQuery(payload, out _)) spin.SpinOnce();
+                            while (!stress.TrySubmitQuery(payload, out _))
+                            {
+                                if (Volatile.Read(ref stop) != 0) return;
+                                spin.SpinOnce(-1);
+                            }
+                            spin.Reset();
                         }
                     }
-                    catch (Exception e)
-                    {
-                        Interlocked.CompareExchange(ref failure, e.ToString(), null);
-                        Volatile.Write(ref remaining, 0);
-                    }
+                    catch (Exception e) { Fail(e.ToString()); }
                 }) { IsBackground = true };
             }
 
             for (var c = 0; c < consumers; c++)
             {
-                consumerThreads[c] = new Thread(() =>
+                threads[c] = new Thread(() =>
                 {
                     try
                     {
                         var spin = new SpinWait();
-                        while (true)
+                        while (Volatile.Read(ref stop) == 0 && Volatile.Read(ref remaining) != 0)
                         {
-                            if (stress.TryClaim(out var request, out _))
+                            if (!stress.TryClaim(out var request, out var ticket))
                             {
-                                var payload = Utf8.AsSpan(ref request.Utf8, request.Utf8Length);
-                                var producer = BinaryPrimitives.ReadInt32LittleEndian(payload);
-                                var seq = BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(4));
-                                var index = producer * perProducer + (int)(seq - 1);
-                                if (Interlocked.Exchange(ref seen[index], 1) != 0)
-                                {
-                                    Interlocked.CompareExchange(ref failure, $"producer {producer} seq {seq} delivered twice", null);
-                                    Volatile.Write(ref remaining, 0);
-                                    return;
-                                }
-                                if (Interlocked.Decrement(ref remaining) == 0) return;
+                                spin.SpinOnce(-1);
+                                continue;
                             }
-                            else if (Volatile.Read(ref remaining) == 0) return;
-                            else spin.SpinOnce();
+
+                            var payload = Utf8.AsSpan(ref request.Utf8, request.Utf8Length);
+                            var producer = BinaryPrimitives.ReadInt32LittleEndian(payload);
+                            var seq = BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(4));
+                            if ((uint)producer >= producers || seq < 1 || seq > perProducer ||
+                                ticket >= (ulong)total)
+                            {
+                                Fail($"invalid ticket {ticket}, producer {producer}, sequence {seq}");
+                                return;
+                            }
+                            var index = producer * perProducer + (int)(seq - 1);
+                            if (Interlocked.Exchange(ref seen[index], 1) != 0 ||
+                                Interlocked.Exchange(ref tickets[(int)ticket], 1) != 0)
+                            {
+                                Fail($"duplicate ticket {ticket} or producer {producer} sequence {seq}");
+                                return;
+                            }
+                            Interlocked.Decrement(ref remaining);
+                            spin.Reset();
                         }
                     }
-                    catch (Exception e)
-                    {
-                        Interlocked.CompareExchange(ref failure, e.ToString(), null);
-                        Volatile.Write(ref remaining, 0);
-                    }
+                    catch (Exception e) { Fail(e.ToString()); }
                 }) { IsBackground = true };
             }
 
-            foreach (var thread in consumerThreads) thread.Start();
-            foreach (var thread in producerThreads) thread.Start();
-            foreach (var thread in producerThreads) Assert.True(thread.Join(60_000), "producer did not finish");
-            foreach (var thread in consumerThreads) Assert.True(thread.Join(60_000), "consumer did not finish");
+            for (; started < threads.Length; started++) threads[started].Start();
+            var lastRemaining = total;
+            var lastProgress = Environment.TickCount64;
+            foreach (var thread in threads)
+            {
+                while (Volatile.Read(ref stop) == 0 && !thread.Join(100))
+                {
+                    var currentRemaining = Volatile.Read(ref remaining);
+                    var now = Environment.TickCount64;
+                    if (currentRemaining != lastRemaining)
+                    {
+                        lastRemaining = currentRemaining;
+                        lastProgress = now;
+                    }
+                    if (now - lastProgress >= stallMilliseconds)
+                        Fail($"no ticket received for {stallMilliseconds} ms ({total - lastRemaining}/{total} received)");
+                }
+            }
 
-            Assert.Null(failure);
+            Assert.Null(Volatile.Read(ref failure));
             Assert.Equal(0, Volatile.Read(ref remaining));
         }
         finally
         {
-            stress.Free();
+            Volatile.Write(ref stop, 1);
+            var joined = true;
+            for (var i = 0; i < started; i++) joined &= threads[i].Join(1_000);
+            if (joined) stress.Free();
         }
     }
 
@@ -353,15 +385,36 @@ public sealed class ChannelTests : IDisposable
     }
 
     [Fact]
-    public unsafe void SubmitClaimPublishAndReceiveAllocateNothing()
+    public void SubmitClaimPublishAndReceiveAllocateNothing()
     {
-        for (var i = 0; i < 1_000; i++) Assert.True(RoundTrip(i));
+        var warmed = false;
+        var measured = false;
+        var allocated = -1L;
+        Exception? workerError = null;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                (warmed, _) = MeasureRoundTrips();
+                (measured, allocated) = MeasureRoundTrips();
+            }
+            catch (Exception e) { workerError = e; }
+        });
+        worker.UnsafeStart();
+        worker.Join();
 
+        Assert.Null(workerError);
+        Assert.True(warmed);
+        Assert.True(measured);
+        Assert.Equal(0L, allocated);
+    }
+
+    (bool Complete, long AllocatedBytes) MeasureRoundTrips()
+    {
         var before = GC.GetAllocatedBytesForCurrentThread();
         var ok = true;
         for (var i = 0; i < 10_000; i++) ok &= RoundTrip(i);
-        Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
-        Assert.True(ok);
+        return (ok, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
     bool RoundTrip(int sequence)

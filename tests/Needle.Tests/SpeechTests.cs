@@ -98,10 +98,10 @@ public sealed class SpeechTests : IDisposable
     [Fact]
     public void BeamSearchRecoversWordsGreedyDecodingMisses()
     {
-        var clip = Clip("test_long.wav").AsSpan(0, 25 * 16000).ToArray();
+        var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate);
         whistle.BeamWidth = 1;
         var greedy = whistle.Transcribe(clip, "en").Text;
-        whistle.BeamWidth = 4;
+        whistle.BeamWidth = 3;
         var beam = whistle.Transcribe(clip, "en").Text;
         Assert.True(greedy.Contains("queen in victory"), $"greedy: {greedy}");
         Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");

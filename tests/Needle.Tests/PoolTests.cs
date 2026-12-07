@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -525,35 +526,18 @@ public sealed unsafe class TeamBarrierTests
     {
         var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
         using var pool = new Pool(policy, sampleSystemIdle: false);
-        var barrier = stackalloc TeamBarrier[1];
-        var context = new StallContext { Barrier = barrier, Stall = 1 };
-        for (var run = 0; run < 400 && pool.SettledTeamMembers != 1; run++)
-        {
-            context.Members = pool.TeamMembers;
-            pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
-        }
-        Assert.Equal(1, pool.SettledTeamMembers);
-        context.Stall = 0;
-        for (var run = 0; run < 600 && pool.SettledTeamMembers != 4; run++)
-        {
-            context.Members = pool.TeamMembers;
-            pool.RunAdaptiveTeam(&SplitWork, &context, barrier, context.Members);
-        }
-        Assert.Equal(4, pool.SettledTeamMembers);
+        AssertSettlesAt(pool, 1, [0, 16, 24, 0, 20]);
+        AssertSettlesAt(pool, 4, [0, 16, 8, 0, 4]);
     }
 
-    struct StallContext
+    static void AssertSettlesAt(Pool pool, int expected, ReadOnlySpan<int> millisecondsBySize)
     {
-        public TeamBarrier* Barrier;
-        public int Members;
-        public int Stall;
-    }
-
-    static void SplitWork(void* context, int member)
-    {
-        var state = (StallContext*)context;
-        Thread.Sleep(16 / state->Members);
-        if (state->Stall != 0 && state->Members > 1 && member == state->Members - 1) Thread.Sleep(16);
-        Pool.Barrier(state->Barrier);
+        for (var run = 0; run < 128; run++)
+        {
+            var members = pool.TeamMembers;
+            var ticks = millisecondsBySize[members] * Stopwatch.Frequency / 1_000;
+            pool.RecordAdaptiveTeamCost(members, ticks, waitForWorkerPing: false);
+        }
+        Assert.Equal(expected, pool.SettledTeamMembers);
     }
 }

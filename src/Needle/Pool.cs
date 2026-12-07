@@ -245,7 +245,8 @@ internal sealed unsafe class Pool : IDisposable
             barrier->Participants = 1;
             var inline = Stopwatch.GetTimestamp();
             for (var m = 0; m < Math.Max(1, members); m++) function(context, m);
-            if (adapt && members == 1 && workers.Length > 0 && !IsPaused) Adapt(1, Stopwatch.GetTimestamp() - inline);
+            if (adapt && members == 1 && workers.Length > 0 && !IsPaused)
+                RecordAdaptiveTeamCost(1, Stopwatch.GetTimestamp() - inline);
             return;
         }
         var participates = policy.Caller == CallerRole.Participates;
@@ -267,10 +268,10 @@ internal sealed unsafe class Pool : IDisposable
         }
         WaitForWorkers(ref control->TeamDone, members);
         Volatile.Write(ref control->TeamActive, 0);
-        if (adapt && !IsPaused) Adapt(members, Stopwatch.GetTimestamp() - started);
+        if (adapt && !IsPaused) RecordAdaptiveTeamCost(members, Stopwatch.GetTimestamp() - started);
     }
 
-    void Adapt(int members, long ticks)
+    internal void RecordAdaptiveTeamCost(int members, long ticks, bool waitForWorkerPing = true)
     {
         if (pinnedTeam > 0 || ticks <= 0) return;
         var cost = teamCost;
@@ -316,7 +317,7 @@ internal sealed unsafe class Pool : IDisposable
         {
             probeCursor = (probeCursor + 1) % chain.Length;
             if (chain[probeCursor] == teamSize) continue;
-            Propose(chain[probeCursor]);
+            Propose(chain[probeCursor], waitForWorkerPing);
             return;
         }
     }
@@ -325,7 +326,7 @@ internal sealed unsafe class Pool : IDisposable
     // BelowNormal thread on a busy Windows machine waits for the starvation boost), but an unanswered
     // ping costs nothing. The probe runs only once every worker it needs answered within PingTicks (25 ms: far above a
     // busy Linux scheduler's wake latency, far below the seconds a starved Windows thread waits).
-    void Propose(int size)
+    void Propose(int size, bool waitForWorkerPing)
     {
         if (size == 1)
         {
@@ -339,6 +340,11 @@ internal sealed unsafe class Pool : IDisposable
         if (size > teamSize && freeCores + workerCores < (size - 1) * 0.6)
         {
             probeEvery = Math.Min(probeEvery * 2, ProbeMaxRuns);
+            return;
+        }
+        if (!waitForWorkerPing)
+        {
+            probeSize = size;
             return;
         }
         pingTarget = size;

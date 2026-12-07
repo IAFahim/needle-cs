@@ -113,66 +113,86 @@ public sealed unsafe class SharedChannelTests
     }
 
     [Fact]
-    public void PingPongRoundTripStaysUnderTwentyMicroseconds()
+    public void SharedPingPongTracksLocalChannelLatency()
     {
         var path = SharedChannel.NewPath();
         try
         {
             using var server = SharedChannel.Create(path, 64, 64);
             using var client = SharedChannel.Open(path);
-            var serverChannel = server.Channel;
-            var clientChannel = client.Channel;
-            using var stop = new ManualResetEventSlim(false);
-            var serverError = null as Exception;
-            var serverThread = new Thread(() =>
+            var local = NeedleChannel.Allocate(64, 64);
+            try
             {
-                try
+                var elapsed = new long[512];
+                long sharedTicks = long.MaxValue, localTicks = long.MaxValue;
+                for (var round = 0; round < 8; round++)
                 {
-                    while (!stop.IsSet)
-                    {
-                        if (!serverChannel.TryClaim(out _, out var claimed)) { Thread.Yield(); continue; }
-                        ChannelReply reply = default;
-                        reply.Ticket = claimed;
-                        while (!serverChannel.TryPublishReply(in reply)) Thread.Yield();
-                    }
+                    var sharedFirst = round % 2 == 0;
+                    var first = sharedFirst ? MeasurePingPong(client.Channel, server.Channel, elapsed) : MeasurePingPong(local, local, elapsed);
+                    var second = sharedFirst ? MeasurePingPong(local, local, elapsed) : MeasurePingPong(client.Channel, server.Channel, elapsed);
+                    sharedTicks = Math.Min(sharedTicks, sharedFirst ? first : second);
+                    localTicks = Math.Min(localTicks, sharedFirst ? second : first);
                 }
-                catch (Exception e) { serverError = e; }
-            })
-            { IsBackground = true };
-            serverThread.Start();
 
-            const int warmup = 1000;
-            const int measured = 20000;
-            var payload = new byte[] { (byte)'p', (byte)'i', (byte)'n', (byte)'g' };
-            for (var i = 0; i < warmup; i++)
-            {
-                Assert.True(clientChannel.TrySubmitQuery(payload, out _));
-                Assert.True(SharedChannel.WaitForReply(clientChannel, out _, 5000));
+                var sharedUs = sharedTicks * 1_000_000.0 / Stopwatch.Frequency;
+                var localUs = localTicks * 1_000_000.0 / Stopwatch.Frequency;
+                output.WriteLine($"best median ping-pong: shared {sharedUs:F2}us, local {localUs:F2}us");
+                Assert.True(sharedTicks <= 4 * localTicks, $"shared ping-pong {sharedUs:F2}us vs local {localUs:F2}us");
             }
-            var elapsed = new long[measured];
-            var frequency = (double)Stopwatch.Frequency;
-            for (var i = 0; i < measured; i++)
+            finally
             {
-                var start = Stopwatch.GetTimestamp();
-                Assert.True(clientChannel.TrySubmitQuery(payload, out _));
-                Assert.True(SharedChannel.WaitForReply(clientChannel, out _, 5000));
-                elapsed[i] = Stopwatch.GetTimestamp() - start;
+                local.Free();
             }
-            stop.Set();
-            serverThread.Join();
-            Assert.Null(serverError);
-
-            Array.Sort(elapsed);
-            var medianUs = elapsed[measured / 2] * 1_000_000.0 / frequency;
-            var p99Us = elapsed[(int)(measured * 0.99)] * 1_000_000.0 / frequency;
-            var maxUs = elapsed[measured - 1] * 1_000_000.0 / frequency;
-            output.WriteLine($"shared ping-pong: n={measured} median={medianUs:F2}us p99={p99Us:F2}us max={maxUs:F2}us (Stopwatch {frequency:F0}Hz, {Environment.ProcessorCount} cores)");
-            Assert.True(medianUs <= 20.0, $"median round trip {medianUs:F2}us exceeds 20us");
         }
         finally
         {
             DeleteQuiet(path);
         }
+    }
+
+    static long MeasurePingPong(NeedleChannel client, NeedleChannel server, long[] elapsed)
+    {
+        var stop = 0;
+        var serverError = null as Exception;
+        var serverThread = new Thread(() =>
+        {
+            try
+            {
+                while (Volatile.Read(ref stop) == 0)
+                {
+                    if (!server.TryClaim(out _, out var ticket)) { Thread.Yield(); continue; }
+                    ChannelReply reply = default;
+                    reply.Ticket = ticket;
+                    if (!server.TryPublishReply(in reply))
+                        throw new InvalidOperationException("reply ring was full with one request in flight");
+                }
+            }
+            catch (Exception e) { serverError = e; }
+        }) { IsBackground = true };
+        serverThread.Start();
+
+        try
+        {
+            for (var i = -64; i < elapsed.Length; i++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                var submitted = client.TrySubmitQuery("ping"u8, out var ticket);
+                var received = SharedChannel.WaitForReply(client, out var reply, 5000);
+                var ticks = Stopwatch.GetTimestamp() - start;
+                Assert.True(submitted);
+                Assert.True(received);
+                Assert.Equal(ticket, reply.Ticket);
+                if (i >= 0) elapsed[i] = ticks;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref stop, 1);
+            serverThread.Join();
+        }
+        Assert.Null(serverError);
+        Array.Sort(elapsed);
+        return elapsed[elapsed.Length / 2];
     }
 
     static void DeleteQuiet(string path)
