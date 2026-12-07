@@ -5,7 +5,7 @@ The license of this repository's own source code has not been chosen yet.
 It will be stated in a LICENSE file once the repository owner decides.
 See CONTRIBUTING.md.
 
-1. Model weights (downloaded, not redistributed)
+1. Model weights (downloaded; mirrored unchanged on one release)
 
    needle3.cact   https://huggingface.co/Cactus-Compute/needle3
    whistle.cact   https://huggingface.co/Cactus-Compute/whistle
@@ -14,7 +14,11 @@ See CONTRIBUTING.md.
    Copyright belongs to Cactus Compute and the model card authors.
    This repository contains no model weights, tokenizers or model
    configuration files. tools/fetch.sh downloads them into ref/, which is
-   git-ignored. Anyone who ships these files with a game or an application
+   git-ignored. The release models-2026-12-07 mirrors needle3.cact,
+   config.json, tokenizer.model and whistle.cact byte for byte, with each
+   model's LICENSE and model card at the pinned revision, for machines
+   that cannot reach Hugging Face. tools/ref.lock stays the authority.
+   Anyone who ships these files with a game or an application
    must comply with the Apache License, Version 2.0
    (https://www.apache.org/licenses/LICENSE-2.0): include a copy of the
    license text and keep the copyright and attribution notices that come
