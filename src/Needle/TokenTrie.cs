@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Needle;
 
@@ -11,7 +10,6 @@ internal sealed unsafe class TokenTrie : IDisposable
 
     readonly int vocab;
     readonly int maskWords;
-    readonly GrammarState* walkStates;
     int* edgeStart;
     int* edgeCount;
     byte* edgeByte;
@@ -25,20 +23,55 @@ internal sealed unsafe class TokenTrie : IDisposable
     readonly int* specialLength;
     byte* pool;
     const int MaskCacheSlots = 64;
-    readonly nuint* cacheProgram;
-    readonly long* cacheSerial;
-    readonly ulong* cacheHash;
-    readonly int* cacheDepth;
-    readonly ulong* cacheFrames;
-    readonly uint* cacheMasks;
     readonly bool shared;
+    Workspace workspace;
+
+    readonly struct Workspace
+    {
+        public readonly GrammarState* WalkStates;
+        public readonly nuint* Programs;
+        public readonly long* Serials;
+        public readonly ulong* Hashes;
+        public readonly int* Depths;
+        public readonly ulong* Frames;
+        public readonly uint* Masks;
+
+        public Workspace(int words) : this()
+        {
+            try
+            {
+                WalkStates = (GrammarState*)Mem.Alloc((nuint)(MaxTokenBytes + 1) * (nuint)sizeof(GrammarState));
+                Programs = (nuint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)sizeof(nuint));
+                Serials = (long*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(long));
+                Hashes = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(ulong));
+                Depths = (int*)Mem.AllocZeroed((nuint)MaskCacheSlots * 4);
+                Frames = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * GrammarState.MaxDepth * 3 * sizeof(ulong));
+                Masks = (uint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)words * 4);
+            }
+            catch
+            {
+                Free();
+                throw;
+            }
+        }
+
+        public void Free()
+        {
+            Mem.Free(WalkStates);
+            Mem.Free(Programs);
+            Mem.Free(Serials);
+            Mem.Free(Hashes);
+            Mem.Free(Depths);
+            Mem.Free(Frames);
+            Mem.Free(Masks);
+        }
+    }
 
     internal TokenTrie(TokenTrie source)
     {
         shared = true;
         vocab = source.vocab;
         maskWords = source.maskWords;
-        walkStates = (GrammarState*)Mem.Alloc((nuint)(MaxTokenBytes + 1) * (nuint)sizeof(GrammarState));
         edgeStart = source.edgeStart;
         edgeCount = source.edgeCount;
         edgeByte = source.edgeByte;
@@ -51,21 +84,15 @@ internal sealed unsafe class TokenTrie : IDisposable
         specialBytes = source.specialBytes;
         specialLength = source.specialLength;
         pool = source.pool;
-        cacheProgram = (nuint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)sizeof(nuint));
-        cacheSerial = (long*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(long));
-        cacheHash = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(ulong));
-        cacheDepth = (int*)Mem.AllocZeroed((nuint)MaskCacheSlots * 4);
-        cacheFrames = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * GrammarState.MaxDepth * 3 * sizeof(ulong));
-        cacheMasks = (uint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)maskWords * 4);
+        workspace = new Workspace(maskWords);
     }
 
     public int Words => maskWords;
 
-    public TokenTrie(Tokenizer tokenizer, int vocabSize)
+    public TokenTrie(Tokenizer tokenizer, int vocabSize, bool deferWorkspace = false)
     {
         vocab = vocabSize;
         maskWords = (vocab + 31) / 32;
-        walkStates = (GrammarState*)Mem.Alloc((nuint)(MaxTokenBytes + 1) * (nuint)sizeof(GrammarState));
         var children = new List<SortedDictionary<byte, int>> { new() };
         var heads = new List<int> { -1 };
         var next = new int[vocab];
@@ -140,12 +167,11 @@ internal sealed unsafe class TokenTrie : IDisposable
             specialLength[i] = specialLengths[i];
             specialBytes[i] = pool + specialOffsets[i];
         }
-        cacheProgram = (nuint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)sizeof(nuint));
-        cacheSerial = (long*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(long));
-        cacheHash = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * sizeof(ulong));
-        cacheDepth = (int*)Mem.AllocZeroed((nuint)MaskCacheSlots * 4);
-        cacheFrames = (ulong*)Mem.AllocZeroed((nuint)MaskCacheSlots * GrammarState.MaxDepth * 3 * sizeof(ulong));
-        cacheMasks = (uint*)Mem.AllocZeroed((nuint)MaskCacheSlots * (nuint)maskWords * 4);
+        if (!deferWorkspace)
+        {
+            try { workspace = new Workspace(maskWords); }
+            catch { Dispose(); throw; }
+        }
     }
 
     public void Allow(GrammarProgram* g, in GrammarState state, uint* mask)
@@ -155,6 +181,7 @@ internal sealed unsafe class TokenTrie : IDisposable
             Mem.Clear(mask, (nuint)maskWords * 4);
             return;
         }
+        if (workspace.WalkStates == null) workspace = new Workspace(maskWords);
         fixed (GrammarState* start = &state)
         {
             if (start->Alternatives != 0)
@@ -179,9 +206,9 @@ internal sealed unsafe class TokenTrie : IDisposable
             var hash = MaskSignature(g, keyPtr, out var depth);
             var slot = (int)(hash & (ulong)(MaskCacheSlots - 1));
             var maskBytes = (nuint)maskWords * 4;
-            if (cacheProgram[slot] == (nuint)g && cacheSerial[slot] == g->Serial && cacheDepth[slot] == depth && cacheHash[slot] == hash && FramesEqual(slot, keyPtr, depth))
+            if (workspace.Programs[slot] == (nuint)g && workspace.Serials[slot] == g->Serial && workspace.Depths[slot] == depth && workspace.Hashes[slot] == hash && FramesEqual(slot, keyPtr, depth))
             {
-                Buffer.MemoryCopy(cacheMasks + (long)slot * maskWords, mask, maskBytes, maskBytes);
+                Buffer.MemoryCopy(workspace.Masks + (long)slot * maskWords, mask, maskBytes, maskBytes);
                 return;
             }
             if (freeString)
@@ -202,14 +229,14 @@ internal sealed unsafe class TokenTrie : IDisposable
                 Mem.Clear(mask, maskBytes);
                 Walk(g, keyPtr, mask);
             }
-            cacheProgram[slot] = (nuint)g;
-            cacheSerial[slot] = g->Serial;
-            cacheDepth[slot] = depth;
-            cacheHash[slot] = hash;
+            workspace.Programs[slot] = (nuint)g;
+            workspace.Serials[slot] = g->Serial;
+            workspace.Depths[slot] = depth;
+            workspace.Hashes[slot] = hash;
             var frames = (ulong*)keyPtr->Frames;
-            var storedFrames = cacheFrames + (long)slot * GrammarState.MaxDepth * 3;
+            var storedFrames = workspace.Frames + (long)slot * GrammarState.MaxDepth * 3;
             for (var i = 0; i < depth * 3; i++) storedFrames[i] = frames[i];
-            Buffer.MemoryCopy(mask, cacheMasks + (long)slot * maskWords, maskBytes, maskBytes);
+            Buffer.MemoryCopy(mask, workspace.Masks + (long)slot * maskWords, maskBytes, maskBytes);
         }
     }
 
@@ -228,14 +255,14 @@ internal sealed unsafe class TokenTrie : IDisposable
     bool FramesEqual(int slot, GrammarState* state, int depth)
     {
         var frames = (ulong*)state->Frames;
-        var stored = cacheFrames + (long)slot * GrammarState.MaxDepth * 3;
+        var stored = workspace.Frames + (long)slot * GrammarState.MaxDepth * 3;
         for (var i = 0; i < depth * 3; i++) if (stored[i] != frames[i]) return false;
         return true;
     }
 
     void Walk(GrammarProgram* g, GrammarState* start, uint* mask)
     {
-        var states = walkStates;
+        var states = workspace.WalkStates;
         var nodes = stackalloc int[MaxTokenBytes + 1];
         var cursors = stackalloc int[MaxTokenBytes + 1];
         GrammarState.Copy(start, states);
@@ -263,13 +290,7 @@ internal sealed unsafe class TokenTrie : IDisposable
 
     public void Dispose()
     {
-        Mem.Free(walkStates);
-        Mem.Free(cacheProgram);
-        Mem.Free(cacheSerial);
-        Mem.Free(cacheHash);
-        Mem.Free(cacheDepth);
-        Mem.Free(cacheFrames);
-        Mem.Free(cacheMasks);
+        workspace.Free();
         if (shared) return;
         Mem.Free(edgeStart);
         Mem.Free(edgeCount);

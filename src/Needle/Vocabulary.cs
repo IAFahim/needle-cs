@@ -12,7 +12,7 @@ internal sealed unsafe class Vocabulary : IDisposable
     internal Vocabulary(Model model)
     {
         Tables = new Tokenizer(model, 1);
-        Trie = new TokenTrie(Tables, model.VocabSize);
+        Trie = new TokenTrie(Tables, model.VocabSize, deferWorkspace: true);
         MaskWords = Trie.Words;
         ReasoningMask = (uint*)Mem.AllocZeroed((nuint)MaskWords * 4);
         for (var id = 0; id < Math.Min(model.VocabSize, Tables.PieceCount); id++)
