@@ -114,6 +114,19 @@ public sealed unsafe class PrefixSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void NonSpeculativeEngineKeepsPrefixRollback()
+    {
+        using var engine = new Engine(model, 128, 16, ThreadPolicy.Default.WithThreads(1), null, false);
+        engine.Feed([500, 600, 700], computeLogits: false);
+        var mark = engine.Mark();
+        Assert.Throws<InvalidOperationException>(() => engine.CheckpointSpec());
+        Assert.Throws<InvalidOperationException>(() => engine.RestoreSpec());
+        engine.Feed([800], computeLogits: false);
+        engine.Rewind(mark);
+        Assert.Equal(3, engine.Length);
+    }
+
+    [Fact]
     public void ForeignAndStaleSpecTokensThrow()
     {
         using var engine = Primed(out var prefix);
