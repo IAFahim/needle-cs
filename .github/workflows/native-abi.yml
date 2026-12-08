@@ -1,0 +1,76 @@
+name: Native C ABI
+on:
+  pull_request:
+    paths:
+      - 'src/Needle/**'
+      - 'src/Needle.Native/**'
+      - 'tests/Needle.Native.Smoke/**'
+      - 'tools/tools.json'
+      - 'tools/ref.lock'
+      - 'Directory.Build.props'
+      - '.github/workflows/native-abi.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, rid: linux-x64, ext: so}
+          - {os: windows-2022, rid: win-x64, ext: dll}
+          - {os: macos-15, rid: osx-arm64, ext: dylib}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch only the pinned text model
+        run: |
+          mkdir abi-out
+          revision=$(awk '$1 == "revision" && $2 == "needle3" {print $3}' tools/ref.lock)
+          curl --fail --location --retry 3 "https://huggingface.co/Cactus-Compute/needle3/resolve/$revision/needle3.cact" -o abi-out/model.cact || curl --fail --location --retry 3 "https://github.com/IAFahim/needle-cs/releases/download/models-2026-12-07/needle3.cact" -o abi-out/model.cact
+          python -c 'import hashlib,pathlib; parts=next(x.split() for x in pathlib.Path("tools/ref.lock").read_text().splitlines() if x.startswith("file ") and x.endswith(" hf/needle3.cact")); data=pathlib.Path("abi-out/model.cact").read_bytes(); assert len(data)==int(parts[2]) and hashlib.sha256(data).hexdigest()==parts[1]'
+      - name: Publish the native library and build the managed oracle
+        run: |
+          dotnet publish src/Needle.Native -c Release -r ${{ matrix.rid }} -warnaserror -o abi-out/lib
+          dotnet build tests/Needle.Native.Smoke/ManagedOracle.csproj -c Release -warnaserror
+      - name: Link the C caller on Linux and macOS
+        if: runner.os != 'Windows'
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/smoke.c "$PWD/abi-out/lib/needle_cs.${{ matrix.ext }}" "-Wl,-rpath,$PWD/abi-out/lib" -o abi-out/smoke
+      - name: Link the C caller on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not installed' }
+          $import = Get-ChildItem src/Needle.Native -Recurse -Filter needle_cs.lib | Select-Object -First 1
+          if (!$import) { throw 'NativeAOT import library missing' }
+          $envCmd = "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS tests\Needle.Native.Smoke\smoke.c `"$($import.FullName)`" /Fe:abi-out\smoke.exe"
+          cmd /d /c $envCmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item abi-out/lib/needle_cs.dll abi-out/needle_cs.dll
+      - name: Compare generated token IDs, tool calls and reset replay
+        run: |
+          smoke=./abi-out/smoke
+          if [[ "$RUNNER_OS" == Windows ]]; then smoke+=.exe; fi
+          "$smoke" abi-out/model.cact tools/tools.json > abi-out/native.jsonl
+          dotnet tests/Needle.Native.Smoke/bin/Release/net10.0/ManagedOracle.dll abi-out/model.cact tools/tools.json > abi-out/managed.jsonl
+          python tests/Needle.Native.Smoke/check.py abi-out/managed.jsonl abi-out/native.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-abi-${{ matrix.rid }}-${{ github.sha }}
+          path: abi-out/*.jsonl
+          if-no-files-found: ignore
