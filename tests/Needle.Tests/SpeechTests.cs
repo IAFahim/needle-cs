@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Xunit;
 using Xunit.Abstractions;
@@ -113,10 +114,15 @@ public sealed class SpeechTests : IDisposable
         var greedy = whistle.Transcribe(clip, "en").Text;
         whistle.BeamWidth = beamWidth;
         var beam = whistle.Transcribe(clip, "en").Text;
+        const string greedyForbidden = @"(?i)\bVictoria\b";
+        var recovered = beam.Contains("queen in Victoria");
         if (Environment.GetEnvironmentVariable("NEEDLE_BEAM_RECEIPT") == "1")
-            output.WriteLine($"NEEDLE_BEAM_RECEIPT runtime={Environment.Version} tier={Tiers.Active} width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} greedy={Digest(greedy)} beam={Digest(beam)}");
-        Assert.DoesNotMatch(@"(?i)\bVictoria\b", greedy);
-        Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");
+        {
+            var reason = Regex.IsMatch(greedy, greedyForbidden) ? "greedy-recovered" : recovered ? "none" : "beam-missed";
+            output.WriteLine($"NEEDLE_BEAM_RECEIPT runtime={Environment.Version} tier={Tiers.Active} width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} greedy={Digest(greedy)} beam={Digest(beam)} reason={reason}");
+        }
+        Assert.DoesNotMatch(greedyForbidden, greedy);
+        Assert.True(recovered, $"beam: {beam}\ngreedy: {greedy}");
 
         static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }

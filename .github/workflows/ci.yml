@@ -316,18 +316,29 @@ jobs:
             printf 'NEEDLE_BEAM_FIXTURE sha256=%s path=%s\n' "$hash" "$fixture"
           done
           filter=FullyQualifiedName=Needle.Tests.SpeechTests.BeamSearchRecoversWordsGreedyDecodingMisses
-          pattern='NEEDLE_BEAM_RECEIPT runtime=[^[:space:]]+ tier=[^[:space:]]+ width=[1-9][0-9]* gain=[0-9a-f]{8} greedy=[0-9a-f]{64} beam=[0-9a-f]{64}'
+          pattern='NEEDLE_BEAM_RECEIPT runtime=[^[:space:]]+ tier=[^[:space:]]+ width=[1-9][0-9]* gain=[0-9a-f]{8} greedy=[0-9a-f]{64} beam=[0-9a-f]{64} reason=(none|greedy-recovered|beam-missed)'
+          run_receipt() {
+            status=0
+            log="$(env "$@" dotnet test tests/Needle.Tests -c Release --filter "$filter" --logger 'console;verbosity=detailed' "${reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || status=$?
+            receipt="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$log" | LC_ALL=C sort)"
+          }
           first=
           failed=0
+          failure_tier=
           for attempt in 1 2 3 4 5; do
             reuse=()
             if (( attempt > 1 )); then reuse=(--no-build --no-restore); fi
-            status=0
-            log="$(dotnet test tests/Needle.Tests -c Release --filter "$filter" --logger 'console;verbosity=detailed' "${reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || status=$?
-            receipt="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$log" | LC_ALL=C sort)"
+            run_receipt
             cases="$(cut -d' ' -f4,5 <<< "$receipt" | LC_ALL=C sort -u | wc -l)"
             printf 'attempt=%s exit=%s\n%s\n' "$attempt" "$status" "$receipt"
+            if (( status != 0 && cases == 5 )) && [[ "$(wc -l <<< "$receipt")" == 5 ]] &&
+               grep -Eq '^[[:space:]]*Total tests:[[:space:]]*5[[:space:]]*$' <<< "$log" &&
+               grep -Eq '^[[:space:]]*Failed:[[:space:]]*[1-5][[:space:]]*$' <<< "$log" &&
+               grep -Eq ' reason=(greedy-recovered|beam-missed)$' <<< "$receipt"; then
+              failure_tier="$(awk 'NF {sub(/^tier=/, "", $3); print $3}' <<< "$receipt" | LC_ALL=C sort -u)"
+            fi
             if (( status != 0 || cases != 5 )) || [[ "$(wc -l <<< "$receipt")" != 5 ]] ||
+               grep -Eq ' reason=(greedy-recovered|beam-missed)$' <<< "$receipt" ||
                ! grep -Eq '^[[:space:]]*Total tests:[[:space:]]*5[[:space:]]*$' <<< "$log" ||
                ! grep -Eq '^[[:space:]]*Passed:[[:space:]]*5[[:space:]]*$' <<< "$log"; then
               failed=1
@@ -336,6 +347,23 @@ jobs:
             if [[ -z "$first" ]]; then first="$receipt"; fi
             if [[ "$receipt" != "$first" ]]; then failed=1; fi
           done
+          if [[ -n "$failure_tier" ]]; then
+            control() {
+              local policy="$1" started=$SECONDS
+              shift
+              run_receipt "$@"
+              printf 'NEEDLE_BEAM_CONTROL policy=%s exit=%s elapsed_s=%s\n%s\n' "$policy" "$status" "$(( SECONDS - started ))" "$receipt"
+            }
+            reuse=(--no-build --no-restore)
+            control serial NEEDLE_BEAM_PARALLEL=0
+            case "$failure_tier" in
+              AvxVnni|AvxVnniInt8|Avx512Vnni) control float-attention NEEDLE_NOVNNI=1 NEEDLE_TIER="$failure_tier" ;;
+            esac
+            if [[ "$failure_tier" == Avx512Vnni ]]; then
+              control no-evex -u NEEDLE_TIER NEEDLE_NOEVEX=1
+            fi
+            control scalar NEEDLE_SCALAR=1 NEEDLE_TIER=Scalar
+          fi
           test "$failed" = 0
 
       # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
