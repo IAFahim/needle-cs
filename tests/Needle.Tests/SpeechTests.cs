@@ -1,9 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
@@ -14,9 +16,11 @@ public sealed class SpeechTests : IDisposable
 
     readonly Model model;
     readonly Whistle whistle;
+    readonly ITestOutputHelper output;
 
-    public SpeechTests()
+    public SpeechTests(ITestOutputHelper output)
     {
+        this.output = output;
         if (!File.Exists(Whistle) || !File.Exists(Path.Combine(Assets.Root, "ref/audio/record.wav"))) throw new InvalidOperationException("missing whistle.cact or ref/audio; run tools/fetch.sh");
         model = Model.Open(Whistle);
         whistle = new Whistle(model, 4);
@@ -109,8 +113,12 @@ public sealed class SpeechTests : IDisposable
         var greedy = whistle.Transcribe(clip, "en").Text;
         whistle.BeamWidth = beamWidth;
         var beam = whistle.Transcribe(clip, "en").Text;
+        if (Environment.GetEnvironmentVariable("NEEDLE_BEAM_RECEIPT") == "1")
+            output.WriteLine($"NEEDLE_BEAM_RECEIPT runtime={Environment.Version} tier={Tiers.Active} width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} greedy={Digest(greedy)} beam={Digest(beam)}");
         Assert.DoesNotMatch(@"(?i)\bVictoria\b", greedy);
         Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");
+
+        static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
     [Fact]

@@ -294,6 +294,50 @@ jobs:
       - name: Log the kernel tier this runner selects
         run: dotnet run -c Release --project src/Needle.Cli -- cpu
 
+      - name: Verify Whistle beam repeatability (5 fresh processes)
+        if: >-
+          matrix.shard == 'heavy' && (matrix.name == 'windows-x64' || matrix.name == 'linux-x64') &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+            contains(github.event.pull_request.body, '<!-- needle:beam-repeatability -->')))
+        timeout-minutes: 12
+        env:
+          NEEDLE_BEAM_RECEIPT: "1"
+          NEEDLE_BEAM_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ -n "$NEEDLE_BEAM_PR_HEAD" ]]; then
+            git cat-file -p HEAD | grep -Fx "parent $NEEDLE_BEAM_PR_HEAD" > /dev/null
+          fi
+          printf 'NEEDLE_BEAM_CHECKOUT sha=%s tree=%s pr_head=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$NEEDLE_BEAM_PR_HEAD"
+          for fixture in hf/whistle/whistle.cact audio/test_long.wav; do
+            hash="$(sha256sum "ref/$fixture" | cut -d' ' -f1)"
+            test "$(awk -v f="$fixture" '$1=="file" && $6==f {print $2}' tools/ref.lock)" = "$hash"
+            printf 'NEEDLE_BEAM_FIXTURE sha256=%s path=%s\n' "$hash" "$fixture"
+          done
+          filter=FullyQualifiedName=Needle.Tests.SpeechTests.BeamSearchRecoversWordsGreedyDecodingMisses
+          pattern='NEEDLE_BEAM_RECEIPT runtime=[^[:space:]]+ tier=[^[:space:]]+ width=[1-9][0-9]* gain=[0-9a-f]{8} greedy=[0-9a-f]{64} beam=[0-9a-f]{64}'
+          first=
+          failed=0
+          for attempt in 1 2 3 4 5; do
+            reuse=()
+            if (( attempt > 1 )); then reuse=(--no-build --no-restore); fi
+            status=0
+            log="$(dotnet test tests/Needle.Tests -c Release --filter "$filter" --logger 'console;verbosity=detailed' "${reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || status=$?
+            receipt="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$log" | LC_ALL=C sort)"
+            cases="$(cut -d' ' -f4,5 <<< "$receipt" | LC_ALL=C sort -u | wc -l)"
+            printf 'attempt=%s exit=%s\n%s\n' "$attempt" "$status" "$receipt"
+            if (( status != 0 || cases != 5 )) || [[ "$(wc -l <<< "$receipt")" != 5 ]] ||
+               ! grep -Eq '^[[:space:]]*Total tests:[[:space:]]*5[[:space:]]*$' <<< "$log" ||
+               ! grep -Eq '^[[:space:]]*Passed:[[:space:]]*5[[:space:]]*$' <<< "$log"; then
+              failed=1
+              continue
+            fi
+            if [[ -z "$first" ]]; then first="$receipt"; fi
+            if [[ "$receipt" != "$first" ]]; then failed=1; fi
+          done
+          test "$failed" = 0
+
       # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
       # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
       # time, 11 spinning needle-* threads). Run test collections one at a time.
