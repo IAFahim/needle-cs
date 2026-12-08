@@ -5,7 +5,7 @@ Status: plan only, written 2026-11-02. Companion to [plan.md](plan.md) (engine, 
 ## 0. TL;DR
 
 - **Today only the edges are unmanaged.**
-  - `NeedleSystem` (Burst `ISystem`) and `NeedleChannel` (lock-free rings) are unmanaged.
+  - `NeedleSystem` (Burst `ISystem`) and `NeedleChannel` (padded, ordered rings) are unmanaged.
   - The engine behind them is managed classes (`NeedleSession`, `EngineCore`, `Pool`, `Tokenizer`, `TokenTrie`, `Grammar`) on its own OS threads.
   - It answers about **1 reply/s for 64 NPCs on 2 threads** (plan.md §2.9).
 - **The move:** make the hot path a set of static methods over blittable structs inside the same `Needle.Inference.dll`, so Burst compiles it when an `ISystem` job calls it.

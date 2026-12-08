@@ -140,30 +140,44 @@ internal static unsafe class RingOps
 
     internal static bool TryEnqueue<T>(Header* header, in T slot, out long position, long* cancelSlots, int cancelMask) where T : unmanaged
     {
+        var target = TryReserve<T>(header, out position);
+        if (target == null) return false;
+        Publish(target, in slot, position, cancelSlots, cancelMask);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Cell<T>* TryReserve<T>(Header* header, out long position) where T : unmanaged
+    {
         var cells = Cells<T>(header);
-        long pos;
         for (;;)
         {
-            pos = Volatile.Read(ref header->Cursors.Enqueue);
+            var pos = Volatile.Read(ref header->Cursors.Enqueue);
             var cell = cells + (pos & header->Mask);
             var difference = Volatile.Read(ref cell->Sequence) - pos;
             if (difference == 0)
             {
-                if (Interlocked.CompareExchange(ref header->Cursors.Enqueue, pos + 1, pos) == pos) break;
+                if (Interlocked.CompareExchange(ref header->Cursors.Enqueue, pos + 1, pos) == pos)
+                {
+                    position = pos;
+                    return cell;
+                }
             }
             else if (difference < 0)
             {
                 position = 0;
-                return false;
+                return null;
             }
         }
-        position = pos;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Publish<T>(Cell<T>* target, in T slot, long position, long* cancelSlots, int cancelMask) where T : unmanaged
+    {
         if (cancelSlots != null)
-            Volatile.Write(ref cancelSlots[pos & cancelMask], NeedleChannel.CancelGeneration((ulong)pos, cancelMask));
-        var target = cells + (pos & header->Mask);
+            Volatile.Write(ref cancelSlots[position & cancelMask], NeedleChannel.CancelGeneration((ulong)position, cancelMask));
         target->Slot = slot;
-        Volatile.Write(ref target->Sequence, pos + 1);
-        return true;
+        Volatile.Write(ref target->Sequence, position + 1);
     }
 
     internal static bool TryDequeue<T>(Header* header, out T slot, out long position) where T : unmanaged
