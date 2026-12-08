@@ -78,9 +78,14 @@ internal static class AllocationProbeEntry
         var parts = request.Split(':');
         var requested = int.Parse(parts[1]);
         var measurement = AllocationProbe.Measure(parts[0], requested);
-        Console.Out.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected} requested={requested} effective={Assets.ThreadsFor(requested)}");
-        Console.Out.Flush();
-        Environment.Exit(measurement.CallerThread == 0 && measurement.WholeProcess == 0 && measurement.NativeCalls == 0 && measurement.Unexpected == 0 ? 0 : 1);
+        Environment.Exit(Report(Console.Out, measurement, requested));
+    }
+
+    internal static int Report(TextWriter output, AllocationProbe.Measurement measurement, int requested)
+    {
+        output.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected} requested={requested} effective={Assets.ThreadsFor(requested)}");
+        output.Flush();
+        return measurement.CallerThread == 0 && measurement.WholeProcess == 0 && measurement.NativeCalls == 0 && measurement.Unexpected == 0 ? 0 : 1;
     }
 }
 
@@ -110,7 +115,27 @@ public sealed class ZeroAllocationTests
         Assert.True(line.StartsWith("probe ", StringComparison.Ordinal), $"{line} {errorTask.Result}");
         var fields = line[6..].Split(' ');
         long Field(int index) => long.Parse(fields[index][(fields[index].IndexOf('=') + 1)..]);
-        return new AllocationProbe.Measurement(Field(0), Field(1), Field(2), fields[3].EndsWith("True", StringComparison.Ordinal), (int)Field(4));
+        var measurement = new AllocationProbe.Measurement(Field(0), Field(1), Field(2), fields[3].EndsWith("True", StringComparison.Ordinal), (int)Field(4));
+        Assert.Equal(measurement is { CallerThread: 0, WholeProcess: 0, NativeCalls: 0, Unexpected: 0 } ? 0 : 1, process.ExitCode);
+        return measurement;
+    }
+
+    [Theory]
+    [InlineData(1, 0L, 0L, 0L, false, 0, 0)]
+    [InlineData(0, 0L, 0L, 0L, true, 0, 0)]
+    [InlineData(int.MaxValue, 0L, 0L, 0L, true, 0, 0)]
+    [InlineData(1, 32L, 0L, 0L, true, 0, 1)]
+    [InlineData(1, 0L, 32L, 0L, true, 0, 1)]
+    [InlineData(1, 0L, 0L, 1L, true, 0, 1)]
+    [InlineData(1, 0L, 0L, 0L, true, 1, 1)]
+    public void ProbeReportsThreadCountsAndExitStatus(int requested, long caller, long wholeProcess, long native, bool nativeCounted, int unexpected, int exitCode)
+    {
+        using var output = new StringWriter();
+        var measurement = new AllocationProbe.Measurement(caller, wholeProcess, native, nativeCounted, unexpected);
+        var effective = requested == int.MaxValue ? Environment.ProcessorCount : 1;
+
+        Assert.Equal(exitCode, AllocationProbeEntry.Report(output, measurement, requested));
+        Assert.Equal($"probe caller={caller} process={wholeProcess} native={native} nativeCounted={nativeCounted} unexpected={unexpected} requested={requested} effective={effective}{output.NewLine}", output.ToString());
     }
 
     [Theory]
