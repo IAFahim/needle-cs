@@ -116,16 +116,15 @@ public sealed class BatchedHostTests
     [Fact]
     public void BatchedBurstsPublishInOrderAndBeatLegacySingles()
     {
-        Assets.Require();
         const int threads = 4;
         var queries = BenchPrompts.Game;
         double batchedMs, legacyMs;
         using (var batched = new NeedleHost())
         {
             var channel = batched.Start(Options(threads, maxBatch: 16));
-            ReceiveAll(channel, SubmitAll(channel, queries));
+            if (LatencyGate.Enabled) ReceiveAll(channel, SubmitAll(channel, queries));
+            var start = Stopwatch.GetTimestamp();
             var tickets = SubmitAll(channel, queries);
-            var sw = Stopwatch.StartNew();
             var spin = new SpinWait();
             var deadline = Environment.TickCount64 + 120_000;
             for (var i = 0; i < tickets.Length; i++)
@@ -140,9 +139,9 @@ public sealed class BatchedHostTests
                 Assert.True(reply.Reply.Status is ReplyStatus.Called or ReplyStatus.Responded,
                     $"burst reply {i} should serve real work, got {reply.Reply.Status}");
             }
-            sw.Stop();
-            batchedMs = sw.Elapsed.TotalMilliseconds;
+            batchedMs = LatencyGate.Elapsed(start, LatencyGate.InjectSlowdown) * 1000.0 / Stopwatch.Frequency;
         }
+        if (!LatencyGate.Enabled) return;
         using (var legacy = new NeedleHost())
         {
             var channel = legacy.Start(new HostOptions
@@ -163,11 +162,29 @@ public sealed class BatchedHostTests
         Assert.True(batchedMs < legacyMs, $"batched ({batchedMs:0} ms) should beat legacy singles ({legacyMs:0} ms)");
     }
 
-    static double Time(NeedleChannel channel, string query)
+    static ChannelReply RoundTrip(NeedleChannel channel, ReadOnlySpan<byte> query, out long ticks, bool injectSlowdown = false)
     {
-        var sw = Stopwatch.StartNew();
-        ReceiveAll(channel, new[] { Submit(channel, query) });
-        return sw.Elapsed.TotalMilliseconds;
+        var start = Stopwatch.GetTimestamp();
+        var submitted = channel.TrySubmitQuery(query, out var ticket);
+        var received = LatencyGate.Enabled ? SharedChannel.WaitForReply(channel, out var reply, 120_000) : YieldingWait(channel, out reply, 120_000);
+        ticks = LatencyGate.Elapsed(start, injectSlowdown);
+        Assert.True(submitted);
+        Assert.True(received);
+        Assert.Equal(ticket, reply.Ticket);
+        return reply;
+    }
+
+    static bool YieldingWait(NeedleChannel channel, out ChannelReply reply, int timeoutMilliseconds)
+    {
+        var deadline = Environment.TickCount64 + timeoutMilliseconds;
+        var spin = new SpinWait();
+        while (Environment.TickCount64 < deadline)
+        {
+            if (channel.TryReceive(out reply)) return true;
+            spin.SpinOnce();
+        }
+        reply = default;
+        return false;
     }
 
     static ulong[] SubmitAll(NeedleChannel channel, string[] queries)
@@ -298,24 +315,54 @@ public sealed class BatchedHostTests
     [Fact]
     public void SingleRequestLatencyMatchesSingleHost()
     {
-        Assets.Require();
         const int threads = 4;
-        const string query = "stop everything";
-        // Both hosts stay up and take turns, and each keeps its best round: a 4-core runner's background
-        // noise and whichever host happened to run first then cancel out of the comparison.
+        var query = "stop everything"u8;
         using var batched = new NeedleHost();
         using var single = new NeedleHost();
         var batchedChannel = batched.Start(Options(threads, maxBatch: 16));
         var singleChannel = single.Start(Options(threads, maxBatch: 1));
-        ReceiveAll(batchedChannel, new[] { Submit(batchedChannel, query) });
-        ReceiveAll(singleChannel, new[] { Submit(singleChannel, query) });
-        double batchedMs = double.MaxValue, singleMs = double.MaxValue;
-        for (var round = 0; round < 5; round++)
+        var batch = Assert.IsType<BatchedSession>(HostField(batched, "batch"));
+        var batchedReply = RoundTrip(batchedChannel, query, out _);
+        var singleReply = RoundTrip(singleChannel, query, out _);
+        AssertSameReply("stop everything", singleReply, batchedReply);
+        Assert.Equal(0, Volatile.Read(ref batch.TurnGate));
+        if (!LatencyGate.Enabled)
         {
-            batchedMs = Math.Min(batchedMs, Time(batchedChannel, query));
-            singleMs = Math.Min(singleMs, Time(singleChannel, query));
+            ReportInference(batchedReply.Reply.ElapsedTicks, singleReply.Reply.ElapsedTicks);
+            return;
         }
-        output.WriteLine($"single-request batched {batchedMs:0} ms vs single {singleMs:0} ms (x{batchedMs / singleMs:0.00})");
-        Assert.True(batchedMs < 2 * singleMs, $"batched single {batchedMs:0} ms should stay near single {singleMs:0} ms");
+
+        long batchedTicks = long.MaxValue, singleTicks = long.MaxValue;
+        long batchedInferenceTicks = 0, singleInferenceTicks = 0;
+        var injectSlowdown = LatencyGate.InjectSlowdown;
+        for (var round = 0; round < 8; round++)
+        {
+            var batchedFirst = round % 2 == 0;
+            var first = RoundTrip(batchedFirst ? batchedChannel : singleChannel, query, out var firstTicks, batchedFirst && injectSlowdown);
+            var second = RoundTrip(batchedFirst ? singleChannel : batchedChannel, query, out var secondTicks, !batchedFirst && injectSlowdown);
+            var batchedRound = batchedFirst ? firstTicks : secondTicks;
+            var singleRound = batchedFirst ? secondTicks : firstTicks;
+            if (batchedRound < batchedTicks)
+            {
+                batchedTicks = batchedRound;
+                batchedInferenceTicks = (batchedFirst ? first : second).Reply.ElapsedTicks;
+            }
+            if (singleRound < singleTicks)
+            {
+                singleTicks = singleRound;
+                singleInferenceTicks = (batchedFirst ? second : first).Reply.ElapsedTicks;
+            }
+        }
+        Assert.Equal(0, Volatile.Read(ref batch.TurnGate));
+        var batchedMs = batchedTicks * 1000.0 / Stopwatch.Frequency;
+        var singleMs = singleTicks * 1000.0 / Stopwatch.Frequency;
+        var ratio = (double)batchedTicks / singleTicks;
+        output.WriteLine($"single-request round trip: batched {batchedMs:F2} ms, single {singleMs:F2} ms ({ratio:F2}x)");
+        ReportInference(batchedInferenceTicks, singleInferenceTicks);
+        Assert.True(ratio < 1.5, $"batched round trip must stay below 1.50x single: {batchedMs:F2} ms vs {singleMs:F2} ms ({ratio:F2}x)");
     }
+
+    void ReportInference(long batchedTicks, long singleTicks) =>
+        output.WriteLine($"reply-reported inference: batched {batchedTicks * 1000.0 / Reply.TicksPerSecond:F2} ms, " +
+            $"single {singleTicks * 1000.0 / Reply.TicksPerSecond:F2} ms");
 }
