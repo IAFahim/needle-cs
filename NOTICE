@@ -1,9 +1,7 @@
 needle-cs
 Third-party materials and provenance
 
-The license of this repository's own source code has not been chosen yet.
-It will be stated in a LICENSE file once the repository owner decides.
-See CONTRIBUTING.md.
+The repository's own source code is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 1. Model weights (downloaded; mirrored unchanged on one release)
 
