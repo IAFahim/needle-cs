@@ -166,6 +166,15 @@ cmd_lint() {
   bash "$root/tools/pack-unity.sh" --check
 }
 
+cmd_latency() {
+  link_cache
+  local filter='FullyQualifiedName~LatencyGateTests|FullyQualifiedName~SharedChannelTests.SharedPingPongTracksLocalChannelLatency|FullyQualifiedName~BatchedHostTests.SingleRequestLatencyMatchesSingleHost|FullyQualifiedName~BatchedHostTests.BatchedBurstsPublishInOrderAndBeatLegacySingles|FullyQualifiedName~BatchedDecodeTests.BatchedBatchBeatsSequential|FullyQualifiedName~AgentPostTests.PostingCostsLittleOverAskingUnderLoad'
+  local failed=0
+  NEEDLE_LATENCY_GATES=1 dotnet test "$root/tests/Needle.Tests" -c Release --filter "$filter"     --logger 'console;verbosity=normal' -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false || failed=1
+  NEEDLE_LATENCY_GATES=1 dotnet run -c Release --project "$root/samples/SquadCommander" || failed=1
+  return "$failed"
+}
+
 cmd_editmode() {
   link_cache
   run_tests editmode EditMode "Needle.Unity.Tests;Needle.Conformance.Tests;Needle.Kernels.Burst.Tests;Needle.Probe.Tests"
@@ -313,6 +322,7 @@ cmd_load() {
 
 case "${1:-}" in
   lint) cmd_lint ;;
+  latency) cmd_latency ;;
   load) shift; cmd_load "${1:-}" ;;
   editmode) cmd_editmode ;;
   playmode) cmd_playmode ;;

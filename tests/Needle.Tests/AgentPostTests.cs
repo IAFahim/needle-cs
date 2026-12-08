@@ -15,21 +15,15 @@ public class AgentPostTests
     static NeedleAgent Open(NeedleModel model, int threads = 1) =>
         model.Agent(SessionCases.DefaultTools(), new AgentOptions { Threads = Assets.ThreadsFor(threads), AutoDate = Toggle.Off, Stateless = true });
 
-    static bool Poll(NeedleAgent agent, out int calls, out string first)
+    static bool Poll(NeedleAgent agent, out Answer answer)
     {
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromMinutes(2))
         {
-            if (agent.TryTake(out var answer))
-            {
-                calls = answer.Calls.Count;
-                first = calls > 0 ? answer.Calls[0].ToString() : answer.ToString();
-                return true;
-            }
+            if (agent.TryTake(out answer)) return true;
             Thread.Sleep(1);
         }
-        calls = 0;
-        first = "";
+        answer = default;
         return false;
     }
 
@@ -45,9 +39,9 @@ public class AgentPostTests
 
         Assert.True(agent.TryPost("set a timer for 12 minutes and play some Miles Davis"));
         Assert.False(agent.TryPost("another request while busy"));
-        Assert.True(Poll(agent, out var count, out var first));
-        Assert.Equal(expectedCount, count);
-        Assert.Equal(expectedFirst, first);
+        Assert.True(Poll(agent, out var posted));
+        Assert.Equal(expectedCount, posted.Calls.Count);
+        Assert.Equal(expectedFirst, posted.Calls[0].ToString());
         Assert.False(agent.IsBusy);
         Assert.False(agent.TryTake(out _));
     }
@@ -96,13 +90,19 @@ public class AgentPostTests
     [Fact]
     public void PostingCostsLittleOverAskingUnderLoad()
     {
-        Assets.Require();
         using var model = NeedleModel.Open(Assets.Model);
         using var agent = Open(model, 2);
         const string query = "set a timer for 12 minutes";
-        agent.Ask(query);
+        var ask = agent.Ask(query);
+        Assert.True(ask.Ok, ask.ToString());
+        Assert.Equal(1, ask.Calls.Count);
+        var expected = ask.Calls[0].ToString();
         agent.Post(query);
-        agent.Take();
+        Assert.True(Poll(agent, out var post));
+        Assert.True(post.Ok, post.ToString());
+        Assert.Equal(1, post.Calls.Count);
+        Assert.Equal(expected, post.Calls[0].ToString());
+        if (!LatencyGate.Enabled) return;
 
         var stop = 0;
         var hogs = new Thread[Environment.ProcessorCount];

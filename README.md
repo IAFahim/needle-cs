@@ -71,7 +71,7 @@ The same code as a Unity `MonoBehaviour` (no ECS, no Burst needed) is the **Squa
 
 ### Unmanaged channel (game thread → worker, Burst-callable)
 
-`NeedleChannel` is two lock-free MPMC rings over unmanaged memory (blittable UTF-8 payloads, monotonic tickets, per-ticket cancellation). `NeedleHost` owns the model/session on its own worker thread; submit/receive are pointer math plus `Interlocked`/`Volatile` — no managed calls, no allocation — so Burst-compiled game code can hand off work without touching the managed API:
+`NeedleChannel` uses two bounded MPMC rings over unmanaged memory with blittable UTF-8 payloads, monotonic tickets, and per-ticket cancellation. Submit and receive use pointer math and atomics without managed allocation, so Burst jobs can hand off work to `NeedleHost`'s inference thread. A suspended producer holding the next slot delays later reads until it publishes. A suspended consumer holding a slot delays its reuse until it releases it. Try operations return `false` while the slot they need is unavailable.
 
 ```csharp
 using var host = new NeedleHost();
@@ -221,7 +221,7 @@ The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and pla
 
 ## Licensing and model files
 
-- **This repository's code license is pending.** The owner has not yet chosen one, so there is no `LICENSE` file. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Source code:** [Apache License 2.0](LICENSE).
 - **Model weights are not in this repository.** `needle3.cact` and `whistle.cact` come from the [Needle 3](https://huggingface.co/Cactus-Compute/needle3) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) Hugging Face repositories, whose model cards declare `license: apache-2.0`. `tools/fetch.sh` downloads them into `ref/`, which is git-ignored. Machines that cannot reach Hugging Face can take the same bytes from the [models-2026-12-07](https://github.com/IAFahim/needle-cs/releases/tag/models-2026-12-07) release and check them against `tools/ref.lock`.
 - **Game builds that ship the weights** must comply with the Apache License 2.0 for those files: include its license text and keep the attribution notices. Credits are in [NOTICE](NOTICE).
 - **The upstream wheel and `libneedle3.so`** that `tools/fetch.sh` downloads are for local benchmarking only. Never commit or ship them.

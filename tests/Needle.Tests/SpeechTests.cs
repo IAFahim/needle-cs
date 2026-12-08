@@ -95,16 +95,35 @@ public sealed class SpeechTests : IDisposable
         Assert.True(overlap >= 0.75, $"{clip}: only {overlap:P0} of \"{expected}\" found in: {actual}");
     }
 
-    [Fact]
-    public void BeamSearchRecoversWordsGreedyDecodingMisses()
+    [Theory]
+    [InlineData(5, 1f)]
+    [InlineData(5, 0.995f)]
+    [InlineData(5, 1.005f)]
+    [InlineData(6, 1f)]
+    [InlineData(6, 0.98f)]
+    public void BeamSearchRecoversWordsGreedyDecodingMisses(int beamWidth, float gain)
     {
-        var clip = Clip("test_long.wav").AsSpan(0, 25 * 16000).ToArray();
+        var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate).ToArray();
+        for (var i = 0; i < clip.Length; i++) clip[i] *= gain;
         whistle.BeamWidth = 1;
         var greedy = whistle.Transcribe(clip, "en").Text;
-        whistle.BeamWidth = 4;
+        whistle.BeamWidth = beamWidth;
         var beam = whistle.Transcribe(clip, "en").Text;
-        Assert.True(greedy.Contains("queen in victory"), $"greedy: {greedy}");
+        Assert.DoesNotMatch(@"(?i)\bVictoria\b", greedy);
         Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");
+    }
+
+    [Fact]
+    public void DefaultBeamRecoversHotwordPhraseGreedyMisses()
+    {
+        const string phrase = "called Omep Brazil";
+        var clip = Clip("hotword.wav").AsSpan(10 * Wav.SampleRate);
+        Assert.Equal(3, whistle.BeamWidth);
+        var beam = whistle.Transcribe(clip, "en").Text;
+        whistle.BeamWidth = 1;
+        var greedy = whistle.Transcribe(clip, "en").Text;
+        Assert.Contains(phrase, beam, StringComparison.Ordinal);
+        Assert.DoesNotContain(phrase, greedy, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
