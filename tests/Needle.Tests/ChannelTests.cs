@@ -205,6 +205,49 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    static void RequireWorkerExit(Thread worker, int milliseconds, ref int remaining, string role, int index, int capacity, int total)
+    {
+        var before = Volatile.Read(ref remaining);
+        if (worker.Join(milliseconds)) return;
+        Assert.Fail(WorkerTimeout(role, index, capacity, total, milliseconds, before, Volatile.Read(ref remaining)));
+    }
+
+    static string WorkerTimeout(string role, int index, int capacity, int total, int milliseconds, int before, int after) =>
+        $"{role} did not finish: worker={index}, capacity={capacity}, waitMs={milliseconds}, " +
+        $"total={total}, remaining={before}->{after}, completedDuringJoin={before - after}";
+
+    public sealed class WorkerProgressTests
+    {
+        [Theory]
+        [InlineData(22, 22, 0)]
+        [InlineData(22, 20, 2)]
+        public void WorkerTimeoutReportsObservedProgress(int before, int after, int completed)
+        {
+            var message = WorkerTimeout("producer", 1, 1, 32, WorkerJoinTimeoutMilliseconds, before, after);
+            Assert.Equal($"producer did not finish: worker=1, capacity=1, waitMs=60000, total=32, remaining={before}->{after}, completedDuringJoin={completed}", message);
+        }
+
+        [Fact]
+        public void BlockedManagedWorkerReportsOutstandingTicketsWithoutReleasingIt()
+        {
+            using var release = new ManualResetEventSlim();
+            var worker = new Thread(() => release.Wait()) { IsBackground = true };
+            var remaining = 22;
+            worker.Start();
+            try
+            {
+                var failure = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RequireWorkerExit(worker, 0, ref remaining, "consumer", 2, 1, 32));
+                Assert.Contains("consumer did not finish: worker=2, capacity=1, waitMs=0, total=32, remaining=22->22, completedDuringJoin=0", failure.Message);
+                Assert.True(worker.IsAlive);
+            }
+            finally
+            {
+                release.Set();
+                Assert.True(worker.Join(WorkerJoinTimeoutMilliseconds));
+            }
+        }
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -292,9 +335,9 @@ public sealed class ChannelTests : IDisposable
                 started++;
             }
             for (var i = consumers; i < workers.Length; i++)
-                Assert.True(workers[i].Join(WorkerJoinTimeoutMilliseconds), "producer did not finish");
+                RequireWorkerExit(workers[i], WorkerJoinTimeoutMilliseconds, ref remaining, "producer", i - consumers, capacity, seen.Length);
             for (var i = 0; i < consumers; i++)
-                Assert.True(workers[i].Join(WorkerJoinTimeoutMilliseconds), "consumer did not finish");
+                RequireWorkerExit(workers[i], WorkerJoinTimeoutMilliseconds, ref remaining, "consumer", i, capacity, seen.Length);
 
             Assert.Null(failure);
             Assert.Equal(0, Volatile.Read(ref remaining));
