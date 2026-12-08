@@ -96,7 +96,6 @@ public class AgentPostTests
     [Fact]
     public void PostingCostsLittleOverAskingUnderLoad()
     {
-        Assets.Require();
         using var model = NeedleModel.Open(Assets.Model);
         using var agent = Open(model, 2);
         const string query = "set a timer for 12 minutes";
