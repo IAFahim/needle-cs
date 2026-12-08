@@ -15,6 +15,7 @@ For Linux x64, from repository root with .NET 10, a C11 compiler, Python 3 and t
 ```sh
 dotnet publish src/Needle.Native -c Release -r linux-x64 -warnaserror -o out/abi
 dotnet build tests/Needle.Native.Smoke/ManagedOracle.csproj -c Release -warnaserror
+export NEEDLE_TIER=scalar DOTNET_EnableHWIntrinsic=0
 cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/smoke.c "$PWD/out/abi/needle_cs.so" "-Wl,-rpath,$PWD/out/abi" -o out/abi/smoke
 out/abi/smoke ref/hf/needle3.cact tools/tools.json > out/abi/native.jsonl
 dotnet tests/Needle.Native.Smoke/bin/Release/net10.0/ManagedOracle.dll ref/hf/needle3.cact tools/tools.json > out/abi/managed.jsonl
@@ -22,6 +23,6 @@ python3 tests/Needle.Native.Smoke/check.py out/abi/managed.jsonl out/abi/native.
 python3 tools/native_bench.py out/abi/needle_cs.so ref/hf/needle3.cact tools/tools.json --sets all --reps 1 --warmup 0
 ```
 
-The C smoke compares eight generated IDs, two different tool requests and a reset replay against a separate managed process. It checks function arguments, reasoning, response, prefix/decode counts and failure controls; it does not compare clocks. The Windows x64 and macOS ARM64 equivalents are in `.github/workflows/native-abi.yml`. An unrun job is not a passing platform.
+The C smoke compares eight generated IDs, two different tool requests and a reset replay against a separate managed process. It checks function arguments, reasoning, response, prefix/decode counts and failure controls; it does not compare clocks. The hosted matrix runs this strict comparison twice on each platform: with the portable binary and the same scalar policy in both processes, and with a separate binary published using `-p:IlcInstructionSet=native` and automatic dispatch in both processes. The host build is for comparison on that runner, not distribution. The Windows run of the original, unmatched comparison returned the same eight IDs and tool calls, but a different reasoning sequence for one request. A portable NativeAOT publish need not enable the same instructions as the managed JIT. The checker still rejects any reasoning or token-count difference under the matched policies; an unrun job is not a passing platform.
 
 This is not every symbol, option or output of the vendor ABI. Audio input, transcribe, embed, per-thread tuning and generic typed tool-command buffers are not provided. The greedy token buffer is not a typed tool-command buffer. The convenience JSON path allocates, and this is neither a throughput benchmark nor an on-device/Unity/Burst claim. The repository W02 ctypes declarations and existing managed implementations are the source for this adapter. No vendor implementation, binary, model or downloaded fixture belongs in the patch.

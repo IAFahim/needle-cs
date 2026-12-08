@@ -14,15 +14,17 @@ permissions:
   contents: read
 jobs:
   smoke:
+    name: smoke (${{ matrix.target.rid }}, ${{ matrix.profile }})
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
+        profile: [portable, host]
+        target:
           - {os: ubuntu-24.04, rid: linux-x64, ext: so}
           - {os: windows-2022, rid: win-x64, ext: dll}
           - {os: macos-15, rid: osx-arm64, ext: dylib}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
     defaults:
       run:
         shell: bash
@@ -42,12 +44,14 @@ jobs:
           python -c 'import hashlib,pathlib; parts=next(x.split() for x in pathlib.Path("tools/ref.lock").read_text().splitlines() if x.startswith("file ") and x.endswith(" hf/needle3.cact")); data=pathlib.Path("abi-out/model.cact").read_bytes(); assert len(data)==int(parts[2]) and hashlib.sha256(data).hexdigest()==parts[1]'
       - name: Publish the native library and build the managed oracle
         run: |
-          dotnet publish src/Needle.Native -c Release -r ${{ matrix.rid }} -warnaserror -o abi-out/lib
+          native_args=()
+          if [[ "${{ matrix.profile }}" == host ]]; then native_args+=(-p:IlcInstructionSet=native); fi
+          dotnet publish src/Needle.Native -c Release -r ${{ matrix.target.rid }} -warnaserror -o abi-out/lib "${native_args[@]}"
           dotnet build tests/Needle.Native.Smoke/ManagedOracle.csproj -c Release -warnaserror
       - name: Link the C caller on Linux and macOS
         if: runner.os != 'Windows'
         run: |
-          cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/smoke.c "$PWD/abi-out/lib/needle_cs.${{ matrix.ext }}" "-Wl,-rpath,$PWD/abi-out/lib" -o abi-out/smoke
+          cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/smoke.c "$PWD/abi-out/lib/needle_cs.${{ matrix.target.ext }}" "-Wl,-rpath,$PWD/abi-out/lib" -o abi-out/smoke
       - name: Link the C caller on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -63,6 +67,7 @@ jobs:
           Copy-Item abi-out/lib/needle_cs.dll abi-out/needle_cs.dll
       - name: Compare generated token IDs, tool calls and reset replay
         run: |
+          if [[ "${{ matrix.profile }}" == portable ]]; then export NEEDLE_TIER=scalar DOTNET_EnableHWIntrinsic=0; fi
           smoke=./abi-out/smoke
           if [[ "$RUNNER_OS" == Windows ]]; then smoke+=.exe; fi
           "$smoke" abi-out/model.cact tools/tools.json > abi-out/native.jsonl
@@ -71,6 +76,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-abi-${{ matrix.rid }}-${{ github.sha }}
+          name: native-abi-${{ matrix.target.rid }}-${{ matrix.profile }}-${{ github.sha }}
           path: abi-out/*.jsonl
           if-no-files-found: ignore
