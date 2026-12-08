@@ -297,6 +297,22 @@ jobs:
       # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
       # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
       # time, 11 spinning needle-* threads). Run test collections one at a time.
+      - name: Route three Linux allocation checks to their own test hosts
+        if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
+        run: |
+          test -n "$FILTER"
+          case "${{ matrix.shard }}" in
+            unit) allocation_tests=(Needle.Tests.TriggerTests.WarmNet10TriggerAllocatesNothing Needle.Tests.TriggerTests.WarmNetstandardTriggerAllocatesNothing) ;;
+            core) allocation_tests=(Needle.Tests.Bughunt.UpstreamBughuntTests.TokenizerHandlesCapacityBoundaryAndMalformedUtf8WithoutAllocating) ;;
+            *) exit 1 ;;
+          esac
+          filter="($FILTER)"
+          for test in "${allocation_tests[@]}"; do
+            filter="${filter}&FullyQualifiedName!=${test}"
+          done
+          printf 'FILTER=%s\n' "$filter" >> "$GITHUB_ENV"
+          printf 'ALLOCATION_TESTS=%s\n' "${allocation_tests[*]}" >> "$GITHUB_ENV"
+
       - name: Run shard tests (Release)
         run: |
           BLAME=""
@@ -319,6 +335,19 @@ jobs:
         env:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
+
+      - name: Run exact allocation checks in separate test hosts
+        if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
+        env:
+          DOTNET_gcConcurrent: "0"
+        run: |
+          test -n "$ALLOCATION_TESTS"
+          read -r -a allocation_tests <<< "$ALLOCATION_TESTS"
+          for test in "${allocation_tests[@]}"; do
+            args=(tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$test" --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false)
+            dotnet test "${args[@]}"
+            NEEDLE_SCALAR=1 dotnet test "${args[@]}"
+          done
 
       - name: Run NeonTests natively with verbose output
         if: matrix.neon
