@@ -142,25 +142,90 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    const int WorkerJoinTimeoutMilliseconds = 60_000;
+
+    sealed class WorkerStop
+    {
+        int requested;
+
+        public bool IsRequested => Volatile.Read(ref requested) != 0;
+        public void Request() => Volatile.Write(ref requested, 1);
+    }
+
+    static bool StopJoinAndRelease(WorkerStop stop, Thread[] workers, int started, Action release, int milliseconds)
+    {
+        stop.Request();
+        var deadline = Environment.TickCount64 + milliseconds;
+        for (var i = 0; i < started; i++)
+            if (!workers[i].Join((int)Math.Max(0, deadline - Environment.TickCount64))) return false;
+        release();
+        return true;
+    }
+
+    [Fact]
+    public void WorkerCleanupReleasesOnlyAfterStartedWorkersExit()
+    {
+        var stop = new WorkerStop();
+        var ready = 0;
+        var mayExit = 0;
+        var exited = 0;
+        var releases = 0;
+        var worker = new Thread(() =>
+        {
+            Volatile.Write(ref ready, 1);
+            if (SpinWait.SpinUntil(() => stop.IsRequested && Volatile.Read(ref mayExit) != 0, WorkerJoinTimeoutMilliseconds))
+                Volatile.Write(ref exited, 1);
+        }) { IsBackground = true };
+        var completed = new Thread(static () => { }) { IsBackground = true };
+        Thread[] workers = [completed, worker, new Thread(static () => { })];
+        void Release()
+        {
+            Assert.Equal(1, Volatile.Read(ref exited));
+            releases++;
+        }
+
+        completed.Start();
+        Assert.True(completed.Join(WorkerJoinTimeoutMilliseconds));
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref ready) != 0, WorkerJoinTimeoutMilliseconds));
+            Assert.False(StopJoinAndRelease(stop, workers, 2, Release, 0));
+            Assert.True(stop.IsRequested);
+            Assert.Equal(0, releases);
+            Volatile.Write(ref mayExit, 1);
+            Assert.True(StopJoinAndRelease(stop, workers, 2, Release, WorkerJoinTimeoutMilliseconds));
+            Assert.Equal(1, releases);
+        }
+        finally
+        {
+            stop.Request();
+            Volatile.Write(ref mayExit, 1);
+            Assert.True(worker.Join(WorkerJoinTimeoutMilliseconds));
+        }
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
     public void MultipleProducersAndConsumersLoseNoTickets(int capacity, int perProducer)
     {
         const int producers = 4, consumers = 4;
+        var stop = new WorkerStop();
+        var workers = new Thread[consumers + producers];
+        var started = 0;
+        Exception? error = null;
         var stress = NeedleChannel.Allocate(capacity, capacity);
         try
         {
             var remaining = producers * perProducer;
             var seen = new int[producers * perProducer];
             string? failure = null;
-            var producerThreads = new Thread[producers];
-            var consumerThreads = new Thread[consumers];
 
             for (var p = 0; p < producers; p++)
             {
                 var producer = p;
-                producerThreads[p] = new Thread(() =>
+                workers[consumers + p] = new Thread(() =>
                 {
                     try
                     {
@@ -170,25 +235,30 @@ public sealed class ChannelTests : IDisposable
                         {
                             BinaryPrimitives.WriteInt32LittleEndian(payload, producer);
                             BinaryPrimitives.WriteInt64LittleEndian(payload.Slice(4), seq);
-                            while (!stress.TrySubmitQuery(payload, out _)) spin.SpinOnce();
+                            for (;;)
+                            {
+                                if (stop.IsRequested) return;
+                                if (stress.TrySubmitQuery(payload, out _)) break;
+                                spin.SpinOnce();
+                            }
                         }
                     }
                     catch (Exception e)
                     {
                         Interlocked.CompareExchange(ref failure, e.ToString(), null);
-                        Volatile.Write(ref remaining, 0);
+                        stop.Request();
                     }
                 }) { IsBackground = true };
             }
 
             for (var c = 0; c < consumers; c++)
             {
-                consumerThreads[c] = new Thread(() =>
+                workers[c] = new Thread(() =>
                 {
                     try
                     {
                         var spin = new SpinWait();
-                        while (true)
+                        while (!stop.IsRequested)
                         {
                             if (stress.TryClaim(out var request, out _))
                             {
@@ -199,7 +269,7 @@ public sealed class ChannelTests : IDisposable
                                 if (Interlocked.Exchange(ref seen[index], 1) != 0)
                                 {
                                     Interlocked.CompareExchange(ref failure, $"producer {producer} seq {seq} delivered twice", null);
-                                    Volatile.Write(ref remaining, 0);
+                                    stop.Request();
                                     return;
                                 }
                                 if (Interlocked.Decrement(ref remaining) == 0) return;
@@ -211,22 +281,36 @@ public sealed class ChannelTests : IDisposable
                     catch (Exception e)
                     {
                         Interlocked.CompareExchange(ref failure, e.ToString(), null);
-                        Volatile.Write(ref remaining, 0);
+                        stop.Request();
                     }
                 }) { IsBackground = true };
             }
 
-            foreach (var thread in consumerThreads) thread.Start();
-            foreach (var thread in producerThreads) thread.Start();
-            foreach (var thread in producerThreads) Assert.True(thread.Join(60_000), "producer did not finish");
-            foreach (var thread in consumerThreads) Assert.True(thread.Join(60_000), "consumer did not finish");
+            foreach (var worker in workers)
+            {
+                worker.Start();
+                started++;
+            }
+            for (var i = consumers; i < workers.Length; i++)
+                Assert.True(workers[i].Join(WorkerJoinTimeoutMilliseconds), "producer did not finish");
+            for (var i = 0; i < consumers; i++)
+                Assert.True(workers[i].Join(WorkerJoinTimeoutMilliseconds), "consumer did not finish");
 
             Assert.Null(failure);
             Assert.Equal(0, Volatile.Read(ref remaining));
         }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
         finally
         {
-            stress.Free();
+            if (!StopJoinAndRelease(stop, workers, started, stress.Free, WorkerJoinTimeoutMilliseconds))
+            {
+                var cleanup = new TimeoutException("channel workers did not stop; channel storage was not freed");
+                throw error == null ? cleanup : new AggregateException(error, cleanup);
+            }
         }
     }
 
