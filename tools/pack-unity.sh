@@ -19,9 +19,10 @@ root="$PWD"
 mode="pack"
 case "${1:-}" in
   "") ;;
+  --dlls-only) mode="dlls-only" ;;
   --check) mode="check" ;;
   --stamp) mode="stamp" ;;
-  *) echo "usage: tools/pack-unity.sh [--check | --stamp]" >&2; exit 2 ;;
+  *) echo "usage: tools/pack-unity.sh [--dlls-only | --check | --stamp]" >&2; exit 2 ;;
 esac
 
 if [ -n "${NEEDLE_TFM:-}" ]; then
@@ -125,9 +126,10 @@ built_gen="$(find "$root/out/pack-unity/gen/bin" -name Needle.Generators.dll | h
 [ -n "$built_gen" ] || { echo "pack-unity: the generator build produced no Needle.Generators.dll" >&2; exit 1; }
 mkdir -p "$analyzers"
 cp "$built_gen" "$gen_dll"
-rm -f "$netdir/Needle.Inference.dll" "$netdir/Needle.Inference.dll.meta"
+if [ "$mode" = "pack" ]; then
+  rm -f "$netdir/Needle.Inference.dll" "$netdir/Needle.Inference.dll.meta"
 
-cat > "$nsdir/Needle.Inference.dll.meta" <<EOF
+  cat > "$nsdir/Needle.Inference.dll.meta" <<EOF
 fileFormatVersion: 2
 guid: $NS21_GUID
 PluginImporter:
@@ -163,7 +165,7 @@ PluginImporter:
   assetBundleVariant:
 EOF
 
-cat > "$netdir/Needle.Inference.Net10.dll.meta" <<EOF
+  cat > "$netdir/Needle.Inference.Net10.dll.meta" <<EOF
 fileFormatVersion: 2
 guid: $NET10_GUID
 PluginImporter:
@@ -294,6 +296,7 @@ PluginImporter:
   assetBundleName:
   assetBundleVariant:
 EOF
+fi
 
 echo "packed $ns_dll (core, $stamp)"
 echo "packed $net_dll (CoreCLR sidecar, $stamp)"
