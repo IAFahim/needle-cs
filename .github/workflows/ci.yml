@@ -284,10 +284,25 @@ jobs:
       - name: Select shard filter
         run: |
           case "${{ matrix.shard }}" in
-            unit) echo 'FILTER=FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests' >> $GITHUB_ENV ;;
-            core) echo 'FILTER=FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' >> $GITHUB_ENV ;;
-            heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests' >> $GITHUB_ENV ;;
+            unit) filter='FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests' ;;
+            core) filter='FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' ;;
+            heavy) filter='FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests' ;;
           esac
+          if [ "${{ matrix.name }}" = "linux-x64" ]; then
+            allocation_tests=()
+            case "${{ matrix.shard }}" in
+              unit) allocation_tests=(Needle.Tests.TriggerTests.WarmNet10TriggerAllocatesNothing Needle.Tests.TriggerTests.WarmNetstandardTriggerAllocatesNothing) ;;
+              core) allocation_tests=(Needle.Tests.Bughunt.UpstreamBughuntTests.TokenizerHandlesCapacityBoundaryAndMalformedUtf8WithoutAllocating) ;;
+            esac
+            if [ "${#allocation_tests[@]}" -ne 0 ]; then
+              filter="($filter)"
+              for test in "${allocation_tests[@]}"; do
+                filter="${filter}&FullyQualifiedName!=${test}"
+              done
+              printf 'ALLOCATION_TESTS=%s\n' "${allocation_tests[*]}" >> "$GITHUB_ENV"
+            fi
+          fi
+          printf 'FILTER=%s\n' "$filter" >> "$GITHUB_ENV"
           # .NET 10 renamed the knob to EnableAVX512 and ignores EnableAVX512F; set both.
           if [ "${{ matrix.noavx512 }}" = "true" ]; then echo 'DOTNET_EnableAVX512F=0' >> $GITHUB_ENV; echo 'DOTNET_EnableAVX512=0' >> $GITHUB_ENV; fi
 
@@ -319,6 +334,19 @@ jobs:
         env:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
+
+      - name: Run exact allocation checks in separate test hosts
+        if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
+        env:
+          DOTNET_gcConcurrent: "0"
+        run: |
+          test -n "$ALLOCATION_TESTS"
+          read -r -a allocation_tests <<< "$ALLOCATION_TESTS"
+          for test in "${allocation_tests[@]}"; do
+            args=(tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$test" --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false)
+            dotnet test "${args[@]}"
+            NEEDLE_SCALAR=1 dotnet test "${args[@]}"
+          done
 
       - name: Run NeonTests natively with verbose output
         if: matrix.neon
