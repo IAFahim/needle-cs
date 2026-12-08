@@ -25,7 +25,7 @@ flowchart LR
         WH["Whistle Encoder + CrossMemory + Beam/Greedy Decoder"]
     end
 
-    subgraph Hosts["Game & Async Hosting (Lock-Free MPMC Rings)"]
+    subgraph Hosts["Game & Async Hosting (Bounded MPMC Rings)"]
         NH["NeedleHost -> NeedleChannel (Unmanaged)"]
         VH["VoiceHost -> VoiceChannel (Audio -> Whistle -> Needle)"]
         ECS["Unity ECS NeedleSystem (Burst IJobEntity / IJob)"]
@@ -80,10 +80,11 @@ flowchart LR
      - `<Prefix>Commands` static class (`Schema`, precompiled `Grammar*` spans, zero-alloc `Dispatch<THandler>`, fallback `TryBind`)
      - `<Prefix>ToolSet : IToolSet` on C# 11 / `.NET 7+` targets (`ToolSession.Open<TTools>(model, options)`).
 
-5. **Lock-Free Unmanaged Host Channels & IPC (`NeedleChannel.cs`, `NeedleHost.cs`, `VoiceHost.cs`, `SharedChannel.cs`)**
-   - `NeedleChannel` allocates a single 64-byte-aligned unmanaged slab containing two power-of-two lock-free MPMC rings (`requests`, `replies`), wake trampoline slots, and an atomic cancellation table sized for queued requests, unread replies, and a full claimed batch. Each slot stores its ticket generation and cancellation flag in one word.
+5. **Unmanaged Host Channels & IPC (`NeedleChannel.cs`, `NeedleHost.cs`, `VoiceHost.cs`, `SharedChannel.cs`)**
+   - `NeedleChannel` allocates a single 64-byte-aligned unmanaged slab containing two bounded, power-of-two MPMC rings (`requests`, `replies`), wake trampoline slots, and an atomic cancellation table sized for queued requests, unread replies, and a full claimed batch. Each slot stores its ticket generation and cancellation flag in one word.
+   - A producer suspended after reserving a slot blocks later reads once that slot reaches the head. A consumer suspended after claiming a slot blocks later writes when the ring wraps to that slot. Try operations return `false` while the next slot is unavailable, and progress resumes when the suspended peer publishes or releases it.
    - Game loops and Burst jobs call `TrySubmit*` / `TryReceive` / `Cancel` using blittable fixed-buffer structs (`ChannelRequest`, `ChannelReply`, `CallsUtf8` = 1024 B, `TextUtf8` = 2048 B, `QueryUtf8` = 512 B) with **0 B managed allocation**.
-   - `SharedChannel` maps the exact same lock-free layout over a `MemoryMappedFile` for cross-process communication. Layout version 2 requires clients and hosts built with version 2. Recreate version 1 mappings before attaching.
+   - `SharedChannel` maps the same ring layout over a `MemoryMappedFile` for cross-process communication. Layout version 2 requires clients and hosts built with version 2. Recreate version 1 mappings before attaching.
    - `NeedleHost` owns the model and inference thread, optionally batching up to `MaxBatchSize` (ceiling `16`) concurrent stateless requests through `BatchedSession`.
 
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**

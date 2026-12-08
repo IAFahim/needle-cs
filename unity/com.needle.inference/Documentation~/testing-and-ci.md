@@ -28,13 +28,14 @@ instead: `NEEDLE_REPO`, `NEEDLE_MODEL`, `NEEDLE_WHISTLE`, `NEEDLE_TOOLS`, `NEEDL
 ```bash
 tools/fetch.sh                      # once: model, Whistle and clips into ref/
 tools/unity-ci.sh lint              # no Unity needed: metas, GUIDs, tracked DLLs, C# 9 syntax, DLL stamps
+tools/unity-ci.sh latency           # run .NET latency gates on an idle machine
 tools/unity-ci.sh fresh-install     # the package as a Git-URL install sees it, in an empty project
 tools/unity-ci.sh editmode
 tools/unity-ci.sh playmode
 tools/unity-ci.sh bench-editmode
 tools/unity-ci.sh player il2cpp     # builds the bench player, runs it, writes JSON
 tools/unity-ci.sh player coreclr
-tools/unity-ci.sh all               # everything, in that order
+tools/unity-ci.sh all               # package checks, Unity tests, and Unity benches
 ```
 
 Results, logs and bench JSON go to `out/unity/`. The script fails when a test fails, when no test
@@ -47,6 +48,17 @@ run's files are kept as `<step>-cold.xml` and `.log`.
 example `NEEDLE_TEST_FILTER=Needle.Unity.PlayMode.Tests.GrammarRegressionTests tools/unity-ci.sh playmode`.
 The grammar regression test asks every game query `NEEDLE_REPRO_ROUNDS` times (default 3) through a
 host with retrieval on and fails on any grammar failure (issue #74).
+
+The .NET tests assert channel and host correctness on GitHub-hosted runners. The self-hosted
+Linux job sets `NEEDLE_LATENCY_GATES=1` to also enforce same-run latency ratios. Shared mapping
+ping-pong must stay below 1.5× the local channel. A single request with batching enabled must
+take less than 1.5× the submit-to-receive time of the single host, using four inference threads
+and a batch limit of 16. The margin lets the gate catch a doubling when the healthy batched path
+is slightly faster than the single host. The host test also reports the inference time from each reply.
+The SquadCommander sample enforces its 1 ms p99 budget in the self-hosted job and checks for zero
+game-thread allocations in both jobs.
+`NEEDLE_LATENCY_INJECT_2X=1 tools/unity-ci.sh latency` doubles the measured candidate time in
+the test harness to exercise the failure paths.
 
 It uses `UNITY_EDITOR` when set, else the editor named in
 `unity/NeedleDemo/ProjectSettings/ProjectVersion.txt` if it is installed under
@@ -65,7 +77,7 @@ an untracked or git-ignored DLL, a file without a `.meta`, a test assembly that 
 `tools/pack-unity.sh` and committed. The build is deterministic and stamps each DLL with a hash of
 the sources (`AssemblyMetadata("Needle.SourceStamp")`). After any change under `src/Needle`, run
 `tools/pack-unity.sh` and commit both DLLs; `tools/pack-unity.sh --check` (run by CI) fails while
-they are stale.
+they are stale. Use `tools/pack-unity.sh --dlls-only` to rebuild with the existing plugin metadata.
 
 The source generator ships the same way: `Analyzers/Needle.Generators.dll` is built from
 `src/Needle.Generators` by the same script and stamped with a hash of the generator's own sources
@@ -115,8 +127,9 @@ the Burst or `netstandard2.1` kernels.
   Logs, NUnit XML and bench JSON are uploaded as the `unity-<run>` artifact. It skips pull requests
   from forks, runs one at a time, and is never cancelled halfway.
 
-It runs on pushes to `master` and on pull requests that touch the package, `src/Needle` or these
-tools, and by hand from Actions → Unity → Run workflow (thread counts, repetitions, players on or off).
+It runs on pushes to `master` and on pull requests that touch the package, `src/Needle`, the .NET
+latency tests or these tools. Run it by hand from Actions → Unity → Run workflow to set thread
+counts, repetitions, and whether to build the players.
 
 ## Setting up the self-hosted runner
 

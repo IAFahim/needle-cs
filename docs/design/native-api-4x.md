@@ -213,7 +213,7 @@ if (turn.IsDone) Finish(turn.Answer);
 
 ### Threads, hosts and the game thread
 
-`AgentHost` owns an agent on its own worker thread and talks over `Mailbox`, the lock-free unmanaged ring that exists today as `NeedleChannel`. Submit and receive are pointer arithmetic plus `Interlocked`, so a Burst job can call them.
+`AgentHost` owns an agent on its own worker thread and talks over `Mailbox`, the bounded unmanaged MPMC ring that exists today as `NeedleChannel`. Submit and receive use pointer arithmetic and atomics without managed allocation, so a Burst job can call them. A peer suspended while holding a slot can delay reads or slot reuse until it resumes and finishes.
 
 ```csharp
 using var host = AgentHost.Start<Squad>(model, options);
