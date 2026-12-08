@@ -619,7 +619,7 @@ dotnet publish src/Needle.Cli -c Release -o out/aot
 | `[InlineArray(N)]` | `MatMulJobs`, request and reply payloads, grammar frames, `Utf8TextN` | Typed fixed buffers instead of `fixed (… p = &first)` |
 | `Utf8Parser`, `IUtf8SpanFormattable`, `Utf8.TryWrite` | Typed decoding, JSON fallback output | Zero-allocation text |
 | `SearchValues<byte>` | Tokenizer marker scan | Vectorized scanning |
-| `Volatile`/`Interlocked` with explicit linearization points; 128-byte padding | `NeedleChannel` rings, `Pool` control | Lock-free hand-off between Burst code and .NET workers without false sharing (W08) |
+| `Volatile`/`Interlocked` with explicit linearization points; 128-byte padding | `NeedleChannel` rings, `Pool` control | Ordered hand-off between Burst code and .NET workers without false sharing (W08); a reserved slot blocks later requests until it is published |
 | `NativeMemory.AlignedAlloc` plus huge pages (`MADV_HUGEPAGE`, Windows large pages) | Weights, KV, arenas | Fewer TLB misses when streaming 17.5 MB per token (W05) |
 | `[UnmanagedCallersOnly(EntryPoint = "needle_complete")]` plus NativeAOT `NativeLib=Shared` | C ABI compatible with `libneedle3.so` | One codebase for IL2CPP and AOT platforms, Burst `DllImport` and Python (W25) |
 | `ModuleInitializer`, `AppContext` switches, `runtimeconfig` (TieredPGO, ReadyToRun) | Tier detection; player builds | No first-call hitches (W09) |

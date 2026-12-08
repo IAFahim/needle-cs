@@ -71,7 +71,7 @@ The same code as a Unity `MonoBehaviour` (no ECS, no Burst needed) is the **Squa
 
 ### Unmanaged channel (game thread → worker, Burst-callable)
 
-`NeedleChannel` is two lock-free MPMC rings over unmanaged memory (blittable UTF-8 payloads, monotonic tickets, per-ticket cancellation). `NeedleHost` owns the model/session on its own worker thread; submit/receive are pointer math plus `Interlocked`/`Volatile` — no managed calls, no allocation — so Burst-compiled game code can hand off work without touching the managed API:
+`NeedleChannel` uses two bounded MPMC rings over unmanaged memory with blittable UTF-8 payloads, monotonic tickets, and per-ticket cancellation. Submit and receive use pointer math and atomics without managed allocation, so Burst jobs can hand off work to `NeedleHost`'s inference thread. A suspended producer holding the next slot delays later reads until it publishes. A suspended consumer holding a slot delays its reuse until it releases it. Try operations return `false` while the slot they need is unavailable.
 
 ```csharp
 using var host = new NeedleHost();
