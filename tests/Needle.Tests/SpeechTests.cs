@@ -110,10 +110,26 @@ public sealed class SpeechTests : IDisposable
     {
         var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate).ToArray();
         for (var i = 0; i < clip.Length; i++) clip[i] *= gain;
+        var stages = Environment.GetEnvironmentVariable("NEEDLE_BEAM_STAGE_RECEIPT") == "1"
+            ? new System.Collections.Generic.List<string>() : null;
+        if (stages != null)
+        {
+            Assert.True(BitConverter.IsLittleEndian);
+            RequireFixture(Whistle, "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb");
+            RequireFixture(Path.Combine(Assets.Root, "ref/audio/test_long.wav"), "10ba75221595ec03eff6d8a5e5c339b54408fc2df7ef0eb84b35f09d07601bea");
+            Report("input", "pcm", clip);
+        }
         whistle.BeamWidth = 1;
+        if (stages != null) whistle.Observer = (stage, values) => Report("greedy", stage, values);
         var greedy = whistle.Transcribe(clip, "en").Text;
         whistle.BeamWidth = beamWidth;
+        if (stages != null) whistle.Observer = (stage, values) => Report("beam", stage, values);
         var beam = whistle.Transcribe(clip, "en").Text;
+        if (stages != null)
+        {
+            whistle.Observer = null;
+            foreach (var entry in stages) output.WriteLine(entry);
+        }
         const string greedyForbidden = @"(?i)\bVictoria\b";
         var recovered = beam.Contains("queen in Victoria");
         if (Environment.GetEnvironmentVariable("NEEDLE_BEAM_RECEIPT") == "1")
@@ -125,6 +141,18 @@ public sealed class SpeechTests : IDisposable
         Assert.True(recovered, $"beam: {beam}\ngreedy: {greedy}");
 
         static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+        void Report(string pass, string stage, ReadOnlySpan<float> values)
+        {
+            var digest = Convert.ToHexStringLower(SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values)));
+            stages!.Add($"NEEDLE_BEAM_STAGE width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} pass={pass} stage={stage} count={values.Length} sha256={digest}");
+        }
+
+        static void RequireFixture(string path, string digest)
+        {
+            using var bytes = File.OpenRead(path);
+            Assert.Equal(digest, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        }
     }
 
     [Fact]
