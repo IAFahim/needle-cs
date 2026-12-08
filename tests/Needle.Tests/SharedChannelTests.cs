@@ -135,8 +135,8 @@ public sealed unsafe class SharedChannelTests
                 for (var round = 0; round < 8; round++)
                 {
                     var sharedFirst = round % 2 == 0;
-                    var first = sharedFirst ? MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown) : MeasurePingPong(local, local, elapsed, injectSlowdown);
-                    var second = sharedFirst ? MeasurePingPong(local, local, elapsed, injectSlowdown) : MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown);
+                    var first = sharedFirst ? MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown) : MeasurePingPong(local, local, elapsed);
+                    var second = sharedFirst ? MeasurePingPong(local, local, elapsed) : MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown);
                     sharedTicks = Math.Min(sharedTicks, sharedFirst ? first : second);
                     localTicks = Math.Min(localTicks, sharedFirst ? second : first);
                 }
