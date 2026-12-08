@@ -281,7 +281,11 @@ public sealed class ChannelTests : IDisposable
                             for (;;)
                             {
                                 if (stop.IsRequested) return;
-                                if (stress.TrySubmitQuery(payload, out _)) break;
+                                if (stress.TrySubmitQuery(payload, out _))
+                                {
+                                    spin.Reset();
+                                    break;
+                                }
                                 spin.SpinOnce();
                             }
                         }
@@ -305,6 +309,7 @@ public sealed class ChannelTests : IDisposable
                         {
                             if (stress.TryClaim(out var request, out _))
                             {
+                                spin.Reset();
                                 var payload = Utf8.AsSpan(ref request.Utf8, request.Utf8Length);
                                 var producer = BinaryPrimitives.ReadInt32LittleEndian(payload);
                                 var seq = BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(4));
