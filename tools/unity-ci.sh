@@ -167,10 +167,12 @@ cmd_lint() {
 }
 
 cmd_latency() {
-  local filter='FullyQualifiedName~SharedChannelTests.SharedPingPongTracksLocalChannelLatency|FullyQualifiedName~BatchedHostTests.SingleRequestLatencyMatchesSingleHost|FullyQualifiedName~BatchedHostTests.BatchedBurstsPublishInOrderAndBeatLegacySingles'
-  NEEDLE_LATENCY_GATES=1 dotnet test "$root/tests/Needle.Tests" -c Release --filter "$filter" \
-    --logger 'console;verbosity=normal' -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false
-  NEEDLE_LATENCY_GATES=1 dotnet run -c Release --project "$root/samples/SquadCommander"
+  link_cache
+  local filter='FullyQualifiedName~LatencyGateTests|FullyQualifiedName~SharedChannelTests.SharedPingPongTracksLocalChannelLatency|FullyQualifiedName~BatchedHostTests.SingleRequestLatencyMatchesSingleHost|FullyQualifiedName~BatchedHostTests.BatchedBurstsPublishInOrderAndBeatLegacySingles|FullyQualifiedName~BatchedDecodeTests.BatchedBatchBeatsSequential|FullyQualifiedName~AgentPostTests.PostingCostsLittleOverAskingUnderLoad'
+  local failed=0
+  NEEDLE_LATENCY_GATES=1 dotnet test "$root/tests/Needle.Tests" -c Release --filter "$filter"     --logger 'console;verbosity=normal' -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false || failed=1
+  NEEDLE_LATENCY_GATES=1 dotnet run -c Release --project "$root/samples/SquadCommander" || failed=1
+  return "$failed"
 }
 
 cmd_editmode() {

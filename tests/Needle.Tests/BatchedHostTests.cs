@@ -123,7 +123,7 @@ public sealed class BatchedHostTests
         {
             var channel = batched.Start(Options(threads, maxBatch: 16));
             if (LatencyGate.Enabled) ReceiveAll(channel, SubmitAll(channel, queries));
-            var sw = Stopwatch.StartNew();
+            var start = Stopwatch.GetTimestamp();
             var tickets = SubmitAll(channel, queries);
             var spin = new SpinWait();
             var deadline = Environment.TickCount64 + 120_000;
@@ -139,8 +139,7 @@ public sealed class BatchedHostTests
                 Assert.True(reply.Reply.Status is ReplyStatus.Called or ReplyStatus.Responded,
                     $"burst reply {i} should serve real work, got {reply.Reply.Status}");
             }
-            sw.Stop();
-            batchedMs = sw.Elapsed.TotalMilliseconds;
+            batchedMs = LatencyGate.Elapsed(start, LatencyGate.InjectSlowdown) * 1000.0 / Stopwatch.Frequency;
         }
         if (!LatencyGate.Enabled) return;
         using (var legacy = new NeedleHost())
@@ -167,12 +166,25 @@ public sealed class BatchedHostTests
     {
         var start = Stopwatch.GetTimestamp();
         var submitted = channel.TrySubmitQuery(query, out var ticket);
-        var received = SharedChannel.WaitForReply(channel, out var reply, 120_000);
+        var received = LatencyGate.Enabled ? SharedChannel.WaitForReply(channel, out var reply, 120_000) : YieldingWait(channel, out reply, 120_000);
         ticks = LatencyGate.Elapsed(start, injectSlowdown);
         Assert.True(submitted);
         Assert.True(received);
         Assert.Equal(ticket, reply.Ticket);
         return reply;
+    }
+
+    static bool YieldingWait(NeedleChannel channel, out ChannelReply reply, int timeoutMilliseconds)
+    {
+        var deadline = Environment.TickCount64 + timeoutMilliseconds;
+        var spin = new SpinWait();
+        while (Environment.TickCount64 < deadline)
+        {
+            if (channel.TryReceive(out reply)) return true;
+            spin.SpinOnce();
+        }
+        reply = default;
+        return false;
     }
 
     static ulong[] SubmitAll(NeedleChannel channel, string[] queries)

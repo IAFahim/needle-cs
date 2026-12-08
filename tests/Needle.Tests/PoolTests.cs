@@ -550,6 +550,7 @@ public sealed unsafe class TeamBarrierTests
     [InlineData(26, 4)]
     public void AdaptiveTeamRequiresATimelyWorkerPong(int pongMilliseconds, int nextMembers)
     {
+        var expired = pongMilliseconds > 25;
         var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
         using var pool = new Pool(policy, sampleSystemIdle: false);
         var millisecond = Stopwatch.Frequency / 1_000;
@@ -564,10 +565,30 @@ public sealed unsafe class TeamBarrierTests
         pool.RecordAdaptiveTeamCost(4, cost, sentAt + millisecond, pongs);
         Assert.Equal(4, pool.TeamMembers);
 
+        Assert.NotEqual(0, pool.PingAt);
+        var probeEveryBefore = pool.ProbeEvery;
         var pongAt = sentAt + pongMilliseconds * millisecond;
         pongs[0] = pongAt;
         pool.RecordAdaptiveTeamCost(4, cost, pongAt, pongs);
         Assert.Equal(nextMembers, pool.TeamMembers);
         Assert.Equal(4, pool.SettledTeamMembers);
+        Assert.Equal(0, pool.PingAt);
+        Assert.Equal(expired ? Math.Min(probeEveryBefore * 2, 1024) : probeEveryBefore, pool.ProbeEvery);
+    }
+
+    [Fact]
+    public void RealWorkersAnswerAPingWithAFreshPong()
+    {
+        var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
+        using var pool = new Pool(policy, sampleSystemIdle: false);
+        Assert.True(pool.WorkerCount > 0);
+        pool.ProposeProbe(4);
+        var pingAt = pool.PingAt;
+        Assert.NotEqual(0, pingAt);
+        for (var worker = 0; worker < pool.WorkerCount; worker++)
+        {
+            var answered = SpinWait.SpinUntil(() => pool.WorkerPong(worker) >= pingAt, 30_000);
+            Assert.True(answered, $"worker {worker} never answered the ping");
+        }
     }
 }

@@ -203,6 +203,12 @@ internal sealed unsafe class Pool : IDisposable
     /// <summary>Fixes the adaptive team size (0 restores adaptation). Diagnostics and tests.</summary>
     public void PinTeamMembers(int members) => pinnedTeam = Math.Max(0, members);
 
+    internal int ProbeEvery => probeEvery;
+    internal long PingAt => pingAt;
+    internal int WorkerCount => workers.Length;
+    internal long WorkerPong(int worker) => Volatile.Read(ref pongs[worker]);
+    internal void ProposeProbe(int size) => Propose(size, 0);
+
     int teamSize;
     int pinnedTeam;
     int probeSize;

@@ -297,7 +297,8 @@ public sealed class BatchedDecodeTests : IDisposable
         var sequentialMs = sw.Elapsed.TotalMilliseconds;
         for (var i = 0; i < queries.Length; i++) AssertSameCallResult($"lane {i}", expected[i], actual[i]);
         output.WriteLine($"batch-4 {batchMs:0} ms vs sequential {sequentialMs:0} ms (x{sequentialMs / batchMs:0.0})");
-        Assert.True(batchMs < sequentialMs, $"batched ({batchMs:0} ms) should beat sequential ({sequentialMs:0} ms)");
+        if (LatencyGate.Enabled)
+            Assert.True(batchMs < sequentialMs, $"batched ({batchMs:0} ms) should beat sequential ({sequentialMs:0} ms)");
     }
 
     static string Describe(CallResult result) =>

@@ -105,7 +105,7 @@ public class AgentPostTests
         agent.Take();
 
         var stop = 0;
-        var hogs = new Thread[Environment.ProcessorCount];
+        var hogs = new Thread[LatencyGate.Enabled ? Environment.ProcessorCount : 0];
         for (var i = 0; i < hogs.Length; i++)
         {
             hogs[i] = new Thread(() => { var x = 0L; while (Volatile.Read(ref stop) == 0) x++; }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
@@ -128,7 +128,8 @@ public class AgentPostTests
             Array.Sort(direct);
             Array.Sort(posted);
             output.WriteLine($"under load ({hogs.Length} busy threads): ask median {direct[3]:0.0} ms, post+take median {posted[3]:0.0} ms");
-            Assert.True(posted[3] <= direct[3] * 2 + 20, $"posting took {posted[3]:0.0} ms against {direct[3]:0.0} ms asking directly");
+            if (LatencyGate.Enabled)
+                Assert.True(posted[3] <= direct[3] * 2 + 20, $"posting took {posted[3]:0.0} ms against {direct[3]:0.0} ms asking directly");
         }
         finally
         {
