@@ -221,7 +221,7 @@ The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and pla
 
 ## Licensing and model files
 
-- **This repository's code license is pending.** The owner has not yet chosen one, so there is no `LICENSE` file. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Source code:** [Apache License 2.0](LICENSE).
 - **Model weights are not in this repository.** `needle3.cact` and `whistle.cact` come from the [Needle 3](https://huggingface.co/Cactus-Compute/needle3) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) Hugging Face repositories, whose model cards declare `license: apache-2.0`. `tools/fetch.sh` downloads them into `ref/`, which is git-ignored. Machines that cannot reach Hugging Face can take the same bytes from the [models-2026-12-07](https://github.com/IAFahim/needle-cs/releases/tag/models-2026-12-07) release and check them against `tools/ref.lock`.
 - **Game builds that ship the weights** must comply with the Apache License 2.0 for those files: include its license text and keep the attribution notices. Credits are in [NOTICE](NOTICE).
 - **The upstream wheel and `libneedle3.so`** that `tools/fetch.sh` downloads are for local benchmarking only. Never commit or ship them.
