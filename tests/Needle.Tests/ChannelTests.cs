@@ -197,6 +197,69 @@ public sealed class ChannelTests : IDisposable
         Assert.True(expectedPayload.SequenceEqual(Utf8.AsSpan(ref request.Utf8, request.Utf8Length)));
     }
 
+    const int WorkerJoinTimeoutMilliseconds = 60_000;
+
+    sealed class WorkerStop
+    {
+        int requested;
+
+        public bool IsRequested => Volatile.Read(ref requested) != 0;
+        public void Request() => Volatile.Write(ref requested, 1);
+    }
+
+    static bool StopJoinAndRelease(WorkerStop stop, Thread[] workers, int started, Action release, int milliseconds)
+    {
+        stop.Request();
+        var deadline = Environment.TickCount64 + milliseconds;
+        for (var i = 0; i < started; i++)
+            if (!workers[i].Join((int)Math.Max(0, deadline - Environment.TickCount64))) return false;
+        release();
+        return true;
+    }
+
+    [Fact]
+    public void WorkerCleanupReleasesOnlyAfterStartedWorkersExit()
+    {
+        var stop = new WorkerStop();
+        var ready = 0;
+        var mayExit = 0;
+        var exited = 0;
+        var releases = 0;
+        var worker = new Thread(() =>
+        {
+            Volatile.Write(ref ready, 1);
+            if (SpinWait.SpinUntil(() => stop.IsRequested && Volatile.Read(ref mayExit) != 0, WorkerJoinTimeoutMilliseconds))
+                Volatile.Write(ref exited, 1);
+        }) { IsBackground = true };
+        var completed = new Thread(static () => { }) { IsBackground = true };
+        Thread[] workers = [completed, worker, new Thread(static () => { })];
+        void Release()
+        {
+            Assert.Equal(1, Volatile.Read(ref exited));
+            releases++;
+        }
+
+        completed.Start();
+        Assert.True(completed.Join(WorkerJoinTimeoutMilliseconds));
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref ready) != 0, WorkerJoinTimeoutMilliseconds));
+            Assert.False(StopJoinAndRelease(stop, workers, 2, Release, 0));
+            Assert.True(stop.IsRequested);
+            Assert.Equal(0, releases);
+            Volatile.Write(ref mayExit, 1);
+            Assert.True(StopJoinAndRelease(stop, workers, 2, Release, WorkerJoinTimeoutMilliseconds));
+            Assert.Equal(1, releases);
+        }
+        finally
+        {
+            stop.Request();
+            Volatile.Write(ref mayExit, 1);
+            Assert.True(worker.Join(WorkerJoinTimeoutMilliseconds));
+        }
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -207,7 +270,8 @@ public sealed class ChannelTests : IDisposable
         var stress = NeedleChannel.Allocate(capacity, capacity);
         var threads = new Thread[consumers + producers];
         var started = 0;
-        var stop = 0;
+        var stop = new WorkerStop();
+        Exception? error = null;
         try
         {
             var total = producers * perProducer;
@@ -220,7 +284,7 @@ public sealed class ChannelTests : IDisposable
             void Fail(string message)
             {
                 Interlocked.CompareExchange(ref failure, message, null);
-                Volatile.Write(ref stop, 1);
+                stop.Request();
             }
 
             for (var p = 0; p < producers; p++)
@@ -237,9 +301,10 @@ public sealed class ChannelTests : IDisposable
                             BinaryPrimitives.WriteInt32LittleEndian(payload, producer);
                             BinaryPrimitives.WriteInt64LittleEndian(payload.Slice(4), seq);
                             ulong ticket;
-                            while (!stress.TrySubmitQuery(payload, out ticket))
+                            for (;;)
                             {
-                                if (Volatile.Read(ref stop) != 0) return;
+                                if (stop.IsRequested) return;
+                                if (stress.TrySubmitQuery(payload, out ticket)) break;
                                 spin.SpinOnce(-1);
                             }
                             submittedTickets[producer * perProducer + (int)(seq - 1)] = ticket;
@@ -257,7 +322,7 @@ public sealed class ChannelTests : IDisposable
                     try
                     {
                         var spin = new SpinWait();
-                        while (Volatile.Read(ref stop) == 0 && Volatile.Read(ref remaining) != 0)
+                        while (!stop.IsRequested && Volatile.Read(ref remaining) != 0)
                         {
                             if (!stress.TryClaim(out var request, out var ticket))
                             {
@@ -294,7 +359,7 @@ public sealed class ChannelTests : IDisposable
             var lastProgress = Environment.TickCount64;
             foreach (var thread in threads)
             {
-                while (Volatile.Read(ref stop) == 0 && !thread.Join(100))
+                while (!stop.IsRequested && !thread.Join(100))
                 {
                     var currentRemaining = Volatile.Read(ref remaining);
                     var now = Environment.TickCount64;
@@ -314,12 +379,18 @@ public sealed class ChannelTests : IDisposable
                 Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);
             Assert.False(stress.TryClaim(out _, out _));
         }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
         finally
         {
-            Volatile.Write(ref stop, 1);
-            var joined = true;
-            for (var i = 0; i < started; i++) joined &= threads[i].Join(1_000);
-            if (joined) stress.Free();
+            if (!StopJoinAndRelease(stop, threads, started, stress.Free, WorkerJoinTimeoutMilliseconds))
+            {
+                var cleanup = new TimeoutException("channel workers did not stop; channel storage was not freed");
+                throw error == null ? cleanup : new AggregateException(error, cleanup);
+            }
         }
     }
 
