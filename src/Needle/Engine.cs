@@ -564,6 +564,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     internal void RestoreSpec(in PrefixSnapshot token)
     {
+        if (specSnapshot == null) throw new InvalidOperationException("speculative snapshots are disabled");
         if (token.Owner != snapshotOwner || token.Version >= 0 || token.Version != -specVersion || token.Length != specLength)
             throw new ArgumentException("stale or foreign speculative snapshot");
         var snapTokens = (int*)((byte*)specSnapshot + ((byte*)previousTokens - (byte*)state));
