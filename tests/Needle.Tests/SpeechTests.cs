@@ -95,15 +95,17 @@ public sealed class SpeechTests : IDisposable
         Assert.True(overlap >= 0.75, $"{clip}: only {overlap:P0} of \"{expected}\" found in: {actual}");
     }
 
-    [Fact]
-    public void BeamSearchRecoversWordsGreedyDecodingMisses()
+    [Theory]
+    [InlineData(3, 24)]
+    [InlineData(4, 25)]
+    public void BeamSearchRecoversWordsGreedyDecodingMisses(int beamWidth, int seconds)
     {
-        var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate);
+        var clip = Clip("test_long.wav").AsSpan(0, seconds * Wav.SampleRate);
         whistle.BeamWidth = 1;
         var greedy = whistle.Transcribe(clip, "en").Text;
-        whistle.BeamWidth = 3;
+        whistle.BeamWidth = beamWidth;
         var beam = whistle.Transcribe(clip, "en").Text;
-        Assert.True(greedy.Contains("queen in victory"), $"greedy: {greedy}");
+        Assert.DoesNotMatch(@"(?i)\bVictoria\b", greedy);
         Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");
     }
 

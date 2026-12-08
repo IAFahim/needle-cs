@@ -271,12 +271,14 @@ internal sealed unsafe class Pool : IDisposable
         if (adapt && !IsPaused) RecordAdaptiveTeamCost(members, Stopwatch.GetTimestamp() - started);
     }
 
-    internal void RecordAdaptiveTeamCost(int members, long ticks, bool waitForWorkerPing = true)
+    void RecordAdaptiveTeamCost(int members, long ticks) => RecordAdaptiveTeamCost(members, ticks, 0, pongs);
+
+    internal void RecordAdaptiveTeamCost(int members, long ticks, long timestamp, Span<long> workerPongs)
     {
         if (pinnedTeam > 0 || ticks <= 0) return;
         var cost = teamCost;
         SampleIdle(IdleWindowTicks);
-        CheckPing();
+        CheckPing(timestamp, workerPongs);
         if (members == probeSize)
         {
             probeSize = 0;
@@ -317,7 +319,7 @@ internal sealed unsafe class Pool : IDisposable
         {
             probeCursor = (probeCursor + 1) % chain.Length;
             if (chain[probeCursor] == teamSize) continue;
-            Propose(chain[probeCursor], waitForWorkerPing);
+            Propose(chain[probeCursor], timestamp);
             return;
         }
     }
@@ -326,7 +328,7 @@ internal sealed unsafe class Pool : IDisposable
     // BelowNormal thread on a busy Windows machine waits for the starvation boost), but an unanswered
     // ping costs nothing. The probe runs only once every worker it needs answered within PingTicks (25 ms: far above a
     // busy Linux scheduler's wake latency, far below the seconds a starved Windows thread waits).
-    void Propose(int size, bool waitForWorkerPing)
+    void Propose(int size, long timestamp)
     {
         if (size == 1)
         {
@@ -342,28 +344,23 @@ internal sealed unsafe class Pool : IDisposable
             probeEvery = Math.Min(probeEvery * 2, ProbeMaxRuns);
             return;
         }
-        if (!waitForWorkerPing)
-        {
-            probeSize = size;
-            return;
-        }
         pingTarget = size;
-        pingAt = Stopwatch.GetTimestamp();
+        pingAt = timestamp == 0 ? Stopwatch.GetTimestamp() : timestamp;
         Interlocked.Exchange(ref control->PingTicket, pingAt);
         if (Volatile.Read(ref control->Sleeping) > 0) WakeAll();
     }
 
-    void CheckPing()
+    void CheckPing(long timestamp, Span<long> workerPongs)
     {
         if (pingAt == 0) return;
         var needed = Math.Min(workers.Length, policy.Caller == CallerRole.Participates ? pingTarget - 1 : pingTarget);
         var answered = true;
         for (var i = 0; i < needed; i++)
         {
-            var pong = Volatile.Read(ref pongs[i]);
+            var pong = Volatile.Read(ref workerPongs[i]);
             if (pong < pingAt || pong - pingAt > PingTicks) answered = false;
         }
-        if (!answered && Stopwatch.GetTimestamp() - pingAt <= PingTicks) return;
+        if (!answered && (timestamp == 0 ? Stopwatch.GetTimestamp() : timestamp) - pingAt <= PingTicks) return;
         pingAt = 0;
         if (answered) probeSize = pingTarget;
         else probeEvery = Math.Min(probeEvery * 2, ProbeMaxRuns);

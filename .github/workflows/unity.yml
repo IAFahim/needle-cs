@@ -13,6 +13,10 @@ on:
     paths:
       - "unity/**"
       - "src/Needle/**"
+      - "samples/SquadCommander/**"
+      - "tests/Needle.Tests/BatchedHostTests.cs"
+      - "tests/Needle.Tests/LatencyGate.cs"
+      - "tests/Needle.Tests/SharedChannelTests.cs"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "tools/pack-unity.sh"
@@ -26,6 +30,10 @@ on:
     paths:
       - "unity/**"
       - "src/Needle/**"
+      - "samples/SquadCommander/**"
+      - "tests/Needle.Tests/BatchedHostTests.cs"
+      - "tests/Needle.Tests/LatencyGate.cs"
+      - "tests/Needle.Tests/SharedChannelTests.cs"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "tools/pack-unity.sh"
@@ -86,6 +94,7 @@ jobs:
       cancel-in-progress: false
     env:
       NEEDLE_REQUIRE_MODEL: "1"
+      NEEDLE_LATENCY_GATES: "1"
       NEEDLE_THREADS: ${{ inputs.threads || '4' }}
       NEEDLE_REPS: ${{ inputs.reps || '5' }}
       NEEDLE_WARMUPS: "1"
@@ -113,6 +122,14 @@ jobs:
           mkdir -p "$NEEDLE_REF_CACHE"
           ln -sfn "$NEEDLE_REF_CACHE" ref
           NEEDLE_REF_DIR="$NEEDLE_REF_CACHE" bash tools/fetch.sh
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Gate .NET channel and host latency
+        run: tools/unity-ci.sh latency
 
       # The native library spins its own worker threads and slows down sharply when anything else
       # uses the CPU, so it runs first, on the idle machine, and once more after the Unity runs to

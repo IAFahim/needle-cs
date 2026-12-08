@@ -526,18 +526,48 @@ public sealed unsafe class TeamBarrierTests
     {
         var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
         using var pool = new Pool(policy, sampleSystemIdle: false);
-        AssertSettlesAt(pool, 1, [0, 16, 24, 0, 20]);
-        AssertSettlesAt(pool, 4, [0, 16, 8, 0, 4]);
+        var timestamp = Stopwatch.Frequency;
+        AssertSettlesAt(pool, 1, [0, 16, 24, 0, 20], ref timestamp);
+        AssertSettlesAt(pool, 4, [0, 16, 8, 0, 4], ref timestamp);
     }
 
-    static void AssertSettlesAt(Pool pool, int expected, ReadOnlySpan<int> millisecondsBySize)
+    static void AssertSettlesAt(Pool pool, int expected, ReadOnlySpan<int> millisecondsBySize, ref long timestamp)
     {
+        Span<long> pongs = stackalloc long[3];
         for (var run = 0; run < 128; run++)
         {
             var members = pool.TeamMembers;
             var ticks = millisecondsBySize[members] * Stopwatch.Frequency / 1_000;
-            pool.RecordAdaptiveTeamCost(members, ticks, waitForWorkerPing: false);
+            timestamp += Stopwatch.Frequency / 1_000;
+            pongs.Fill(timestamp);
+            pool.RecordAdaptiveTeamCost(members, ticks, timestamp, pongs);
         }
         Assert.Equal(expected, pool.SettledTeamMembers);
+    }
+
+    [Theory]
+    [InlineData(24, 2)]
+    [InlineData(26, 4)]
+    public void AdaptiveTeamRequiresATimelyWorkerPong(int pongMilliseconds, int nextMembers)
+    {
+        var policy = ThreadPolicy.Default.WithThreads(4).WithPlacement(CorePlacement.Any);
+        using var pool = new Pool(policy, sampleSystemIdle: false);
+        var millisecond = Stopwatch.Frequency / 1_000;
+        var cost = 20 * millisecond;
+        var sentAt = Stopwatch.Frequency;
+        Span<long> pongs = stackalloc long[3];
+        pongs.Fill(sentAt - 16 * millisecond);
+        for (var run = 15; run >= 0; run--)
+            pool.RecordAdaptiveTeamCost(4, cost, sentAt - run * millisecond, pongs);
+
+        Assert.Equal(4, pool.TeamMembers);
+        pool.RecordAdaptiveTeamCost(4, cost, sentAt + millisecond, pongs);
+        Assert.Equal(4, pool.TeamMembers);
+
+        var pongAt = sentAt + pongMilliseconds * millisecond;
+        pongs[0] = pongAt;
+        pool.RecordAdaptiveTeamCost(4, cost, pongAt, pongs);
+        Assert.Equal(nextMembers, pool.TeamMembers);
+        Assert.Equal(4, pool.SettledTeamMembers);
     }
 }

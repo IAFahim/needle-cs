@@ -142,6 +142,61 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    [Fact]
+    public unsafe void ReservedRequestHoldsLaterRequestsUntilItIsPublished()
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(4, 4));
+        var channel = storage.Channel;
+        using var reserved = new ManualResetEventSlim();
+        using var publish = new ManualResetEventSlim();
+        var reservedFirst = false;
+        var submittedSecond = false;
+        long firstPosition = -1;
+        ulong fourth = 0;
+        var firstProducer = new Thread(() =>
+        {
+            var cell = RingOps.TryReserve<ChannelRequest>(channel.requests, out firstPosition);
+            reservedFirst = cell != null;
+            reserved.Set();
+            if (!reservedFirst) return;
+            publish.Wait();
+            var request = new ChannelRequest { Utf8Length = 2 };
+            "A1"u8.CopyTo(Utf8.AsSpan(ref request.Utf8, request.Utf8Length));
+            RingOps.Publish(cell, in request, firstPosition, channel.cancelSlots, channel.cancelMask);
+            submittedSecond = channel.TrySubmitQuery("A2"u8, out fourth);
+        });
+        firstProducer.Start();
+        ulong second, third;
+        try
+        {
+            Assert.True(reserved.Wait(TimeSpan.FromMinutes(1)));
+            Assert.True(reservedFirst);
+            Assert.True(channel.TrySubmitQuery("B1"u8, out second));
+            Assert.True(channel.TrySubmitQuery("B2"u8, out third));
+            Assert.False(channel.HasPendingRequest);
+            Assert.False(channel.TryClaim(out _, out _));
+        }
+        finally
+        {
+            publish.Set();
+            firstProducer.Join();
+        }
+
+        Assert.True(submittedSecond);
+        AssertClaim(channel, (ulong)firstPosition, "A1"u8);
+        AssertClaim(channel, second, "B1"u8);
+        AssertClaim(channel, third, "B2"u8);
+        AssertClaim(channel, fourth, "A2"u8);
+        Assert.False(channel.TryClaim(out _, out _));
+    }
+
+    static void AssertClaim(NeedleChannel channel, ulong expectedTicket, ReadOnlySpan<byte> expectedPayload)
+    {
+        Assert.True(channel.TryClaim(out var request, out var ticket));
+        Assert.Equal(expectedTicket, ticket);
+        Assert.True(expectedPayload.SequenceEqual(Utf8.AsSpan(ref request.Utf8, request.Utf8Length)));
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -157,7 +212,8 @@ public sealed class ChannelTests : IDisposable
         {
             var total = producers * perProducer;
             var remaining = total;
-            var seen = new int[total];
+            var submittedTickets = new ulong[total];
+            var claimedTickets = new long[total];
             var tickets = new int[total];
             string? failure = null;
 
@@ -180,11 +236,13 @@ public sealed class ChannelTests : IDisposable
                         {
                             BinaryPrimitives.WriteInt32LittleEndian(payload, producer);
                             BinaryPrimitives.WriteInt64LittleEndian(payload.Slice(4), seq);
-                            while (!stress.TrySubmitQuery(payload, out _))
+                            ulong ticket;
+                            while (!stress.TrySubmitQuery(payload, out ticket))
                             {
                                 if (Volatile.Read(ref stop) != 0) return;
                                 spin.SpinOnce(-1);
                             }
+                            submittedTickets[producer * perProducer + (int)(seq - 1)] = ticket;
                             spin.Reset();
                         }
                     }
@@ -217,7 +275,7 @@ public sealed class ChannelTests : IDisposable
                                 return;
                             }
                             var index = producer * perProducer + (int)(seq - 1);
-                            if (Interlocked.Exchange(ref seen[index], 1) != 0 ||
+                            if (Interlocked.Exchange(ref claimedTickets[index], (long)ticket + 1) != 0 ||
                                 Interlocked.Exchange(ref tickets[(int)ticket], 1) != 0)
                             {
                                 Fail($"duplicate ticket {ticket} or producer {producer} sequence {seq}");
@@ -252,6 +310,9 @@ public sealed class ChannelTests : IDisposable
 
             Assert.Null(Volatile.Read(ref failure));
             Assert.Equal(0, Volatile.Read(ref remaining));
+            for (var index = 0; index < total; index++)
+                Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);
+            Assert.False(stress.TryClaim(out _, out _));
         }
         finally
         {
@@ -390,6 +451,7 @@ public sealed class ChannelTests : IDisposable
         var warmed = false;
         var measured = false;
         var allocated = -1L;
+        var controlBytes = 0L;
         Exception? workerError = null;
         var worker = new Thread(() =>
         {
@@ -397,6 +459,7 @@ public sealed class ChannelTests : IDisposable
             {
                 (warmed, _) = MeasureRoundTrips();
                 (measured, allocated) = MeasureRoundTrips();
+                controlBytes = MeasureKnownAllocation();
             }
             catch (Exception e) { workerError = e; }
         });
@@ -407,7 +470,20 @@ public sealed class ChannelTests : IDisposable
         Assert.True(warmed);
         Assert.True(measured);
         Assert.Equal(0L, allocated);
+        Assert.True(controlBytes >= 1024, $"allocation counter reported {controlBytes} bytes for a 1024-byte array");
     }
+
+    static long MeasureKnownAllocation()
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var control = AllocateCounterControl();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(control);
+        return allocated;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static byte[] AllocateCounterControl() => new byte[1024];
 
     (bool Complete, long AllocatedBytes) MeasureRoundTrips()
     {
@@ -555,6 +631,8 @@ public sealed class ChannelTests : IDisposable
             else spin.SpinOnce();
         }
         Assert.Equal(receiveBefore, GC.GetAllocatedBytesForCurrentThread());
+        var controlBytes = MeasureKnownAllocation();
+        Assert.True(controlBytes >= 1024, $"allocation counter reported {controlBytes} bytes for a 1024-byte array");
         Assert.True(ordered);
         Assert.True(statuses);
     }

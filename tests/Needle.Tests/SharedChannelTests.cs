@@ -120,24 +120,32 @@ public sealed unsafe class SharedChannelTests
         {
             using var server = SharedChannel.Create(path, 64, 64);
             using var client = SharedChannel.Open(path);
+            var elapsed = new long[512];
+            if (!LatencyGate.Enabled)
+            {
+                MeasurePingPong(client.Channel, server.Channel, elapsed);
+                return;
+            }
+
             var local = NeedleChannel.Allocate(64, 64);
             try
             {
-                var elapsed = new long[512];
+                var injectSlowdown = LatencyGate.InjectSlowdown;
                 long sharedTicks = long.MaxValue, localTicks = long.MaxValue;
                 for (var round = 0; round < 8; round++)
                 {
                     var sharedFirst = round % 2 == 0;
-                    var first = sharedFirst ? MeasurePingPong(client.Channel, server.Channel, elapsed) : MeasurePingPong(local, local, elapsed);
-                    var second = sharedFirst ? MeasurePingPong(local, local, elapsed) : MeasurePingPong(client.Channel, server.Channel, elapsed);
+                    var first = sharedFirst ? MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown) : MeasurePingPong(local, local, elapsed);
+                    var second = sharedFirst ? MeasurePingPong(local, local, elapsed) : MeasurePingPong(client.Channel, server.Channel, elapsed, injectSlowdown);
                     sharedTicks = Math.Min(sharedTicks, sharedFirst ? first : second);
                     localTicks = Math.Min(localTicks, sharedFirst ? second : first);
                 }
 
                 var sharedUs = sharedTicks * 1_000_000.0 / Stopwatch.Frequency;
                 var localUs = localTicks * 1_000_000.0 / Stopwatch.Frequency;
-                output.WriteLine($"best median ping-pong: shared {sharedUs:F2}us, local {localUs:F2}us");
-                Assert.True(sharedTicks <= 4 * localTicks, $"shared ping-pong {sharedUs:F2}us vs local {localUs:F2}us");
+                var ratio = (double)sharedTicks / localTicks;
+                output.WriteLine($"best median ping-pong: shared {sharedUs:F2}us, local {localUs:F2}us ({ratio:F2}x)");
+                Assert.True(ratio < 1.5, $"shared ping-pong must stay below 1.50x local: {sharedUs:F2}us vs {localUs:F2}us ({ratio:F2}x)");
             }
             finally
             {
@@ -150,7 +158,7 @@ public sealed unsafe class SharedChannelTests
         }
     }
 
-    static long MeasurePingPong(NeedleChannel client, NeedleChannel server, long[] elapsed)
+    static long MeasurePingPong(NeedleChannel client, NeedleChannel server, long[] elapsed, bool injectSlowdown = false)
     {
         var stop = 0;
         var serverError = null as Exception;
@@ -178,7 +186,7 @@ public sealed unsafe class SharedChannelTests
                 var start = Stopwatch.GetTimestamp();
                 var submitted = client.TrySubmitQuery("ping"u8, out var ticket);
                 var received = SharedChannel.WaitForReply(client, out var reply, 5000);
-                var ticks = Stopwatch.GetTimestamp() - start;
+                var ticks = LatencyGate.Elapsed(start, injectSlowdown);
                 Assert.True(submitted);
                 Assert.True(received);
                 Assert.Equal(ticket, reply.Ticket);
