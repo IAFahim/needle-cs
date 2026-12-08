@@ -148,8 +148,8 @@ def main():
             pcm_cache[name] = read_wav(os.path.join(ROOT, "ref/audio", filename), limit)
         clip_ref = reference.encode(pcm_cache[name])["encoder"].astype(np.float64)
         clip_nat = native_frames(lib, pcm_cache[name]).astype(np.float64)
-        report["managed_vs_numpy"] = compare("managed_vs_numpy", clip_ref, managed)
-        report["managed_vs_native"] = compare("managed_vs_native", clip_nat, managed)
+        report["managed_vs_numpy"] = compare("managed_vs_numpy", managed, clip_ref)
+        report["managed_vs_native"] = compare("managed_vs_native", managed, clip_nat)
 
     test_pcm = pcm_cache.get("test")
     if test_pcm is None:
