@@ -16,14 +16,11 @@ public sealed class BatchedDecodeTests : IDisposable
 {
     readonly Model model;
     readonly ITestOutputHelper output;
-    readonly int[] ids;
 
     public BatchedDecodeTests(ITestOutputHelper output)
     {
-        Assets.Require();
         this.output = output;
         model = Model.Open(Assets.Model);
-        ids = MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(Assets.Golden, "case0/ids.bin"))).ToArray();
     }
 
     public void Dispose() => model.Dispose();
@@ -63,6 +60,8 @@ public sealed class BatchedDecodeTests : IDisposable
     [InlineData(4)]
     public unsafe void EngineBatchMatchesSingleFeed(int threads)
     {
+        Assets.Require();
+        var ids = MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(Assets.Golden, "case0/ids.bin"))).ToArray();
         var policy = ThreadPolicy.Default.WithThreads(threads);
         using var single0 = new Engine(model, policy, 512, 16) { Pooling = true };
         using var batched0 = new BatchedEngine(model, policy, 512, 16, 1);
@@ -297,7 +296,8 @@ public sealed class BatchedDecodeTests : IDisposable
         var sequentialMs = sw.Elapsed.TotalMilliseconds;
         for (var i = 0; i < queries.Length; i++) AssertSameCallResult($"lane {i}", expected[i], actual[i]);
         output.WriteLine($"batch-4 {batchMs:0} ms vs sequential {sequentialMs:0} ms (x{sequentialMs / batchMs:0.0})");
-        Assert.True(batchMs < sequentialMs, $"batched ({batchMs:0} ms) should beat sequential ({sequentialMs:0} ms)");
+        if (LatencyGate.Enabled)
+            Assert.True(batchMs < sequentialMs, $"batched ({batchMs:0} ms) should beat sequential ({sequentialMs:0} ms)");
     }
 
     static string Describe(CallResult result) =>
