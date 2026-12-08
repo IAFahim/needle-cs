@@ -61,6 +61,19 @@ export PATH="$HOME/.dotnet:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
 tools/fetch.sh && pip install numpy sentencepiece && python3 tools/golden.py 40 && python3 tools/golden_confidence.py
 ```
 
+### Reproducing allocation reports on Linux
+
+After building the Release tests, choose two CPUs allowed by `taskset -pc $$` (the example uses 0 and 1). The test caps its requested inference threads at .NET's reported processor count; overriding that count tests a four-thread team on two CPUs instead of silently testing two threads.
+
+```bash
+dotnet build tests/Needle.Tests -c Release
+mkdir -p out/alloc
+cc -shared -fPIC -O2 tools/malloc_counter.c -o out/alloc/counter.so
+taskset -c 0,1 env DOTNET_PROCESSOR_COUNT=4 LD_PRELOAD="$PWD/out/alloc/counter.so" NEEDLE_ALLOCATION_PROBE=jumpforward:4 dotnet tests/Needle.Tests/bin/Release/net10.0/Needle.Tests.dll
+```
+
+The probe exits nonzero for any measured allocation or unsuccessful call. Check `effective=4` and `nativeCounted=True`. Both the process byte count and native call count include runtime activity; a nonzero count needs attribution. Repeat with `plain:4` for the non-jump path. A clean probe is not a clean full suite.
+
 ## Refreshing the upstream model
 
 Cactus Compute owns the model weights and the `.cact` format. `tools/ref.lock` pins every downloaded file by SHA-256 and size, and pins the Hugging Face commits of `Cactus-Compute/needle3` and `Cactus-Compute/whistle` and the `cactus-compute/engine` commit that hosts the audio clips. `tools/fetch.sh` downloads exactly those revisions and fails with "upstream changed" when a file does not match its pin. Nothing changes silently.

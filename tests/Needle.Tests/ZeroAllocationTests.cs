@@ -76,10 +76,11 @@ internal static class AllocationProbeEntry
         var request = Environment.GetEnvironmentVariable(AllocationProbe.Variable);
         if (request == null) return;
         var parts = request.Split(':');
-        var measurement = AllocationProbe.Measure(parts[0], int.Parse(parts[1]));
-        Console.Out.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected}");
+        var requested = int.Parse(parts[1]);
+        var measurement = AllocationProbe.Measure(parts[0], requested);
+        Console.Out.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected} requested={requested} effective={Assets.ThreadsFor(requested)}");
         Console.Out.Flush();
-        Environment.Exit(0);
+        Environment.Exit(measurement.CallerThread == 0 && measurement.WholeProcess == 0 && measurement.NativeCalls == 0 && measurement.Unexpected == 0 ? 0 : 1);
     }
 }
 
