@@ -8,6 +8,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Optimize>true</Optimize>
+    <DefineConstants Condition="'$(Configuration)' == 'BeamTrace'">$(DefineConstants);NEEDLE_BEAM_TRACE</DefineConstants>
     <DebugType>portable</DebugType>
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>false</TieredCompilation>

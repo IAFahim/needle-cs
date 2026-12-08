@@ -124,6 +124,10 @@ public sealed class SpeechTests : IDisposable
         var greedy = whistle.Transcribe(clip, "en").Text;
         whistle.BeamWidth = beamWidth;
         if (stages != null) whistle.Observer = (stage, values) => Report("beam", stage, values);
+#if NEEDLE_BEAM_TRACE
+        if (stages != null && beamWidth == 6 && gain == 1f)
+            new BeamTailReceipt(output).Attach(whistle);
+#endif
         var beam = whistle.Transcribe(clip, "en").Text;
         if (stages != null)
         {
