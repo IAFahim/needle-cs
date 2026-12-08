@@ -4,7 +4,7 @@ Read `plan.md` first (it is not on every branch yet; see tracking issue [#31](ht
 
 ## License status
 
-This repository has no `LICENSE` file yet. Choosing the license for the repository's own code is the owner's decision, and it is pending. Until a `LICENSE` file is added, do not assume any license for the code, and do not add a `LICENSE` file in a pull request.
+The repository's own source code is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Third-party materials and their licenses are listed in [NOTICE](NOTICE).
 
