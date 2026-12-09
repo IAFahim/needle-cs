@@ -158,6 +158,9 @@ if [[ -n "$failure_receipt" ]]; then
       return 1
     fi
     printf 'NEEDLE_BEAM_TAIL_CHECK policy=%s exit=%s rows=%s hash=%s\n' "$policy" "$tail_status" "$(wc -l <<< "$tail_rows")" "$(printf '%s\n' "$tail_rows" | sha256sum | cut -d' ' -f1)"
+    if [[ -n "${NEEDLE_BEAM_ORDERED_DIR:-}" ]]; then
+      sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64}))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" > "$NEEDLE_BEAM_ORDERED_DIR/ordered-$policy.txt"
+    fi
     printf 'NEEDLE_BEAM_TAIL_VERIFIED policy=%s\n' "$policy"
   }
   compare_tail() {
