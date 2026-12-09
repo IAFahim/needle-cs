@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   source:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-93-a22-final' && github.event.before == '480f91d84b9dceefefe4a3e0313a9b5b58c00dda' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-93-a22-final' && github.event.before == 'e0725a25c9685b1812afa72ea96b50be65c48a43' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -14,15 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ce84dfb2c1ce671ebb78ec8023d90a648a3d762c
+          ref: 92534152ca97b6661e8a3c853ac2be5d342cf056
           fetch-depth: 2
           persist-credentials: false
       - name: Verify only the evidence workflow changed and pin the model
         shell: bash
         run: |
           set -euo pipefail
-          target=ce84dfb2c1ce671ebb78ec8023d90a648a3d762c
-          expected=480f91d84b9dceefefe4a3e0313a9b5b58c00dda
+          target=92534152ca97b6661e8a3c853ac2be5d342cf056
+          expected=4b29d04a78ac2e849a09e43be6ab3ad85f005bd2
           [[ "$(git rev-parse HEAD)" == "$target" && "$(git rev-parse 'HEAD^2')" == "$expected" ]]
           [[ "$(git diff --name-only "$expected" HEAD)" == $'unity/NeedleDemo/Packages/manifest.json\nunity/NeedleDemo/Packages/packages-lock.json\nunity/NeedleDemo/ProjectSettings/ProjectVersion.txt\nunity/com.needle.inference/Tests/PlayMode/GamePathBench.cs' ]]
           grep -Fx 'm_EditorVersionWithRevision: 7000.0.0a22 (dbac4d68c4de)' unity/NeedleDemo/ProjectSettings/ProjectVersion.txt
@@ -40,7 +40,7 @@ jobs:
 
   windows:
     needs: source
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-93-a22-final' && github.event.before == '480f91d84b9dceefefe4a3e0313a9b5b58c00dda' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-93-a22-final' && github.event.before == 'e0725a25c9685b1812afa72ea96b50be65c48a43' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 40
     permissions:
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ce84dfb2c1ce671ebb78ec8023d90a648a3d762c
+          ref: 92534152ca97b6661e8a3c853ac2be5d342cf056
           path: ${{ env.CHECKOUT_DIR }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -90,7 +90,7 @@ jobs:
           try {
             Check ($env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and [Environment]::Is64BitProcess) 'Expected an owned x64 Windows runner'
             $root = Join-Path $env:GITHUB_WORKSPACE $env:CHECKOUT_DIR
-            Check ((git -C $root rev-parse HEAD) -ceq 'ce84dfb2c1ce671ebb78ec8023d90a648a3d762c' -and $LASTEXITCODE -eq 0) 'Wrong checkout'
+            Check ((git -C $root rev-parse HEAD) -ceq '92534152ca97b6661e8a3c853ac2be5d342cf056' -and $LASTEXITCODE -eq 0) 'Wrong checkout'
             $model = Join-Path $root '.owned-evidence\model\needle3.cact'
             $modelHash = Digest $model
             Check ((Get-Item -LiteralPath $model).Length -eq 35335380 -and $modelHash -ceq 'c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38') 'Pinned model hash mismatch'
@@ -165,7 +165,7 @@ jobs:
             $manifestAfter = Digest $manifest
             $lockAfter = Digest $lock
             Check ($manifestText -ceq [IO.File]::ReadAllText($manifest).Replace("`r`n","`n") -and $lockText -ceq [IO.File]::ReadAllText($lock).Replace("`r`n","`n")) 'Unity changed package pins beyond line endings'
-            $receipt = [ordered]@{ head = 'ce84dfb2c1ce671ebb78ec8023d90a648a3d762c'; source_pin = '7000.0.0a22 (dbac4d68c4de)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
+            $receipt = [ordered]@{ head = '92534152ca97b6661e8a3c853ac2be5d342cf056'; source_pin = '7000.0.0a22 (dbac4d68c4de)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
             $receipt | ConvertTo-Json -Depth 7 | Set-Content (Join-Path $root '.owned-evidence\receipt.json') -Encoding UTF8
             Write-Output "a22: named PlayMode passed, 40/40 asks, 0 managed bytes. p99 $($data.main_thread_us_per_ask.p99) µs per ask."
           } catch {
