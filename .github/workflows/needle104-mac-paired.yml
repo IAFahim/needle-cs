@@ -1,4 +1,4 @@
-name: Needle #104 matched macOS allocation evidence
+name: Needle #104 bounded macOS allocation witness
 on:
   push:
     branches: [dot/needle104-mac-paired]
@@ -10,7 +10,7 @@ jobs:
   paired:
     if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/dot/needle104-mac-paired' && !github.event.deleted
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 40
     env:
       NEEDLE_SOURCE: dd9502fe3277311766265ac6b9b19544a19b3850
       NEEDLE_TREE: ffdac5331efc1dff61fe1d98b02d5d46b2c9f55e
@@ -23,7 +23,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: guard
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify the exact failing source and diagnostic-only diff
         shell: bash
@@ -31,21 +31,19 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 && "$(uname -m)" == arm64 ]]
-          previous=499a18385563fb4156eb3ca2d1b04ed0d8be300e
+          previous=a9de9f96b91cd2b4934d9bb8f588345f9419559e
           [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $previous" ]]
-          [[ "$(git rev-list --parents -n 1 "$previous")" == "$previous $NEEDLE_SOURCE" ]]
+          [[ "$(git rev-list --first-parent --count "$NEEDLE_SOURCE..HEAD")" == 3 ]]
           [[ "$(git rev-parse "$NEEDLE_SOURCE^{tree}")" == "$NEEDLE_TREE" ]]
           [[ "$(git diff --name-status "$NEEDLE_SOURCE" HEAD)" == $'A\t.github/workflows/needle104-mac-paired.yml' ]]
+          if [[ "${ImageVersion:-missing}" != 20261130.0572.1 || "$(sw_vers -productVersion)" != 15.8.2 ]]; then
+            printf 'BLOCKED: historical image not available (image=%s os=%s).\n' "${ImageVersion:-missing}" "$(sw_vers -productVersion)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ env.NEEDLE_SOURCE }}
           path: needle
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 7cc85bbba18436a02a88236ee4c6ec35dd34c273
-          path: meter-reference
-          sparse-checkout: tools/diagnostics
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         env:
@@ -82,7 +80,7 @@ jobs:
           done
           printf '%s\n' 'original_fixture_workflow=48294776506 artifact=16279673125 sha256=115333a4387081683ba0812e7d8f00caac784b1214c312432cfc91c80d97524f' \
             > "$RUNNER_TEMP/needle104-receipt/fixture.txt"
-      - name: Run the unchanged serial unit shard once per GC setting and preserve the first result
+      - name: Run four predeclared serial unit shards and preserve every result
         shell: bash
         working-directory: needle
         run: |
@@ -98,81 +96,90 @@ jobs:
           shasum -a 256 "$bin/Needle.Tests.dll" "$bin/Needle.Tests.runtimeconfig.json" "$bin/Needle.Inference.dll" \
             "$bin/netstandard2.1/Needle.Inference.dll" > "$out/assemblies.sha256"
           args=(test tests/Needle.Tests -c Release --no-build --no-restore --filter "$filter" --logger 'console;verbosity=normal' -- xUnit.ParallelizeTestCollections=false)
-          normal=0; isolated=0
-          env -u DOTNET_gcConcurrent -u COMPlus_gcConcurrent dotnet "${args[@]}" > "$RUNNER_TEMP/needle104-default.log" 2>&1 || normal=$?
-          env -u COMPlus_gcConcurrent DOTNET_gcConcurrent=0 dotnet "${args[@]}" > "$RUNNER_TEMP/needle104-nonconcurrent.log" 2>&1 || isolated=$?
-          printf 'default_exit=%s\nnonconcurrent_exit=%s\n' "$normal" "$isolated" > "$out/exits.txt"
+          i=0; first_nonzero=0
+          for mode in default nonconcurrent nonconcurrent default; do
+            i=$(( i + 1 )); rc=0
+            if [[ "$mode" == default ]]; then
+              env -u DOTNET_gcConcurrent -u COMPlus_gcConcurrent dotnet "${args[@]}" > "$RUNNER_TEMP/needle104-$i.log" 2>&1 || rc=$?
+            else
+              env -u COMPlus_gcConcurrent DOTNET_gcConcurrent=0 dotnet "${args[@]}" > "$RUNNER_TEMP/needle104-$i.log" 2>&1 || rc=$?
+            fi
+            printf '%s %s %s\n' "$i" "$mode" "$rc" >> "$out/exits.txt"
+            if (( rc != 0 && first_nonzero == 0 )); then first_nonzero=$rc; fi
+          done
           integrity=0; audit=0
           shasum -a 256 -c "$out/assemblies.sha256" || integrity=1
-          git diff --quiet || integrity=1
-          python3 - "$RUNNER_TEMP" "$out" "$source_line" "$normal" "$isolated" "$integrity" <<'PY' || audit=$?
+          git diff --quiet HEAD -- || integrity=1
+          python3 - "$RUNNER_TEMP" "$out" "$source_line" "$integrity" <<'PYTHON' || audit=$?
           import json, pathlib, re, sys
-          temp, out = map(pathlib.Path, sys.argv[1:3])
-          line, normal_status, isolated_status, integrity = map(int, sys.argv[3:])
-          statuses = [normal_status, isolated_status]
-          target = 'Needle.Tests.TriggerTests.WarmNet10TriggerAllocatesNothing'
-          modes = ['default', 'nonconcurrent']
-          result = {}
-          for mode, status in zip(modes, statuses):
-              log = (temp / f'needle104-{mode}.log').read_text(encoding='utf-8', errors='replace')
+
+          def classify(log, status, line):
+              target = 'Needle.Tests.TriggerTests.WarmNet10TriggerAllocatesNothing'
               runtime = re.findall(r'VSTest Adapter[^\n]*\(64-bit \.NET ([0-9.]+)\)', log)
               counts = {k: re.findall(rf'(?m)^\s*{k}:\s*(\d+)\s*$', log) for k in ('Total tests', 'Passed', 'Failed', 'Skipped')}
               counts = {k: int(v[0]) if len(v)==1 else (0 if not v else -1) for k,v in counts.items()}
               rows = list(re.finditer(r'(?m)^  (Passed|Failed|Skipped) (.+?) \[[^\]\n]+\]\s*$', log))
-              named = [(i, m) for i,m in enumerate(rows) if m[2] == target]
+              named = [(i,m) for i,m in enumerate(rows) if m[2] == target]
               verdict, value = 'unverified', None
-              if len(runtime) == 1 and runtime[0] == '10.0.16' and len(named) == 1 and counts['Total tests'] == 879:
-                  i, m = named[0]
-                  end = rows[i+1].start() if i+1 < len(rows) else len(log)
-                  block = log[m.end():end]
+              if runtime == ['10.0.16'] and len(named) == 1 and counts['Total tests'] == 879 and counts['Skipped'] == 0:
+                  i,m = named[0]
+                  block = log[m.end():rows[i+1].start() if i+1 < len(rows) else len(log)]
                   values = re.findall(r'(?m)^\s*Actual:\s*([1-9][0-9]{0,18})\s*$', block)
                   location = bool(re.search(rf'(?m)at Needle[.]Tests[.]TriggerTests[.]AssertWarmMatchAllocatesNothing[(].*TriggerTests[.]cs:line {line}\s*$', block))
-                  if status != 0 and m[1] == 'Failed' and re.search(r'(?m)^\s*Expected:\s*0\s*$', block) and len(values) == 1 and location:
-                      verdict, value = 'target_zero_assertion_failed', int(values[0])
-                  elif status == 0 and m[1] == 'Passed' and counts['Passed'] == 879 and counts['Failed'] == counts['Skipped'] == 0:
+                  if status == 1 and m[1] == 'Failed' and counts['Failed'] == 1 and counts['Passed'] == 878 and re.search(r'(?m)^\s*Expected:\s*0\s*$', block) and len(values) == 1 and location:
+                      verdict,value = 'target_zero_assertion_failed',int(values[0])
+                  elif status == 0 and m[1] == 'Passed' and counts['Passed'] == 879 and counts['Failed'] == 0:
                       verdict = 'passed'
-              result[mode] = dict(exit=status, runtime=runtime, counts=counts, target=verdict, bytes=value)
-          first, control = [result[k]['target'] for k in modes]
-          if integrity:
-              conclusion = 'Blocked: tracked source or executable identity changed during the pair'
-          elif first == 'target_zero_assertion_failed' and control == 'passed':
-              conclusion = 'GC-setting-sensitive reproduction; not proof of the exact allocating object'
-          elif first == control == 'target_zero_assertion_failed':
-              conclusion = 'Target failed with both GC settings'
-          elif first == 'target_zero_assertion_failed':
-              conclusion = 'Target reproduced; the nonconcurrent control was unverified or unrelated'
-          elif first == 'passed':
-              conclusion = 'Inconclusive: ordinary run did not reproduce; do not rerun until green'
+              return dict(exit=status,runtime=runtime,counts=counts,target=verdict,bytes=value)
+
+          def self_test():
+              mock = ('VSTest Adapter v3 (64-bit .NET 10.0.16)\n'
+                      '  Failed Needle.Tests.TriggerTests.WarmNet10TriggerAllocatesNothing [2 ms]\n'
+                      '  Expected: 0\n  Actual: 7272\n'
+                      '  at Needle.Tests.TriggerTests.AssertWarmMatchAllocatesNothing(String x) in /work/TriggerTests.cs:line 555\n'
+                      'Total tests: 879\nPassed: 878\nFailed: 1\n')
+              assert classify(mock,1,555)['bytes'] == 7272
+              assert classify(mock.replace('line 555','line 556'),1,555)['bytes'] is None
+              assert classify(mock.replace('Failed: 1','Failed: 2'),1,555)['bytes'] is None
+              assert classify(mock,2,555)['bytes'] is None
+              print('PASS: planted wrong location, unrelated second failure and unexpected exit rejected')
+
+          if sys.argv[1:] == ['--self-test']:
+              self_test()
+              sys.exit(0)
+          self_test()
+          temp,out = map(pathlib.Path,sys.argv[1:3])
+          line,integrity = map(int,sys.argv[3:])
+          order = ['default','nonconcurrent','nonconcurrent','default']
+          trial_rows = [l.split() for l in (out/'exits.txt').read_text().splitlines()]
+          assert [mode for _,mode,_ in trial_rows] == order
+          assert [int(i) for i,_,_ in trial_rows] == [1,2,3,4]
+          trials=[]
+          for i,mode,status in trial_rows:
+              log=(temp/f'needle104-{i}.log').read_text(encoding='utf-8',errors='replace')
+              trials.append(dict(index=int(i),mode=mode,**classify(log,int(status),line)))
+          ordinary=[t['target'] for t in trials if t['mode']=='default']
+          control=[t['target'] for t in trials if t['mode']=='nonconcurrent']
+          fail='target_zero_assertion_failed'
+          if integrity or any(t['target']=='unverified' for t in trials):
+              verdict='Blocked: tracked integrity or trial classification failed'
+          elif fail not in ordinary:
+              verdict='Inconclusive: no ordinary failure in the predeclared trials; do not rerun until green'
+          elif ordinary==[fail,fail] and control==['passed','passed']:
+              verdict='GC-setting-sensitive in four bounded trials; cause remains unknown'
+          elif fail in control:
+              verdict='Ordinary target reproduced and nonconcurrent also failed'
           else:
-              conclusion = 'Blocked: original run came back with an unverified or unrelated result'
-          result['source_and_binary_identity_unchanged'] = not integrity
-          result['classification'] = conclusion
-          (out / 'paired.json').write_text(json.dumps(result, indent=2) + '\n')
-          print(json.dumps(result, indent=2))
-          PY
+              verdict='Ordinary target reproduced once; cause not established'
+          result=dict(source_and_binary_identity_unchanged=not integrity,trials=trials,classification=verdict)
+          (out/'paired.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result,indent=2))
+          if integrity or any(t['target']=='unverified' for t in trials):
+              sys.exit(1)
+          PYTHON
           if [[ -f "$out/paired.json" ]]; then cat "$out/paired.json" >> "$GITHUB_STEP_SUMMARY" || :; fi
-          if (( normal != 0 )); then exit "$normal"; fi
-          if (( isolated != 0 )); then exit "$isolated"; fi
+          if (( first_nonzero != 0 )); then exit "$first_nonzero"; fi
           if (( audit != 0 || integrity != 0 )); then exit 1; fi
-          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not all(d[k]["target"] == "passed" for k in ("default","nonconcurrent")))' "$out/paired.json"
-      - name: Repeat the published synthetic meter controls on this runner
-        if: always() && !cancelled()
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/needle104-receipt"
-          [[ -f "$out/paired.json" ]] || exit 0
-          [[ "$(git -C meter-reference rev-parse HEAD:tools/diagnostics/MacAllocationMeter.cs)" == 65e4872dc78635d5eb79947ab15a0e424f26203b ]]
-          meter="$RUNNER_TEMP/needle104-meter"
-          mkdir "$meter"
-          cp meter-reference/tools/diagnostics/MacAllocationMeter.cs "$meter/Program.cs"
-          printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion><RollForward>Disable</RollForward><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><TieredCompilation>false</TieredCompilation><TieredPGO>false</TieredPGO></PropertyGroup></Project>' > "$meter/Meter.csproj"
-          dotnet build "$meter/Meter.csproj" -c Release
-          dll="$meter/bin/Release/net10.0/Meter.dll"
-          env -u DOTNET_gcConcurrent -u COMPlus_gcConcurrent dotnet "$dll" normal | tee "$out/meter.txt"
-          env -u COMPlus_gcConcurrent DOTNET_gcConcurrent=0 dotnet "$dll" nonconcurrent | tee -a "$out/meter.txt"
-          [[ "$(grep -c '^meter=.* controls=1$' "$out/meter.txt")" == 2 ]]
-          cat "$out/meter.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && !cancelled()
         with:
