@@ -1,0 +1,138 @@
+name: Native Windows trigger evidence
+on:
+  push:
+    branches: [dot/windows-trigger-evidence]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_UI_LANGUAGE: en-US
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+  NEEDLE_LATENCY_GATES: '0'
+jobs:
+  prepare:
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/dot/windows-trigger-evidence' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      manifest: ${{ steps.fixture.outputs.manifest }}
+    env:
+      OPENBLAS_CORETYPE: Sandybridge
+      OPENBLAS_NUM_THREADS: '1'
+      NPY_DISABLE_CPU_FEATURES: X86_V4 AVX512_ICL AVX512_SPR
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the approved source and prepare original public fixtures
+        id: fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=535b3c5e4c6d14fb08c8dd727ed1eeac04b7bfde
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^1)" == "$base" ]]
+          [[ "$(git diff --name-only "$base" HEAD)" == .github/workflows/owned-windows-trigger.yml ]]
+          python3.12 -m venv "$RUNNER_TEMP/needle-trigger-py"
+          py="$RUNNER_TEMP/needle-trigger-py/bin/python"
+          "$py" -m pip install --only-binary=:all: numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0
+          bash tools/fetch.sh
+          bash tools/fetch.sh --verify
+          "$py" tools/golden.py 40
+          "$py" tools/golden_confidence.py
+          "$py" tools/golden_whistle.py
+          bundle="$RUNNER_TEMP/needle-trigger-fixture"
+          mkdir "$bundle"
+          mv ref "$bundle/ref"
+          cd "$bundle"
+          test -s ref/golden/golden.json && test -s ref/golden/case0/logits.bin && test -s ref/golden/case0/confidence.txt && test -s ref/golden/case0/pooled.bin
+          [[ -z "$(find ref -type l -print -quit)" ]]
+          find ref -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum --binary > files.sha256
+          test -s files.sha256
+          echo "manifest=$(sha256sum files.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pinned-trigger-fixtures-${{ github.sha }}
+          path: ${{ runner.temp }}/needle-trigger-fixture
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+  native:
+    needs: prepare
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/dot/windows-trigger-evidence' && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the exact head and use only the preinstalled x64 Windows SDK and offline package cache
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == X64 && "$(uname -s)" == MINGW* ]]
+          base=535b3c5e4c6d14fb08c8dd727ed1eeac04b7bfde
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^1)" == "$base" ]]
+          [[ "$(git diff --name-only "$base" HEAD)" == .github/workflows/owned-windows-trigger.yml ]]
+          [[ "$(dotnet --version | tr -d '\r')" == 10.* ]] || { echo 'BLOCKED: select an existing .NET 10 SDK'; exit 1; }
+          cache="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //;s/\r$//')"
+          test -d "$(cygpath -u "$cache")"
+          scratch="$(cygpath -u "$RUNNER_TEMP")/needle-trigger-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$scratch/empty-feed"
+          printf '%s\n' '<configuration><packageSources><clear/><add key="offline" value="empty-feed"/></packageSources></configuration>' > "$scratch/NuGet.Config"
+          dotnet restore tests/Needle.Tests/Needle.Tests.csproj --configfile "$(cygpath -w "$scratch/NuGet.Config")" --packages "$cache"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: pinned-trigger-fixtures-${{ github.sha }}
+          path: ${{ runner.temp }}/needle-trigger-${{ github.run_id }}-${{ github.run_attempt }}/input
+      - name: Verify all fixture bytes before placing them in this checkout
+        env:
+          EXPECTED_MANIFEST: ${{ needs.prepare.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          scratch="$(cygpath -u "$RUNNER_TEMP")/needle-trigger-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          (
+            cd "$scratch/input"
+            [[ "$EXPECTED_MANIFEST" =~ ^[a-f0-9]{64}$ && "$(sha256sum files.sha256 | cut -d' ' -f1)" == "$EXPECTED_MANIFEST" ]]
+            [[ -z "$(find ref -type l -print -quit)" ]]
+            find ref -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum --binary > "$scratch/actual.sha256"
+            cmp files.sha256 "$scratch/actual.sha256"
+          )
+          [[ ! -e ref && ! -L ref ]]
+          mv "$scratch/input/ref" ref
+          printf '%s\n' "$GITHUB_SHA" > "$scratch/owns-ref"
+          NEEDLE_REF_DIR="$PWD/ref" bash tools/fetch.sh --verify
+      - name: Run the original Windows unit shard once; preserve its first result
+        run: |
+          set -euo pipefail
+          filter="$(sed -n "s/^ *unit) echo 'FILTER=\([^']*\)'.*/\1/p" .github/workflows/ci.yml)"
+          [[ "$(printf %s "$filter" | sha256sum | cut -d' ' -f1)" == 621b5d26fdab8e48ef8c3fa3fbcc17f9a3e88a66fdd59d64d7a9d50dc47d0a06 ]]
+          scratch="$(cygpath -u "$RUNNER_TEMP")/needle-trigger-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          log="$scratch/unit.log"
+          dotnet run -c Release --no-restore --project src/Needle.Cli -- cpu
+          baseline=0
+          dotnet test tests/Needle.Tests -c Release --no-restore --filter "$filter" --logger 'console;verbosity=normal' -- xUnit.ParallelizeTestCollections=false > "$log" 2>&1 || baseline=$?
+          if (( baseline != 0 )); then
+            echo "Original Windows unit shard exited $baseline; later diagnostics cannot change this result." >> "$GITHUB_STEP_SUMMARY"
+            bash tools/diagnose-trigger-allocation.sh "$log" "$filter" || :
+            exit "$baseline"
+          fi
+          [[ "$(grep -Ec '^[[:space:]]*Total tests: 872[[:space:]]*$' "$log" || :)" == 1 ]]
+          [[ "$(grep -Ec '^[[:space:]]*Passed: 872[[:space:]]*$' "$log" || :)" == 1 ]]
+          [[ "$(grep -Ec '^[[:space:]]*Passed Needle[.]Tests[.]TriggerTests[.]WarmNet10TriggerAllocatesNothing \[' "$log" || :)" == 1 ]]
+          echo "Native Windows SDK $GITHUB_SHA: 872/872; original zero-byte trigger assertion passed. No reproduction or allocator fix claimed." >> "$GITHUB_STEP_SUMMARY"
+      - name: Return this run's fixture copy to runner temp
+        if: always()
+        run: |
+          set -euo pipefail
+          scratch="$(cygpath -u "$RUNNER_TEMP")/needle-trigger-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ -f "$scratch/owns-ref" && "$(cat "$scratch/owns-ref")" == "$GITHUB_SHA" && -d ref && ! -L ref ]]; then
+            mv ref "$scratch/used-ref"
+          fi
