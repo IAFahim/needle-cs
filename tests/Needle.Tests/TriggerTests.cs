@@ -66,9 +66,34 @@ public sealed unsafe class TriggerTests
             missing += match("wake me at 7"u8);
         }
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (allocated != 0) ReportWarmMatchAllocation(match, allocated);
         Assert.Equal(0L, allocated);
         Assert.Equal(10_000UL, matching);
         Assert.Equal(0UL, missing);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void ReportWarmMatchAllocation(MatchTrigger match, long allocated)
+    {
+        try
+        {
+            var target = match.Target;
+            var patterns = target?.GetType().GetField("patterns", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.GetValue(target) as Array;
+            var pattern = patterns is { Length: 1 } ? patterns.GetValue(0) : null;
+            var route = pattern?.GetType().GetProperty("Nfa")?.GetValue(pattern) is not null ? "nfa"
+                : pattern?.GetType().GetProperty("Fallback")?.GetValue(pattern) is not null ? "fallback" : "unknown";
+            var targetFramework = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>(
+                match.Method.Module.Assembly)?.FrameworkName switch
+            {
+                ".NETCoreApp,Version=v10.0" => "net10.0",
+                ".NETStandard,Version=v2.1" => "netstandard2.1",
+                _ => "unknown",
+            };
+            Console.Error.WriteLine($"trigger-allocation bytes={allocated} target={targetFramework} route={route} runtime={Environment.Version} " +
+                $"threadPool={System.Threading.Thread.CurrentThread.IsThreadPoolThread} syncContext={System.Threading.SynchronizationContext.Current is not null}");
+        }
+        catch (Exception) { }
     }
 
     static MatchTrigger CreateMatcher(string tools, TriggerLoadContext? context = null)
