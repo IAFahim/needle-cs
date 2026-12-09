@@ -2,24 +2,20 @@
 
 [![CI](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml/badge.svg)](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml)
 
-Zero-allocation, unsafe C# inference engine for [Needle 3](https://huggingface.co/Cactus-Compute/needle3) (tool calling, extraction, retrieval, embeddings) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) (speech-to-text).
+Local C# inference engine with allocation-free hot-path APIs for [Needle 3](https://huggingface.co/Cactus-Compute/needle3) (tool calling, extraction, retrieval, embeddings) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) (speech-to-text).
 
 Reads `.cact` model files directly in place with AVX2, ARM64 NEON (SDOT with a widening fallback for CPUs without FEAT_DotProd), and portable scalar backends, selected at runtime per core. Supports NativeAOT, standard .NET (`net10.0`), `netstandard2.1`, and Unity/Burst.
 
-## Status
+## Status and upstream compatibility
 
-Early but usable for a showcase: everything below works on Linux x64 today and is covered by 660 passing tests (Linux x64, AVX2 and scalar).
+[Needle 3](https://huggingface.co/Cactus-Compute/needle3) is the model. [Cactus 4.x](https://github.com/cactus-compute/cactus) is the upstream runtime family. The [4.x behavior and API port](https://github.com/IAFahim/needle-cs/pull/78) is on `master`; it does not require upgrading the weights or installing the Cactus Python package for C# inference. This is a C# implementation of selected runtime behavior, not a drop-in replacement for the Python package or the `cactus_*` C ABI.
 
-| Area | State |
+| Area | What is available |
 |---|---|
-| Tool calling, extraction, embeddings, voice to tool call | Working, golden-parity tested against a numpy reference |
-| Loading models | Portable file mapping (`Model.Open`), `FromBytes`, `FromMemory`, `FromStream`. Verified on Linux; Windows and macOS code exists but has not been run |
-| Threading | `ThreadPolicy` presets, the library never pins your calling thread, workers park when idle, `Pause`/`Resume` |
-| Speed | Faster than the upstream native engine on the reference VM (73-84 ms vs 95-129 ms per call, 4 threads). A further 3x is planned, see below |
-| Per-call allocations | About 6 KB of managed allocations per call today. Zero-allocation API and typed C# calls are planned |
-| Voice | Whistle transcription matches the upstream library on record, test and hotword; long25 keeps the queen passage but differs by one short phrase (issue #38). Beam search is on by default (`BeamWidth = 3`) on every path, including the allocation-free `TranscribeUtf8`, `PushToTalk`, `VoiceStream`, `VoiceSession` and `VoiceHost`; `BeamWidth = 1` gives faster greedy decoding. One `Whistle` instance runs one call at a time and throws if a second thread overlaps it |
-| Evaluating tool sets | `needle eval` with 208 game prompts, see below |
-| Unity | Package with a plain `MonoBehaviour` sample (Squad commander) and an Entities `ISystem` sample, see below |
+| Tool calls | Triggers, argument repair, grounding checks, and confidence-based refusal. The [4.x API guide](docs/design/native-api-4x.md#11-what-is-built-phases-1-to-3-and-speech-from-phase-4) covers `NeedleModel`, `NeedleAgent`, generated `[Tools]` interfaces, and streamed turns. |
+| Allocation | The struct-handle APIs offer allocation-free warm paths; the object-returning examples below are a separate convenience API. See the allocation gates under Benchmarks rather than assuming every path allocates nothing. |
+| Platforms | The [.NET CI matrix](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml) exercises Linux, Windows, and macOS. [Unity CI](https://github.com/IAFahim/needle-cs/actions/workflows/unity.yml) is a separate gate. |
+| Speech | Whistle supports transcription, streaming, and voice-to-tool calls. [Known beam-search variance](https://github.com/IAFahim/needle-cs/issues/85) remains open; text acceptance scores are not evidence of speech parity. |
 
 The roadmap lives in [plan.md](plan.md), and every work item is a GitHub issue. Start at the tracking issue [#31](https://github.com/IAFahim/needle-cs/issues/31).
 
@@ -151,6 +147,12 @@ var voiceCall = voice.Complete(pcm);
 
 ## Performance
 
+The [4.x acceptance run](https://github.com/IAFahim/needle-cs/actions/runs/46012876375) tested six tool-call suites: needle-cs scored 180/192 on both Linux x64 and ARM64; the pinned upstream engine scored 177/192 on x64 and 176/192 on ARM64. This was a tool-call comparison, not blanket parity.
+
+The [matching 4.x benchmark](https://github.com/IAFahim/needle-cs/actions/runs/46012876089) used pinned `libcactus` 4.1.0. On the four-thread game workload, best-of-five wall time was 51.7 vs 114.2 ms on x64 and 79.2 vs 85.1 ms on ARM64 (needle-cs vs upstream). These are results from that run, not measurements against newer 4.x releases or a Unity performance promise.
+
+### Historical 3.3.3 baseline
+
 Measured on a 4-core Sapphire Rapids VM, NativeAOT, 4 threads, "what's it like in Lagos right now?" with the three-tool test set:
 
 | Engine | Per call | Decode |
@@ -186,14 +188,14 @@ python3 tools/golden.py               # about 15 CPU minutes
 python3 tools/golden_confidence.py    # needs the output of golden.py; takes seconds
 python3 tools/golden_whistle.py       # Whistle stage goldens; soxr resamples the 48 kHz clips; takes seconds
 
-# 3. Run the 660 tests (under a minute)
+# 3. Run the test suite
 dotnet test tests/Needle.Tests -c Release
 NEEDLE_SCALAR=1 dotnet test tests/Needle.Tests -c Release
 ```
 
 The greedy decode budget is `DECODE_BUDGET` in `tools/golden.py` (`python3 tools/golden.py 64` overrides it). The script records the budget it used in `ref/golden/golden.json` and `ParityTests.GenerationMatchesReferenceGreedyDecode` decodes exactly that many tokens, so the fixture and the test cannot drift. It also records the SHA-256 of the model it used, and the tests fail with "fixtures were generated from a different model" if the loaded model differs. To adopt a newer upstream model on purpose, follow "Refreshing the upstream model" in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The Whistle stage goldens come from a second numpy reference, `tools/golden_whistle.py`. It reads `whistle.cact` and the clips in `ref/audio`, and writes the log-mel features, stem output, encoder layers, encoder output, cross-attention memory and the first decoder logits to `ref/golden/whistle/<clip>/`. `WhistleStageTests` compares the C# stages against them. It needs `pip install numpy sentencepiece soxr` (soxr resamples the 48 kHz clips) and takes seconds. Whistle decodes with beam search (width 3, mean log-probability), which matches the upstream library on all four clips.
+The Whistle stage goldens come from a second numpy reference, `tools/golden_whistle.py`. It reads `whistle.cact` and the clips in `ref/audio`, and writes the log-mel features, stem output, encoder layers, encoder output, cross-attention memory and the first decoder logits to `ref/golden/whistle/<clip>/`. `WhistleStageTests` compares the C# stages against them. It needs `pip install numpy sentencepiece soxr` (soxr resamples the 48 kHz clips) and takes seconds. These fixtures check encoder and decoder stages, not identical transcripts across engines. See [#38](https://github.com/IAFahim/needle-cs/issues/38) and [#85](https://github.com/IAFahim/needle-cs/issues/85) for known transcript differences and beam-search variance.
 
 ```bash
 python3 tools/golden_whistle.py
@@ -224,7 +226,7 @@ The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and pla
 - **Source code:** [Apache License 2.0](LICENSE).
 - **Model weights are not in this repository.** `needle3.cact` and `whistle.cact` come from the [Needle 3](https://huggingface.co/Cactus-Compute/needle3) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) Hugging Face repositories, whose model cards declare `license: apache-2.0`. `tools/fetch.sh` downloads them into `ref/`, which is git-ignored. Machines that cannot reach Hugging Face can take the same bytes from the [models-2026-12-07](https://github.com/IAFahim/needle-cs/releases/tag/models-2026-12-07) release and check them against `tools/ref.lock`.
 - **Game builds that ship the weights** must comply with the Apache License 2.0 for those files: include its license text and keep the attribution notices. Credits are in [NOTICE](NOTICE).
-- **The upstream wheel and `libneedle3.so`** that `tools/fetch.sh` downloads are for local benchmarking only. Never commit or ship them.
+- **Upstream reference engines are for comparisons only.** `tools/fetch.sh` fetches the legacy 3.3.3 wheel for the old baseline; `tools/fetch.sh --engine4` fetches the 4.x comparator pinned in [`tools/ref.lock`](tools/ref.lock). Neither is required by the C# runtime. Do not commit or ship the downloaded binaries with needle-cs.
 - **Clean-room:** no code from [`cactus-compute/engine`](https://github.com/cactus-compute/engine), which has a custom non-Apache license, may be used here. Details are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Loading models on mobile and consoles
