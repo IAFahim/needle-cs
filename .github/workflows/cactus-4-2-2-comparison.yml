@@ -1,0 +1,145 @@
+name: Compare pinned Cactus engines
+on:
+  push:
+    branches: [dot/compare-cactus-4-2-2]
+    paths: ['.github/workflows/cactus-4-2-2-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && !github.event.deleted
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 50
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      CACTUS_TELEMETRY: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.404'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify source and fetch both isolated comparators
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=480f91d84b9dceefefe4a3e0313a9b5b58c00dda
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git diff --name-status "$base" HEAD)" == $'A\t.github/workflows/cactus-4-2-2-comparison.yml' ]]
+          case "$RUNNER_ARCH" in
+            X64) tag=manylinux2014_x86_64 ;;
+            ARM64) tag=manylinux2014_aarch64 ;;
+            *) exit 1 ;;
+          esac
+          bash tools/fetch.sh
+          bash tools/fetch.sh --verify
+          bash tools/fetch.sh --engine4 "$tag"
+          new="$RUNNER_TEMP/cactus-4.2.2"
+          mkdir -p "$new" results
+          awk '!($2=="engine4" && ($1=="revision" || $1=="manifest"))' tools/ref.lock > "$new/ref.lock"
+          cat >> "$new/ref.lock" <<'PINS'
+          revision engine4 7a7cdaecce37d83bea9060a1b8be81daba02c00c
+          manifest engine4 4.2.2 bf121e6c66e933b0a310d39e36606509aff1e1aa4ff63aa7544683ee32b5e1a7
+          PINS
+          NEEDLE_REF_LOCK="$new/ref.lock" NEEDLE_REF_DIR="$new" bash tools/fetch.sh --engine4 "$tag"
+          {
+            printf 'C# source: %s\nArchitecture: %s\n' "$base" "$RUNNER_ARCH"
+            sha256sum ref/hf/needle3.cact ref/native4/manifest.json "$new/native4/manifest.json" ref/native4/libcactus.so "$new/native4/libcactus.so"
+            dotnet --version
+            lscpu | awk '/^Model name:/ && !seen++'
+          } | tee results/environment.txt
+      - name: Publish and compare the same 192 text cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish src/Needle.Cli -c Release -o out/aot
+          date_fact='2026-11-26 Thu 09:30'
+          model=ref/hf/needle3.cact
+          new="$RUNNER_TEMP/cactus-4.2.2"
+          run_eval() {
+            local code=0
+            "$@" || code=$?
+            [[ "$code" == 0 || "$code" == 1 ]]
+          }
+          run_eval out/aot/needle eval "$model" --suite all --threads 4 --date "$date_fact" --json results/needle-cs.json
+          run_eval python3 tools/eval_native.py "$PWD/ref/native4/libcactus.so" "$model" --suite all --threads 4 --date "$date_fact" --json results/cactus-4.1.0.json
+          run_eval python3 tools/eval_native.py "$new/native4/libcactus.so" "$model" --suite all --threads 4 --date "$date_fact" --json results/cactus-4.2.2.json
+          PYTHONPATH=tools python3 - <<'PY' | tee results/transitions.md
+          import json
+          from pathlib import Path
+          from eval_rule import render_table
+
+          labels = ("needle-cs", "cactus-4.1.0", "cactus-4.2.2")
+          reports = []
+          cases = []
+          for label in labels:
+              path = Path("results", label + ".json")
+              r = json.loads(path.read_text())
+              if r["threads"] != 4 or r["date"] != "2026-11-26 Thu 09:30" or r["min_confidence"] != 0:
+                  raise ValueError("Unexpected evaluation settings: " + label)
+              if len(r["suites"]) != 6 or any(len(s["cases"]) != 32 for s in r["suites"]):
+                  raise ValueError("Incomplete suite: " + label)
+              keyed = [(s["suite"], c["query"], c["want"], c["critical"], c) for s in r["suites"] for c in s["cases"]]
+              if len({(a,b) for a,b,_,_,_ in keyed}) != 192 or any(c.get("engine_failed") for *_, c in keyed):
+                  raise ValueError("Engine failed or repeated cases: " + label)
+              if cases and [k[:4] for k in keyed] != [k[:4] for k in cases[0]]:
+                  raise ValueError("Evaluation cases changed")
+              if r["overall"]["n"] != 192 or sum(row[-1]["ok"] for row in keyed) != r["overall"]["passed"]:
+                  raise ValueError("Invalid totals")
+              r["engine"] = label
+              path.write_text(json.dumps(r, indent=1) + "\n")
+              reports.append(r)
+              cases.append(keyed)
+          print(render_table(reports))
+          for left, right in ((0, 1), (0, 2), (1, 2)):
+              pairs = [(a[-1]["ok"], b[-1]["ok"]) for a,b in zip(cases[left], cases[right])]
+              print(f"{labels[left]} → {labels[right]}: {pairs.count((False, True))} improved, {pairs.count((True, False))} regressed.")
+          PY
+          for pair in 'needle-cs cactus-4.1.0' 'needle-cs cactus-4.2.2' 'cactus-4.1.0 cactus-4.2.2'; do
+            read -r left right <<< "$pair"
+            python3 tools/eval_compare.py "results/$left.json" "results/$right.json" --out "results/$left-vs-$right.md"
+          done
+          cat results/transitions.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Interleave the four-thread latency comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          new="$RUNNER_TEMP/cactus-4.2.2"
+          python3 tools/bench_engines.py --rounds 5 --detail-threads 4 --json results/bench.json --title 'Four threads, same model and tools, no date fact' \
+            --engine "Cactus 4.1.0" "python3 tools/native_bench.py ref/native4 ref/hf/needle3.cact tools/tools.json --json --reps 3 --threads 4 --probe-tokens" \
+            --engine "Cactus 4.2.2" "python3 tools/native_bench.py $new/native4 ref/hf/needle3.cact tools/tools.json --json --reps 3 --threads 4 --probe-tokens" \
+            --engine "needle-cs" "out/aot/needle bench-e2e ref/hf/needle3.cact tools/tools.json --threads 4 --reps 3 --json" | tee results/bench.md
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path("results/bench.json").read_text())
+          if set(data) != {"Cactus 4.1.0", "Cactus 4.2.2", "needle-cs"}:
+              raise ValueError("Missing benchmark engine")
+          common = set(data["needle-cs"])
+          if not common or any(set(v) != common for v in data.values()):
+              raise ValueError("Benchmark workloads not aligned")
+          for engine, rows in data.items():
+              for key, row in rows.items():
+                  times = row["metrics"]["total_ms"]
+                  if row["failures"] or len(times) != 5 or any(t <= 0 for t in times):
+                      raise ValueError(f"Invalid benchmark receipt: {engine} {key}")
+          PY
+          cat results/bench.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cactus-comparison-${{ matrix.os }}
+          path: results/
+          if-no-files-found: error
