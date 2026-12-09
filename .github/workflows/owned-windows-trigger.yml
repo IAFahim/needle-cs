@@ -26,17 +26,30 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
-      - name: Verify the approved source and prepare original public fixtures
-        id: fixture
+      - name: Verify exact ancestry and the approved source
         shell: bash
         run: |
           set -euo pipefail
           base=535b3c5e4c6d14fb08c8dd727ed1eeac04b7bfde
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^1)" == "$base" ]]
-          [[ "$(git diff --name-only "$base" HEAD)" == .github/workflows/owned-windows-trigger.yml ]]
-          python3.12 -m venv "$RUNNER_TEMP/needle-trigger-py"
+          first=52323d334d7bab67c3b030095898ef8a6dc1c42c
+          path=.github/workflows/owned-windows-trigger.yml
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $first" ]]
+          [[ "$(git rev-list --parents -n 1 "$first")" == "$first $base" ]]
+          git merge-base --is-ancestor "$base" HEAD
+          [[ "$(git rev-parse "$first:$path")" == 1901bd467f7720d1d3f980845e1fa2e42eca0331 ]]
+          [[ "$(git diff --name-status "$base" HEAD)" == $'A\t'"$path" ]]
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare original public fixtures
+        id: fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
+          python -m venv "$RUNNER_TEMP/needle-trigger-py"
           py="$RUNNER_TEMP/needle-trigger-py/bin/python"
           "$py" -m pip install --only-binary=:all: numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0
           bash tools/fetch.sh
@@ -72,15 +85,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Check the exact head and use only the preinstalled x64 Windows SDK and offline package cache
         run: |
           set -euo pipefail
           [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == X64 && "$(uname -s)" == MINGW* ]]
           base=535b3c5e4c6d14fb08c8dd727ed1eeac04b7bfde
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^1)" == "$base" ]]
-          [[ "$(git diff --name-only "$base" HEAD)" == .github/workflows/owned-windows-trigger.yml ]]
+          first=52323d334d7bab67c3b030095898ef8a6dc1c42c
+          path=.github/workflows/owned-windows-trigger.yml
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $first" ]]
+          [[ "$(git rev-list --parents -n 1 "$first")" == "$first $base" ]]
+          git merge-base --is-ancestor "$base" HEAD
+          [[ "$(git rev-parse "$first:$path")" == 1901bd467f7720d1d3f980845e1fa2e42eca0331 ]]
+          [[ "$(git diff --name-status "$base" HEAD)" == $'A\t'"$path" ]]
           [[ "$(dotnet --version | tr -d '\r')" == 10.* ]] || { echo 'BLOCKED: select an existing .NET 10 SDK'; exit 1; }
           cache="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //;s/\r$//')"
           test -d "$(cygpath -u "$cache")"
