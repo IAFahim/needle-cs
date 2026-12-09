@@ -162,7 +162,7 @@ These totals hide different failing cases. Needle-CS passed 2 of 6 complete suit
 
 The [4.x acceptance run](https://github.com/IAFahim/needle-cs/actions/runs/46012876375) tested six tool-call suites: needle-cs scored 180/192 on both Linux x64 and ARM64; the pinned upstream engine scored 177/192 on x64 and 176/192 on ARM64. This was a tool-call comparison, not blanket parity.
 
-The [matching 4.x benchmark](https://github.com/IAFahim/needle-cs/actions/runs/46012876089) used pinned `libcactus` 4.1.0. On the four-thread game workload, best-of-five wall time was 51.7 vs 114.2 ms on x64 and 79.2 vs 85.1 ms on ARM64 (needle-cs vs upstream). These are results from that run, not measurements against newer 4.x releases or a Unity performance promise.
+The [historical 4.1.0 timing run](https://github.com/IAFahim/needle-cs/actions/runs/46012876089) used pinned `libcactus` 4.1.0. For the four-thread game workload, the mean of each completed prompt’s best of five was 51.7 vs 114.2 ms on x64 and 79.2 vs 85.1 ms on ARM64 (needle-cs vs upstream). On both hosts, 0 of 10 game prompts met the all-engine same-calls and same-token-count rule. These raw same-input timings are not matched-work speedups or Unity measurements.
 
 ### Historical 3.3.3 baseline
 
