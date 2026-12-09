@@ -1,0 +1,65 @@
+name: Native Windows startup wake
+on:
+  push:
+    branches: [dot/initialize-host-wake]
+permissions:
+  contents: read
+jobs:
+  wake:
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/dot/initialize-host-wake' && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check exact reviewed code and use the existing Windows SDK and NuGet cache
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'ed149cbb46d140aba7be2f3bdb5c8b28dd72fc4e'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse 'HEAD^1') -ne $base) { throw 'Not the reviewed #95 parent and pushed head' }
+          $changed = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -ne '.github/workflows/owned-windows-wake.yml') { throw 'Unexpected source delta' }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::Is64BitProcess) { throw 'Windows x64 required' }
+          if ((dotnet --version) -notmatch '^10[.]') { throw 'An already installed, selected .NET 10 SDK is required' }
+          $cache = ((dotnet nuget locals global-packages --list) -replace '^global-packages:\s*','').Trim()
+          if (-not (Test-Path -LiteralPath $cache -PathType Container)) { throw 'Existing NuGet package cache is required; no install attempted' }
+          $sandbox = Join-Path $env:RUNNER_TEMP "needle-wake-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $null = New-Item -Type Directory -Path (Join-Path $sandbox 'empty-feed') -Force
+          $config = Join-Path $sandbox 'NuGet.Config'
+          '<configuration><packageSources><clear/><add key="offline" value="empty-feed"/></packageSources></configuration>' | Set-Content -LiteralPath $config -Encoding UTF8
+          dotnet restore tests/Needle.Tests/Needle.Tests.csproj --configfile $config --packages $cache
+          if ($LASTEXITCODE -ne 0) { throw 'Offline restore failed; provision the existing runner package cache, not a weaker test' }
+      - name: Execute both real startup-wake regressions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @('Needle.Tests.StartupWakeChannelTests.RegistersArmsAndExercisesTheRealWakeBeforeStartingTheWorker','Needle.Tests.StartupWakeChannelTests.WakeCallsTheRegisteredTargetOnlyWhileArmed')
+          $filter = ($names | ForEach-Object { "FullyQualifiedName=$_" }) -join '|'
+          $out = Join-Path $env:RUNNER_TEMP "needle-wake-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          dotnet test tests/Needle.Tests/Needle.Tests.csproj -c Release --no-restore --filter $filter --results-directory $out --logger 'trx;LogFileName=wake.trx' -- xUnit.ParallelizeTestCollections=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$trx = Get-Content -LiteralPath (Join-Path $out 'wake.trx') -Raw
+          $rows = @($trx.TestRun.Results.UnitTestResult)
+          if ($trx.TestRun.ResultSummary.outcome -ne 'Completed' -or $rows.Count -ne 2) { throw 'Missing or incomplete test results' }
+          $ids = @($rows | ForEach-Object { [string]$_.testId })
+          if (@($rows | Where-Object { $_.outcome -ne 'Passed' }).Count -ne 0 -or @($ids | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0 -or @($ids | Sort-Object -Unique).Count -ne 2) { throw 'Expected two distinct nonempty passing result IDs' }
+          $accepted = @()
+          foreach ($name in $names) {
+            $defs = @($trx.TestRun.TestDefinitions.UnitTest | Where-Object { "$($_.TestMethod.className).$($_.TestMethod.name)" -eq $name })
+            if ($defs.Count -ne 1 -or -not $defs[0].id) { throw "Required definition missing: $name" }
+            $accepted += [string]$defs[0].id
+          }
+          if (@($accepted | Sort-Object -Unique).Count -ne 2 -or @(Compare-Object $ids $accepted).Count -ne 0) { throw 'Result IDs do not match both required methods exactly once' }
+          "Native Windows SDK: $env:GITHUB_SHA; both startup wake tests passed. Not a Unity Editor run." >> $env:GITHUB_STEP_SUMMARY
+          foreach ($name in $names) { "PASS: $name" >> $env:GITHUB_STEP_SUMMARY }
