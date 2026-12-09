@@ -244,7 +244,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
         this.model = model;
         this.options = options ?? new NeedleOptions();
         allTools = new ToolSet(toolsJson);
-        engine = new Engine(model, this.options.Context, 64, this.options.ResolvedThreading, null) { Pooling = true };
+        engine = new Engine(model, this.options.Context, 64, this.options.ResolvedThreading, null, this.options.PromptLookup) { Pooling = true };
         var vocabulary = model.GetVocabulary();
         tokenizer = new Tokenizer(vocabulary, TokenizerInputBytes);
         trie = new TokenTrie(vocabulary.Trie);
@@ -272,8 +272,8 @@ public sealed unsafe partial class NeedleSession : IDisposable
         responseClosing = Concatenate(new[] { ImEnd }, newline);
         inputBuffer = new byte[maxInputBytes + InputOverheadBytes];
         promptIds = new int[3 * (maxInputBytes + InputOverheadBytes) + 16];
-        specHistory = new int[contextCapacity];
-        specMasks = (uint*)Mem.Alloc((nuint)(MaxDraftTokens * maskWords) * 4);
+        specHistory = this.options.PromptLookup ? new int[contextCapacity] : Array.Empty<int>();
+        specMasks = this.options.PromptLookup ? (uint*)Mem.Alloc((nuint)(MaxDraftTokens * maskWords) * 4) : null;
         callText = new byte[Math.Max(1, this.options.MaxCallTokens) * MaxPieceBytes];
         callSpans = new CallSpan[Math.Max(1, this.options.MaxCallTokens)];
         keyScratch = new byte[Math.Max(MinKeyScratchBytes, allTools.Aliases.LongestPropertyAlias + 2)];
@@ -1374,7 +1374,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
     void EnsureEmbedder()
     {
         if (model.Confidence == null) throw new InvalidOperationException("the model has no confidence head");
-        embedder ??= new Engine(model, EmbedderContext, 64, options.ResolvedThreading, engine.SharedPool) { Pooling = true };
+        embedder ??= new Engine(model, EmbedderContext, 64, options.ResolvedThreading, engine.SharedPool, false) { Pooling = true };
     }
 
     FailureReason EmbedTokens(ReadOnlySpan<int> ids)
