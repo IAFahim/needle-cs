@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.403'
       - name: Verify the composition and pack twice
         shell: bash
         run: |
@@ -32,25 +32,74 @@ jobs:
           gen=unity/com.needle.inference/Analyzers/Needle.Generators.dll
           ns=unity/com.needle.inference/Runtime/Plugins/netstandard2.1/Needle.Inference.dll
           net=unity/com.needle.inference/Runtime/Plugins/net10.0/Needle.Inference.Net10.dll
-          [[ "$(git rev-list --parents -n1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git rev-list --parents -n1 HEAD)" == "$GITHUB_SHA 34000cd03b13b4a86181ca4f70b99ef774a56c5c" ]]
+          [[ "$(git rev-list --parents -n1 34000cd03b13b4a86181ca4f70b99ef774a56c5c)" == "34000cd03b13b4a86181ca4f70b99ef774a56c5c $base" ]]
           [[ "$(git diff --name-only "$base" HEAD)" == $'.github/workflows/pack-wake-evidence.yml\nsrc/Needle/Hosting/NeedleHost.cs\ntests/Needle.Tests/StartupWakeChannelTests.cs' ]]
           [[ "$(git rev-parse "HEAD:$host")" == 85888c456693eae40836e876aa4c5fa3b2eeae07 ]]
           [[ "$(git rev-parse "HEAD:$tests")" == 72d500ce5d6c95284d3d2d9b5b89cff1b03a76a2 ]]
           [[ "$(git rev-parse "HEAD:$gen")" == 0a5232ec5965e834c88845f007edd57f4e84d7b2 ]]
           scratch="$(mktemp -d "$RUNNER_TEMP/needle95-pack.XXXXXX")"
+          printf '%s\n' '{"sdk":{"version":"10.0.403","rollForward":"disable","allowPrerelease":false}}' > "$scratch/global.json"
+          checkout="$PWD"
           mkdir -p pack-receipt
           for lane in a b; do
             unix="$scratch/$lane"
             git worktree add --quiet --detach "$unix" "$GITHUB_SHA"
             (
               cd "$unix"
+              [[ "$(dotnet --version)" == 10.0.403 ]]
               bash tools/pack-unity.sh --dlls-only
               if ! git diff --quiet -- "$gen"; then
                 echo 'Retaining the exact unchanged generator source build from master.'
                 git restore -- "$gen"
               fi
               bash tools/pack-unity.sh --check
+              python3 tools/unity-package-lint.py
               bash tools/pack-unity.sh --stamp > "$scratch/$lane.stamp"
+              [[ "$(cat "$scratch/$lane.stamp")" == 
+              [[ "$(git diff --name-only)" == "$(printf '%s\n' "$net" "$ns")" ]]
+              [[ "$(git hash-object "$gen")" == 0a5232ec5965e834c88845f007edd57f4e84d7b2 ]]
+            )
+          done
+          cmp "$scratch/a.stamp" "$scratch/b.stamp"
+          cmp "$scratch/a/$ns" "$scratch/b/$ns"
+          cmp "$scratch/a/$net" "$scratch/b/$net"
+          cp "$scratch/a/$ns" "$scratch/a/$net" pack-receipt/
+          cp "$scratch/a.stamp" pack-receipt/source-stamps.txt
+          (
+            cd pack-receipt
+            sha256sum Needle.Inference.dll Needle.Inference.Net10.dll > SHA256SUMS
+            cat SHA256SUMS
+          )
+          {
+            printf 'source %s\nbase %s\n' "$GITHUB_SHA" "$base"
+            printf 'host_blob %s\ntest_blob %s\n' "$(git rev-parse "HEAD:$host")" "$(git rev-parse "HEAD:$tests")"
+            git hash-object pack-receipt/Needle.Inference.dll pack-receipt/Needle.Inference.Net10.dll
+            (cd "$scratch/a" && dotnet --version)
+          } > pack-receipt/provenance.txt
+          (
+            cd "$scratch/a"
+            dotnet test tests/Needle.Tests -c Release --filter FullyQualifiedName~StartupWakeChannelTests \
+              --logger 'trx;LogFileName=wake.trx' --results-directory "$checkout/pack-receipt"
+          )
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path("pack-receipt/wake.trx")).getroot()
+          rows = root.findall(".//{*}UnitTestResult")
+          expected = {
+              "RegistersArmsAndExercisesTheRealWakeBeforeStartingTheWorker",
+              "WakeCallsTheRegisteredTargetOnlyWhileArmed",
+          }
+          if len(rows) != 2 or {t.attrib["testName"].rsplit(".", 1)[-1] for t in rows} != expected or any(t.attrib["outcome"] != "Passed" for t in rows):
+              raise ValueError("Both actual startup wake tests must pass")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wake-repack-${{ github.sha }}
+          path: pack-receipt/
+          if-no-files-found: error
+src-sha256:413e4f748761e68d0cdc36a465f3c8a6b158c81ec2a3d84215c999c3a950b2c0\ngen-sha256:74b46a7cab5fc31cf127e683d35943e5ce0db9c4ab7189355ea7740161915514' ]]
               [[ "$(git diff --name-only)" == "$(printf '%s\n' "$net" "$ns")" ]]
               [[ "$(git hash-object "$gen")" == 0a5232ec5965e834c88845f007edd57f4e84d7b2 ]]
             )
