@@ -260,6 +260,19 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    static string WorkerStallReport(int worker, int consumers, int capacity, int total, int remaining, long milliseconds)
+    {
+        var waiting = worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+        var state = remaining == 0 ? "all tickets received, waiting for worker shutdown" : "no ticket progress observed";
+        return $"{state} for {milliseconds} ms: waiting={waiting}, capacity={capacity}, received={total - remaining}/{total}, remaining={remaining}";
+    }
+
+    [Theory]
+    [InlineData(2, 1, 32_768, 15_382, 60_100, "no ticket progress observed for 60100 ms: waiting=consumer[2], capacity=1, received=17386/32768, remaining=15382")]
+    [InlineData(5, 256, 1_048_576, 0, 60_029, "all tickets received, waiting for worker shutdown for 60029 ms: waiting=producer[1], capacity=256, received=1048576/1048576, remaining=0")]
+    public void WorkerStallReportDistinguishesPendingTicketsFromWorkerExit(int worker, int capacity, int total, int remaining, long milliseconds, string expected) =>
+        Assert.Equal(expected, WorkerStallReport(worker, 4, capacity, total, remaining, milliseconds));
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -357,9 +370,9 @@ public sealed class ChannelTests : IDisposable
             for (; started < threads.Length; started++) threads[started].Start();
             var lastRemaining = total;
             var lastProgress = Environment.TickCount64;
-            foreach (var thread in threads)
+            for (var worker = 0; worker < threads.Length; worker++)
             {
-                while (!stop.IsRequested && !thread.Join(100))
+                while (!stop.IsRequested && !threads[worker].Join(100))
                 {
                     var currentRemaining = Volatile.Read(ref remaining);
                     var now = Environment.TickCount64;
@@ -368,8 +381,9 @@ public sealed class ChannelTests : IDisposable
                         lastRemaining = currentRemaining;
                         lastProgress = now;
                     }
-                    if (now - lastProgress >= stallMilliseconds)
-                        Fail($"no ticket received for {stallMilliseconds} ms ({total - lastRemaining}/{total} received)");
+                    var stalledFor = now - lastProgress;
+                    if (stalledFor >= stallMilliseconds)
+                        Fail(WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor));
                 }
             }
 
