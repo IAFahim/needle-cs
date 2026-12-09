@@ -1,0 +1,137 @@
+--- a/src/Needle/Blocks.cs
++++ b/src/Needle/Blocks.cs
+@@ -24,6 +24,10 @@
+     public int ProbabilityStride;
+     public float* Peaks;
+     public float* Sums;
++#if NEEDLE_BEAM_TRACE
++    public bool EncoderForceFloat;
++    public int* EncoderRoute;
++#endif
+ }
+ 
+ #if NEEDLE_SIMD
+@@ -78,8 +82,17 @@
+         if (tile.Heads == 1)
+             Head(tile.Queries, tile.QueryScales[0], tile.Keys, tile.KeyScales, tile.Values, tile.ValueScales,
+                 tile.KeyStride, tile.ValueStride, tile.ScaleStride, tile.First, tile.First + tile.Count - 1, tile.Scores, tile.Output, tile.Probabilities);
+-        else if (UseVnni) GroupVnni(tile);
+-        else GroupAvx2(tile);
++        else
++        {
++#if NEEDLE_BEAM_TRACE
++            var forceFloat = tile.EncoderForceFloat;
++            if (tile.EncoderRoute != null) *tile.EncoderRoute = UseVnni ? (forceFloat ? 2 : 1) : 3;
++            if (UseVnni && !forceFloat) GroupVnni(tile);
++#else
++            if (UseVnni) GroupVnni(tile);
++#endif
++            else GroupAvx2(tile);
++        }
+ #endif
+     }
+ 
+@@ -938,6 +951,10 @@
+     public float* Gate;
+     public float* GatePeaks;
+     public int Heads, KvHeads, QkDim, VDim, Position, Window, Capacity, Frames;
++#if NEEDLE_BEAM_TRACE
++    public bool EncoderForceFloat;
++    public int* EncoderRoute;
++#endif
+     float* partials;
+     int* arrivals;
+     int tilesPerGroup, chunks, planGroups;
+@@ -1128,6 +1145,10 @@
+         Values = Values + kv * VDim, ValueScales = ValueScales + kv,
+         KeyStride = KvHeads * QkDim, ValueStride = KvHeads * VDim, ScaleStride = KvHeads,
+         First = first, Count = count, Scores = scores,
++#if NEEDLE_BEAM_TRACE
++        EncoderForceFloat = EncoderForceFloat,
++        EncoderRoute = token == 0 && kv == 0 && firstHead == 0 ? EncoderRoute : null,
++#endif
+     };
+ }
+ 
+--- a/src/Needle/Whistle.cs
++++ b/src/Needle/Whistle.cs
+@@ -53,6 +53,12 @@
+ 
+     internal StageObserver? Observer { get; set; }
+ #if NEEDLE_BEAM_TRACE
++    internal delegate void BeamEncoderObserver(int layer, int route, ReadOnlySpan<sbyte> q, ReadOnlySpan<float> qs,
++        ReadOnlySpan<sbyte> k, ReadOnlySpan<float> ks, ReadOnlySpan<sbyte> v, ReadOnlySpan<float> vs, ReadOnlySpan<float> attention);
++    internal BeamEncoderObserver? TraceEncoderAttention { get; set; }
++    internal int TraceEncoderForceMask { get; set; }
++#endif
++#if NEEDLE_BEAM_TRACE
+     internal delegate void BeamCrossTrace(ReadOnlySpan<sbyte> keys, ReadOnlySpan<float> keyScales, ReadOnlySpan<sbyte> values, ReadOnlySpan<float> valueScales);
+     internal BeamCrossTrace? TraceCross { get; set; }
+ #endif
+@@ -911,7 +917,22 @@
+             Output = attnOut, Heads = g.Heads, KvHeads = g.KvHeads, QkDim = g.QkDim, VDim = g.VDim, Position = 0, Window = 0,
+             Capacity = count, Frames = count,
+         };
++#if NEEDLE_BEAM_TRACE
++        var route = 0;
++        if (TraceEncoderAttention != null)
++        {
++            attention.EncoderForceFloat = (TraceEncoderForceMask & (1 << job.Layer)) != 0;
++            attention.EncoderRoute = &route;
++        }
++#endif
+         AttentionBatch.Run(pool, &attention, count);
++#if NEEDLE_BEAM_TRACE
++        TraceEncoderAttention?.Invoke(job.Layer, route,
++            new ReadOnlySpan<sbyte>(qInt8, count * g.QueryWidth), new ReadOnlySpan<float>(qScale, count * g.Heads),
++            new ReadOnlySpan<sbyte>(kInt8, count * g.KeyWidth), new ReadOnlySpan<float>(kScale, count * g.KvHeads),
++            new ReadOnlySpan<sbyte>(vInt8, count * g.ValueWidth), new ReadOnlySpan<float>(vScale, count * g.KvHeads),
++            new ReadOnlySpan<float>(attnOut, count * g.OutputWidth));
++#endif
+         RunFrames(&ExecuteAttnGatePrepare, ref job, count);
+         var output = new MatMulBatch(dimAct, count);
+         output.Add(w->Out, attnProj, dim);
+--- a/tests/Needle.Tests/SpeechTests.cs
++++ b/tests/Needle.Tests/SpeechTests.cs
+@@ -119,12 +119,41 @@
+             RequireFixture("audio/test_long.wav", "cactus", "test_long.wav");
+             Report("input", "pcm", clip);
+         }
++#if NEEDLE_BEAM_TRACE
++        var encoderPass = "greedy";
++        if (stages != null && Environment.GetEnvironmentVariable("NEEDLE_BEAM_ENCODER_CASE") ==
++            $"width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8}" &&
++            Environment.GetEnvironmentVariable("NEEDLE_BEAM_ENCODER_ATTENTION") is { } encoderMode)
++        {
++            whistle.TraceEncoderForceMask = encoderMode switch
++            {
++                "native" => 0, "layer0" => 1, "later" => 0xfe, "all" => 0xff,
++                _ => throw new InvalidOperationException("Unknown encoder attention trace mode."),
++            };
++            whistle.TraceEncoderAttention = (layer, route, q, qs, k, ks, v, vs, values) =>
++            {
++                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(q));
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(qs));
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(k));
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(ks));
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(v));
++                digest.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(vs));
++                var input = Convert.ToHexStringLower(digest.GetHashAndReset());
++                var attention = Convert.ToHexStringLower(SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values)));
++                output.WriteLine($"NEEDLE_BEAM_ENC width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} pass={encoderPass} layer={layer} route={route} qkv={input} attention={attention}");
++            };
++        }
++#endif
+         whistle.BeamWidth = 1;
+         if (stages != null) whistle.Observer = (stage, values) => Report("greedy", stage, values);
+         var greedy = whistle.Transcribe(clip, "en").Text;
+         whistle.BeamWidth = beamWidth;
+         if (stages != null) whistle.Observer = (stage, values) => Report("beam", stage, values);
+ #if NEEDLE_BEAM_TRACE
++        encoderPass = "beam";
++#endif
++#if NEEDLE_BEAM_TRACE
+         if (stages != null && Environment.GetEnvironmentVariable("NEEDLE_BEAM_TAIL_CASE") ==
+             $"width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8}")
+             new BeamTailReceipt(output).Attach(whistle);

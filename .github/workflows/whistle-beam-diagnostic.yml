@@ -11,7 +11,7 @@ permissions:
 jobs:
   repeat:
     if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/beam-repeatability' && !github.event.deleted
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +33,8 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.404'
+      - name: Check encoder route receipt controls
+        run: python tools/diagnostics/whistle-beam-encoder-mask.py --self-test
       - name: Fetch the upstream pinned fixtures
         run: bash tools/fetch.sh
       - name: Record host and run the five fresh-process repeatability checks

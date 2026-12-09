@@ -24,6 +24,7 @@ failed=0
 failure_tier=
 failure_receipt=
 failure_status=
+witness_repeat=0
 expected_cases=$'width=5 gain=3f7eb852\nwidth=5 gain=3f800000\nwidth=5 gain=3f80a3d7\nwidth=6 gain=3f7ae148\nwidth=6 gain=3f800000'
 for attempt in 1 2 3 4 5; do
   reuse=()
@@ -38,6 +39,9 @@ for attempt in 1 2 3 4 5; do
     failure_tier="$(awk 'NF {sub(/^tier=/, "", $3); print $3}' <<< "$receipt" | LC_ALL=C sort -u)"
     failure_receipt="$receipt"
     failure_status="$status"
+  fi
+  if [[ -n "$failure_receipt" && "$status" == "$failure_status" && "$receipt" == "$failure_receipt" ]]; then
+    witness_repeat=$(( witness_repeat + 1 ))
   fi
   if (( status != 0 )) || [[ "$cases" != "$expected_cases" || "$(wc -l <<< "$receipt")" != 5 ]] ||
      grep -Eq ' reason=(greedy-recovered|beam-missed)$' <<< "$receipt" ||
@@ -105,11 +109,16 @@ if [[ -n "$failure_receipt" ]]; then
     test "$(git rev-parse HEAD:Directory.Build.props)" = 1f06e41ef0ddc3b29089d02a01bafa9e756920c2 || return 1
     test "$(git rev-parse HEAD:src/Needle/Whistle.Decode.cs)" = 91732b327a2958fcefd68ce8df89458c79b7f822 || return 1
     test "$(git rev-parse HEAD:src/Needle/Whistle.cs)" = bd49f4f6babc663661606735d4976fe9ede3eab1 || return 1
+    test "$(git rev-parse HEAD:src/Needle/Blocks.cs)" = f9d15fa145d570df5a0740e2f61fbd5172c5fd13 || return 1
+    test "$(git rev-parse HEAD:tests/Needle.Tests/SpeechTests.cs)" = 3a52a119048e64085112a3bcfac6009e1731abd0 || return 1
+    encoder_patch="$PWD/tools/diagnostics/whistle-beam-encoder.patch"
+    test "$(git hash-object --no-filters "$encoder_patch")" = a6b736d440fa9f45d0475dcf628b29c6170f7725 || return 1
     trace_checkout="$(mktemp -d)" || return 1
     trap 'rm -rf -- "$trace_checkout"' EXIT
     git archive HEAD | tar -xf - -C "$trace_checkout" || return 1
     git -C "$trace_checkout" -c init.templateDir= init -q || return 1
     git -C "$trace_checkout" apply --whitespace=error-all "$trace_patch" || return 1
+    git -C "$trace_checkout" apply --whitespace=error-all "$encoder_patch" || return 1
     mkdir -p "$trace_checkout/ref/hf/whistle" "$trace_checkout/ref/audio" || return 1
     cp ref/hf/whistle/whistle.cact "$trace_checkout/ref/hf/whistle/" || return 1
     cp ref/audio/{record.wav,test_long.wav} "$trace_checkout/ref/audio/"
@@ -160,6 +169,56 @@ if [[ -n "$failure_receipt" ]]; then
     printf 'NEEDLE_BEAM_TAIL_CHECK policy=%s exit=%s rows=%s hash=%s\n' "$policy" "$tail_status" "$(wc -l <<< "$tail_rows")" "$(printf '%s\n' "$tail_rows" | sha256sum | cut -d' ' -f1)"
     printf 'NEEDLE_BEAM_TAIL_VERIFIED policy=%s\n' "$policy"
   }
+  encoder_split() {
+    local mode probe_status probe_log rows stages shapes selected_inputs baseline_inputs fail_count pass_count
+    local -a modes=(native layer0 later all)
+    if [[ "$witness_repeat" != 5 ]]; then
+      printf 'NEEDLE_BEAM_ENCODER_CHECK unstable_native_repeat=%s\n' "$witness_repeat"
+      return 1
+    fi
+    python tools/diagnostics/whistle-beam-encoder-mask.py --self-test || return 1
+    baseline_inputs="$(grep -E ' stage=(pcm|mel|stem) ' <<< "$neutral_stages")"
+    for mode in "${modes[@]}"; do
+      probe_status=0
+      probe_log="$(cd "$trace_checkout" && env -u NEEDLE_NOVNNI NEEDLE_BEAM_STAGE_RECEIPT=1 NEEDLE_BEAM_ENCODER_CASE="$tail_case" NEEDLE_BEAM_ENCODER_ATTENTION="$mode" \
+        dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' --no-build --no-restore --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || probe_status=$?
+      printf '%s\n' "$probe_log" > "$trace_checkout/encoder-$mode.log"
+      rows="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$probe_log" | LC_ALL=C sort)"
+      stages="$(stage_rows <<< "$probe_log")"
+      selected_inputs="$(grep -E ' stage=(pcm|mel|stem) ' <<< "$stages")"
+      shapes="$(sed -nE 's/^NEEDLE_BEAM_STAGE (.*) sha256=[0-9a-f]{64}$/\1/p' <<< "$stages")"
+      printf 'NEEDLE_BEAM_ENCODER_MODE mode=%s exit=%s\n%s\n' "$mode" "$probe_status" "$rows"
+      if [[ "$selected_inputs" != "$baseline_inputs" || "$shapes" != "$expected_shapes" ||
+            "$(wc -l <<< "$rows")" != 5 || "$(cut -d' ' -f4,5 <<< "$rows" | LC_ALL=C sort -u)" != "$expected_cases" ]] ||
+         ! grep -Eq '^[[:space:]]*Total tests:[[:space:]]*5[[:space:]]*$' <<< "$probe_log"; then
+        printf 'NEEDLE_BEAM_ENCODER_CHECK mode=%s bad_stage_or_case_coverage\n' "$mode"
+        return 1
+      fi
+      if [[ "$(cut -d' ' -f2-5 <<< "$rows")" != "$(cut -d' ' -f2-5 <<< "$failure_receipt")" ||
+            "$(grep -vF " $tail_case " <<< "$rows")" != "$(grep -vF " $tail_case " <<< "$failure_receipt")" ||
+            "$(grep -vF " $tail_case " <<< "$stages")" != "$(grep -vF " $tail_case " <<< "$neutral_stages")" ]]; then
+        printf 'NEEDLE_BEAM_ENCODER_CHECK mode=%s runtime_tier_or_nonselected_case_changed\n' "$mode"
+        return 1
+      fi
+      fail_count="$(grep -Ec ' reason=(greedy-recovered|beam-missed)$' <<< "$rows" || true)"
+      pass_count=$(( 5 - fail_count ))
+      if (( fail_count == 0 )); then
+        [[ "$probe_status" == 0 ]] && grep -Eq '^[[:space:]]*Passed:[[:space:]]*5[[:space:]]*$' <<< "$probe_log" || return 1
+      else
+        [[ "$probe_status" == "$failure_status" ]] && grep -Eq "^[[:space:]]*Failed:[[:space:]]*$fail_count[[:space:]]*$" <<< "$probe_log" || return 1
+        if (( pass_count != 0 )); then grep -Eq "^[[:space:]]*Passed:[[:space:]]*$pass_count[[:space:]]*$" <<< "$probe_log" || return 1; fi
+      fi
+      if [[ "$mode" == native && ("$probe_status" != "$failure_status" || "$rows" != "$failure_receipt" ||
+                                  "$stages" != "$neutral_stages") ]]; then
+        printf 'NEEDLE_BEAM_ENCODER_CHECK neutral_changed_behavior\n'
+        return 1
+      fi
+      grep -F 'NEEDLE_BEAM_ENC ' <<< "$probe_log" || return 1
+      python tools/diagnostics/whistle-beam-encoder-mask.py "$trace_checkout/encoder-native.log" \
+        "$trace_checkout/encoder-$mode.log" "$tail_case" "$mode" || return 1
+    done
+    printf 'NEEDLE_BEAM_ENCODER_CHECK verified_modes=4 original_status=%s\n' "$failure_status"
+  }
   compare_tail() {
     local policy="$1"
     awk -v policy="$policy" 'NR==FNR { native[FNR]=$0; count=FNR; next }
@@ -196,6 +255,10 @@ if [[ -n "$failure_receipt" ]]; then
         printf 'NEEDLE_BEAM_TAIL_CHECK scratch instrumentation unavailable or pins differ\n'
       elif tail_trace default "$failure_status" "$failure_receipt" "$neutral_stages"; then
         native_tail="$tail_rows"
+        case "$failure_tier" in
+          AvxVnni|AvxVnniInt8|Avx512Vnni)
+            if ! encoder_split; then printf 'NEEDLE_BEAM_ENCODER_CHECK incomplete_or_unqualified\n'; fi ;;
+        esac
         if [[ -n "$serial_receipt" ]] && tail_trace serial "$serial_status" "$serial_receipt" "$serial_stages" NEEDLE_BEAM_PARALLEL=0; then
           compare_tail serial
         fi
