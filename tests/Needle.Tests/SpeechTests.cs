@@ -115,8 +115,8 @@ public sealed class SpeechTests : IDisposable
         if (stages != null)
         {
             Assert.True(BitConverter.IsLittleEndian);
-            RequireFixture(Whistle, "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb");
-            RequireFixture(Path.Combine(Assets.Root, "ref/audio/test_long.wav"), "10ba75221595ec03eff6d8a5e5c339b54408fc2df7ef0eb84b35f09d07601bea");
+            RequireFixture("hf/whistle/whistle.cact", "whistle", "whistle.cact");
+            RequireFixture("audio/test_long.wav", "cactus", "test_long.wav");
             Report("input", "pcm", clip);
         }
         whistle.BeamWidth = 1;
@@ -153,9 +153,26 @@ public sealed class SpeechTests : IDisposable
             stages!.Add($"NEEDLE_BEAM_STAGE width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} pass={pass} stage={stage} count={values.Length} sha256={digest}");
         }
 
-        static void RequireFixture(string path, string digest)
+        static void RequireFixture(string localPath, string source, string remotePath)
         {
-            using var bytes = File.OpenRead(path);
+            string? digest = null;
+            long size = 0;
+            foreach (var line in File.ReadLines(Path.Combine(Assets.Root, "tools", "ref.lock")))
+            {
+                var fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length == 0 || fields[0] != "file") continue;
+                if (fields.Length != 6)
+                    throw new InvalidDataException("Malformed file record in tools/ref.lock.");
+                if (fields[5] != localPath) continue;
+                if (digest != null || fields[3] != source || fields[4] != remotePath ||
+                    !Regex.IsMatch(fields[1], @"\A[0-9a-f]{64}\z") ||
+                    !long.TryParse(fields[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out size) || size <= 0)
+                    throw new InvalidDataException($"Invalid or duplicate pin for {localPath} in tools/ref.lock.");
+                digest = fields[1];
+            }
+            if (digest == null) throw new InvalidDataException($"Missing pin for {localPath} in tools/ref.lock.");
+            using var bytes = File.OpenRead(Path.Combine(Assets.Root, "ref", localPath));
+            Assert.Equal(size, bytes.Length);
             Assert.Equal(digest, Convert.ToHexStringLower(SHA256.HashData(bytes)));
         }
     }

@@ -1,0 +1,67 @@
+name: Whistle beam repeatability evidence
+on:
+  push:
+    branches: [dot/beam-repeatability]
+    paths:
+      - .github/workflows/whistle-beam-diagnostic.yml
+      - tools/diagnostics/whistle-beam-repeatability.sh
+      - tools/diagnostics/whistle-beam-trace.patch
+      - tools/fetch.sh
+      - tools/ref.lock
+      - Directory.Build.props
+      - src/Needle/Whistle*.cs
+      - tests/Needle.Tests/BeamTailReceipt.cs
+      - tests/Needle.Tests/SpeechTests.cs
+  workflow_dispatch:
+concurrency:
+  group: whistle-beam-diagnostic-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  repeat:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/beam-repeatability' && !github.event.deleted
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      NEEDLE_LATENCY_GATES: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.404'
+      - name: Fetch the upstream pinned fixtures
+        run: bash tools/fetch.sh
+      - name: Record host and run the five fresh-process repeatability checks
+        run: |
+          set -o pipefail
+          {
+            printf 'NEEDLE_BEAM_RUN runner_os=%s arch=%s image=%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              powershell -NoProfile -NonInteractive -Command '(Get-CimInstance Win32_Processor).Name'
+            else
+              lscpu | grep -E '^(Model name|Flags):'
+            fi
+            dotnet --version
+            bash tools/diagnostics/whistle-beam-repeatability.sh
+          } | tee beam-diagnostic.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: whistle-beam-${{ matrix.os }}-${{ github.sha }}
+          path: beam-diagnostic.log
+          retention-days: 5
+          if-no-files-found: ignore
