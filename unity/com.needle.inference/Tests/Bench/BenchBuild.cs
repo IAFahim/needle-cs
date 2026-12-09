@@ -1,6 +1,7 @@
 #if UNITY_EDITOR
 using System;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 
 namespace Needle.Bench.Tests
@@ -14,7 +15,7 @@ namespace Needle.Bench.Tests
             if (string.IsNullOrEmpty(output))
                 output = "out/bench-ns21/BenchNs21";
             EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneLinux64);
-            PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.IL2CPP);
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.IL2CPP);
             var options = new BuildPlayerOptions();
             options.scenes = new string[] { scene };
             options.locationPathName = output;
@@ -32,7 +33,7 @@ namespace Needle.Bench.Tests
             if (string.IsNullOrEmpty(output))
                 output = "out/bench-ns21/BenchNs21CoreClr";
             EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneLinux64);
-            PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.CoreCLR);
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.CoreCLR);
             var options = new BuildPlayerOptions();
             options.scenes = new string[] { scene };
             options.locationPathName = output;
