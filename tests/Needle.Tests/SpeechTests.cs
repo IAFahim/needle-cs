@@ -114,6 +114,19 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Fact]
+    public void DefaultBeamRecoversHotwordPhraseGreedyMisses()
+    {
+        const string phrase = "called Omep Brazil";
+        var clip = Clip("hotword.wav").AsSpan(10 * Wav.SampleRate);
+        Assert.Equal(3, whistle.BeamWidth);
+        var beam = whistle.Transcribe(clip, "en").Text;
+        whistle.BeamWidth = 1;
+        var greedy = whistle.Transcribe(clip, "en").Text;
+        Assert.Contains(phrase, beam, StringComparison.Ordinal);
+        Assert.DoesNotContain(phrase, greedy, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void TestClipAndHotwordClipKeepUpstreamPhrases()
     {
         var test = whistle.Transcribe(Clip("test.wav")).Text;

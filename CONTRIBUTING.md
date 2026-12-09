@@ -4,7 +4,7 @@ Read `plan.md` first (it is not on every branch yet; see tracking issue [#31](ht
 
 ## License status
 
-This repository has no `LICENSE` file yet. Choosing the license for the repository's own code is the owner's decision, and it is pending. Until a `LICENSE` file is added, do not assume any license for the code, and do not add a `LICENSE` file in a pull request.
+The repository's own source code is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Third-party materials and their licenses are listed in [NOTICE](NOTICE).
 
@@ -60,6 +60,19 @@ export PATH="$HOME/.dotnet:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1
 ```bash
 tools/fetch.sh && pip install numpy sentencepiece && python3 tools/golden.py 40 && python3 tools/golden_confidence.py
 ```
+
+### Reproducing allocation reports on Linux
+
+After building the Release tests, choose two CPUs allowed by `taskset -pc $$` (the example uses 0 and 1). The test caps its requested inference threads at .NET's reported processor count; overriding that count tests a four-thread team on two CPUs instead of silently testing two threads.
+
+```bash
+dotnet build tests/Needle.Tests -c Release
+mkdir -p out/alloc
+cc -shared -fPIC -O2 tools/malloc_counter.c -o out/alloc/counter.so
+taskset -c 0,1 env DOTNET_PROCESSOR_COUNT=4 LD_PRELOAD="$PWD/out/alloc/counter.so" NEEDLE_ALLOCATION_PROBE=jumpforward:4 dotnet tests/Needle.Tests/bin/Release/net10.0/Needle.Tests.dll
+```
+
+The probe exits nonzero for any measured allocation or unsuccessful call. Check `effective=4` and `nativeCounted=True`. Both the process byte count and native call count include runtime activity; a nonzero count needs attribution. Repeat with `plain:4` for the non-jump path. A clean probe is not a clean full suite.
 
 ## Refreshing the upstream model
 
