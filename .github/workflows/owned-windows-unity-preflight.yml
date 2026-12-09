@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   source:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == 'e77f368b0846aa41dd47408f86d2fa4d89d3184e' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '2f88b0737bffe947d397e20043e44019c8c2e772' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          before=e77f368b0846aa41dd47408f86d2fa4d89d3184e
+          before=2f88b0737bffe947d397e20043e44019c8c2e772
           [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $before" ]]
           [[ "$(git diff --name-status "$before" HEAD)" == $'M\t.github/workflows/owned-windows-unity-preflight.yml' ]]
           [[ "$(git rev-parse HEAD:unity/NeedleDemo/Packages/packages-lock.json)" == c079caa820ac0290e885835da05ca6b657408a19 ]]
@@ -40,7 +40,7 @@ jobs:
 
   windows:
     needs: source
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == 'e77f368b0846aa41dd47408f86d2fa4d89d3184e' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '2f88b0737bffe947d397e20043e44019c8c2e772' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 40
     permissions:
@@ -133,6 +133,7 @@ jobs:
               $code = $p.ExitCode
             } finally { $p.Dispose() }
             $versionSeen = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)Initialize engine version:\s*7000\.0\.0a22 \(dbac4d68c4de\)' -Quiet)
+            Write-Output ('Unity probe: exit={0}; exact_a22_banner={1}; log_present={2}; xml_present={3}; receipt_present={4}' -f $code, $versionSeen, [IO.File]::Exists($log), [IO.File]::Exists($xml), [IO.File]::Exists($json))
             if ($code -ne 0 -or !$versionSeen) {
               $license = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)no valid unity editor license|failed to acquire (a )?license|failed to initialize unity licensing' -Quiet)
               $packages = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)error resolving packages|an error occurred while resolving packages' -Quiet)
