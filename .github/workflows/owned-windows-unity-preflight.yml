@@ -1,4 +1,4 @@
-name: Native Windows Unity a22 GamePath evidence
+name: Native Windows Unity a22 GamePath with Rider 3.1.1
 on:
   push:
     branches: [dot/unity-worst-main-thread-ask]
@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   source:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '2f88b0737bffe947d397e20043e44019c8c2e772' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '88b81c9312cb4ff7fc9ad332940bbb5422e82b99' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          before=2f88b0737bffe947d397e20043e44019c8c2e772
+          before=88b81c9312cb4ff7fc9ad332940bbb5422e82b99
           [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $before" ]]
           [[ "$(git diff --name-status "$before" HEAD)" == $'M\t.github/workflows/owned-windows-unity-preflight.yml' ]]
           [[ "$(git rev-parse HEAD:unity/NeedleDemo/Packages/packages-lock.json)" == c079caa820ac0290e885835da05ca6b657408a19 ]]
@@ -40,7 +40,7 @@ jobs:
 
   windows:
     needs: source
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '2f88b0737bffe947d397e20043e44019c8c2e772' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '88b81c9312cb4ff7fc9ad332940bbb5422e82b99' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 40
     permissions:
@@ -103,6 +103,17 @@ jobs:
             $manifestBefore = Digest $manifest
             $lockBefore = Digest $lock
             Check ((git -C $root rev-parse HEAD:unity/NeedleDemo/Packages/packages-lock.json) -ceq 'c079caa820ac0290e885835da05ca6b657408a19' -and $LASTEXITCODE -eq 0) 'Unexpected package lock'
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            $manifestText = [IO.File]::ReadAllText($manifest)
+            $lockText = [IO.File]::ReadAllText($lock)
+            $m = [regex]::new('(?m)("com\.unity\.ide\.rider"\s*:\s*")3\.1\.0(")')
+            $l = [regex]::new('(?m)("com\.unity\.ide\.rider"\s*:\s*\{\s*"version"\s*:\s*")3\.1\.0(")')
+            Check ($m.Matches($manifestText).Count -eq 1 -and $l.Matches($lockText).Count -eq 1) 'Unexpected Rider tooling pin'
+            [IO.File]::WriteAllText($manifest, $m.Replace($manifestText, '${1}3.1.1${2}'), $utf8)
+            [IO.File]::WriteAllText($lock, $l.Replace($lockText, '${1}3.1.1${2}'), $utf8)
+            $manifestCandidate = Digest $manifest
+            $lockCandidate = Digest $lock
+            Check ($manifestBefore -cne $manifestCandidate -and $lockBefore -cne $lockCandidate) 'Rider scratch override was not applied'
             $oldPin = [IO.File]::ReadAllText($projectVersion)
             Check ($oldPin -match '(?m)^m_EditorVersionWithRevision: 7000\.0\.0a16 \(0745a91df592\)\r?$') 'Unexpected a16 source pin'
             [IO.File]::WriteAllText($projectVersion, "m_EditorVersion: 7000.0.0a22\nm_EditorVersionWithRevision: 7000.0.0a22 (dbac4d68c4de)\n".Replace('\n', [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
@@ -133,7 +144,6 @@ jobs:
               $code = $p.ExitCode
             } finally { $p.Dispose() }
             $versionSeen = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)Initialize engine version:\s*7000\.0\.0a22 \(dbac4d68c4de\)' -Quiet)
-            Write-Output ('Unity probe: exit={0}; exact_a22_banner={1}; log_present={2}; xml_present={3}; receipt_present={4}' -f $code, $versionSeen, [IO.File]::Exists($log), [IO.File]::Exists($xml), [IO.File]::Exists($json))
             if ($code -ne 0 -or !$versionSeen) {
               $license = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)no valid unity editor license|failed to acquire (a )?license|failed to initialize unity licensing' -Quiet)
               $packages = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)error resolving packages|an error occurred while resolving packages' -Quiet)
@@ -165,12 +175,12 @@ jobs:
             Check ((FiniteNumber $worst.index_zero_based) -and $worst.index_zero_based -ge 0 -and $worst.index_zero_based -lt 40 -and (FiniteNumber $worst.submit_us) -and $worst.submit_us -ge 0 -and (FiniteNumber $worst.successful_poll_us) -and $worst.successful_poll_us -ge 0 -and [Math]::Abs($worst.submit_us + $worst.successful_poll_us - $data.main_thread_us_per_ask.max) -le 0.002) 'Worst-ask receipt mismatch'
             $manifestAfter = Digest $manifest
             $lockAfter = Digest $lock
-            Check ($manifestBefore -ceq $manifestAfter -and $lockBefore -ceq $lockAfter) 'Unity changed package pins; review before adopting a22'
-            $receipt = [ordered]@{ head = $env:GITHUB_SHA; source_pin = '7000.0.0a16 (0745a91df592)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
+            Check ($manifestCandidate -ceq $manifestAfter -and $lockCandidate -ceq $lockAfter) 'Unity changed package pins; review before adopting a22'
+            $receipt = [ordered]@{ head = $env:GITHUB_SHA; source_pin = '7000.0.0a16 (0745a91df592)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; rider_from = '3.1.0'; rider_tested = '3.1.1'; manifest_before = $manifestBefore; manifest_candidate = $manifestCandidate; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_candidate = $lockCandidate; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
             $receipt | ConvertTo-Json -Depth 7 | Set-Content (Join-Path $root '.owned-evidence\receipt.json') -Encoding UTF8
             Write-Output "a22: named PlayMode passed, 40/40 asks, 0 managed bytes. p99 $($data.main_thread_us_per_ask.p99) µs per ask."
           } catch {
-            if ($_.Exception.Message -match '^(Expected|Wrong checkout|Pinned model hash|Unity a22 executable|Unexpected|Evidence path|Unity timed out|Editor could not|Unity did not|Named PlayMode|GamePath|Missing populated|Worst-ask|Unity changed)') {
+            if ($_.Exception.Message -match '^(Expected|Wrong checkout|Pinned model hash|Unity a22 executable|Unexpected|Rider scratch|Evidence path|Unity timed out|Editor could not|Unity did not|Named PlayMode|GamePath|Missing populated|Worst-ask|Unity changed)') {
               Write-Output ('BLOCKED: ' + $_.Exception.Message)
             } else { Write-Output 'BLOCKED: Unity or receipt validation failed; raw paths and logs withheld.' }
             exit 1
