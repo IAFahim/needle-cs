@@ -431,6 +431,85 @@ public sealed unsafe class TeamBarrierTests
         pool.RunTeam(&RecordMember, &ran, barrier, pool.Members);
         Assert.Equal(Environment.CurrentManagedThreadId, ran);
     }
+    [Theory]
+    [InlineData(CallerRole.Participates)]
+    [InlineData(CallerRole.Waits)]
+    public void LateExcludedWorkerWaitsForItsOwnInvitation(CallerRole caller)
+    {
+        const int late = 2;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var policy = ThreadPolicy.Default.WithThreads(4).WithCaller(caller).WithSpinMicroseconds(0);
+        using var pool = new Pool(policy, false, worker =>
+        {
+            if (worker != late) return;
+            entered.Set();
+            release.Wait();
+        });
+        var old = stackalloc int[4];
+        var next = stackalloc int[4];
+        new Span<int>(old, 4).Clear();
+        new Span<int>(next, 4).Clear();
+        TeamBarrier barrier = default;
+        var first = new TeamContext { Seen = old };
+        var second = new TeamContext { Seen = next };
+        var premature = -1;
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            pool.RunTeam(&CountMember, &first, &barrier, 2);
+            pool.RunTeam(&CountMember, &second, &barrier, 4, false, () =>
+            {
+                release.Set();
+                for (var i = 0; i < 2; i++)
+                {
+                    var previous = pool.WorkerPong(late);
+                    Assert.True(SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() > previous, 10_000));
+                    pool.ProposeProbe(4);
+                    var ping = pool.PingAt;
+                    Assert.True(SpinWait.SpinUntil(() => pool.WorkerPong(late) >= ping, 10_000));
+                }
+                premature = Volatile.Read(ref next[late]);
+            });
+        }
+        finally
+        {
+            release.Set();
+            pool.Dispose();
+        }
+        Assert.Equal(0, premature);
+        Assert.Equal(new[] { 1, 1, 0, 0 }, new ReadOnlySpan<int>(old, 4).ToArray());
+        Assert.Equal(new[] { 1, 1, 1, 1 }, new ReadOnlySpan<int>(next, 4).ToArray());
+    }
+
+    [Theory]
+    [InlineData(CallerRole.Participates, 0)]
+    [InlineData(CallerRole.Participates, 100)]
+    [InlineData(CallerRole.Waits, 0)]
+    [InlineData(CallerRole.Waits, 100)]
+    public void AlternatingTeamsFinishExactlyTheirMembers(CallerRole caller, int spinMicros)
+    {
+        const int rounds = 4096;
+        ReadOnlySpan<int> sizes = [2, 4, 2, 3, 1, 3, 4, 2];
+        var counts = new int[rounds * 4];
+        var policy = ThreadPolicy.Default.WithThreads(4).WithCaller(caller).WithSpinMicroseconds(spinMicros);
+        fixed (int* rows = counts)
+        {
+            using var pool = new Pool(policy, false);
+            TeamBarrier barrier = default;
+            for (var round = 0; round < rounds; round++)
+            {
+                var row = new TeamContext { Seen = rows + 4 * round };
+                var size = sizes[round % sizes.Length];
+                pool.RunTeam(&CountMember, &row, &barrier, size);
+                for (var member = 0; member < 4; member++)
+                    Assert.Equal(member < size ? 1 : 0, Volatile.Read(ref row.Seen[member]));
+            }
+        }
+        for (var i = 0; i < counts.Length; i++)
+            Assert.Equal(i % 4 < sizes[(i / 4) % sizes.Length] ? 1 : 0, counts[i]);
+    }
+
     [Fact]
     public void AdaptiveTeamRunsOnlyTheRequestedMembers()
     {

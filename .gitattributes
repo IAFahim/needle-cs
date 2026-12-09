@@ -3,3 +3,4 @@
 # where every tools/fetch.sh invocation failed). See issue #32.
 *.sh text eol=lf
 tools/ref.lock text eol=lf
+tools/diagnostics/whistle-beam-trace.patch text eol=lf
