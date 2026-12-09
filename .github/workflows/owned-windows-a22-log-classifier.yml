@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   classify:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '06e41e6efd36a9ed0c358f1228f1116baae5d7ff' && github.run_attempt == 1 && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '2509dbe5cd8c2ab22d61d5db4a0de431af990a2d' && github.run_attempt == 1 && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 3
     steps:
@@ -42,14 +42,22 @@ jobs:
               $r = [IO.StreamReader]::new($f)
               $rules = [ordered]@{ compile='\berror\s+CS[0-9]{4}\b|scripts have compiler errors|compilation failed'; package='error resolving packages|failed to resolve packages|package manager error'; license='no valid unity editor license|failed to acquire (a )?license|failed to initialize unity licensing'; test_runner='no tests (found|to run)|failed to (load|initialize) (the )?test framework|unknown command line (argument|option).*test'; project='failed to (load|open) project|another instance of unity'; crash='fatal error!?|access violation|crash!!!'; graphics='failed to initialize graphics|no supported graphics' }
               $counts = [ordered]@{}; foreach ($key in $rules.Keys) { $counts[$key] = 0 }
-              $codes = @{}; $truncated = $false
+              $codes = @{}; $sites = @{}; $truncated = $false
               while ($null -ne ($line = $r.ReadLine())) {
                 foreach ($key in $rules.Keys) { if ($line -match $rules[$key]) { $counts[$key]++ } }
+                $site = [regex]::Match($line,'(?i)(?:^|[\\/\s])((?:Assets|Packages|Library[\\/]PackageCache|unity)[\\/][A-Za-z0-9_.@/\\+\-]{1,200}\.cs)\(([0-9]{1,5}),([0-9]{1,5})\):\s+error\s+(CS[0-9]{4})\b')
+                if ($site.Success -and $sites.Count -lt 16) {
+                  $source = $site.Groups[1].Value.Replace('\','/')
+                  if ($source -notmatch '(?:^|/)\.{1,2}(?:/|$)|//') {
+                    $id = '{0}:{1}:{2}:{3}' -f $source, $site.Groups[2].Value, $site.Groups[3].Value, $site.Groups[4].Value.ToUpperInvariant()
+                    $sites[$id] = 1
+                  }
+                }
                 foreach ($m in [regex]::Matches($line,'(?i)\berror\s+(CS[0-9]{4})\b')) {
                   $code = $m.Groups[1].Value.ToUpperInvariant()
                   if ($codes.Count -lt 32 -or $codes.ContainsKey($code)) { $codes[$code] = 1 } else { $truncated = $true }
                 }
               }
-              [ordered]@{ prior_run=48292254366; prior_job=148262574295; category_hits=$counts; compiler_codes=@($codes.Keys | Sort-Object); compiler_codes_truncated=$truncated } | ConvertTo-Json -Compress -Depth 4
+              [ordered]@{ prior_run=48292254366; prior_job=148262574295; category_hits=$counts; compiler_codes=@($codes.Keys | Sort-Object); compiler_codes_truncated=$truncated; relative_cs_sites=@($sites.Keys | Sort-Object) } | ConvertTo-Json -Compress -Depth 4
             } finally { $f.Dispose() }
           } catch { Write-Output 'Previous owned Editor log unavailable; no classification.'; exit 1 }
