@@ -1,0 +1,56 @@
+name: Calibrate the allocation meter on macOS ARM64
+on:
+  push:
+    branches: [dot/mac-allocation-meter-evidence]
+    paths: ['.github/workflows/mac-allocation-meter-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  meter:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/mac-allocation-meter-evidence' && !github.event.deleted
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Run matched default and nonconcurrent allocation-meter controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ARCH" == ARM64 && "$(uname -m)" == arm64 ]]
+          [[ "$(git rev-parse HEAD^)" == '4b29d04a78ac2e849a09e43be6ab3ad85f005bd2' ]]
+          [[ "$(git diff --name-only HEAD^ HEAD)" == $'.github/workflows/mac-allocation-meter-evidence.yml\ntools/diagnostics/MacAllocationMeter.cs' ]]
+          mkdir -p meter evidence
+          cp 'tools/diagnostics/MacAllocationMeter.cs' meter/Program.cs
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}' > meter/global.json
+          printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion><RollForward>Disable</RollForward><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>' > meter/Meter.csproj
+          sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+          (cd meter && [[ "$(dotnet --version)" == 10.0.405 ]] && dotnet build -c Release)
+          status=0
+          for mode in normal nonconcurrent nonconcurrent normal normal nonconcurrent; do
+            if [[ "$mode" == normal ]]; then
+              env -u DOTNET_gcConcurrent -u COMPlus_gcConcurrent dotnet meter/bin/Release/net10.0/Meter.dll "$mode" | tee -a evidence/meter.txt || status=1
+            else
+              env -u COMPlus_gcConcurrent DOTNET_gcConcurrent=0 dotnet meter/bin/Release/net10.0/Meter.dll "$mode" | tee -a evidence/meter.txt || status=1
+            fi
+          done
+          cat evidence/meter.txt >> "$GITHUB_STEP_SUMMARY"
+          printf 'Synthetic meter calibration only. Does not attribute any Needle failure or replace CI.\n' >> "$GITHUB_STEP_SUMMARY"
+          [[ "$(grep -c '^meter=.* controls=1$' evidence/meter.txt)" == 6 ]]
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: mac-allocation-meter-${{ github.sha }}
+          path: evidence/
+          retention-days: 5
+          if-no-files-found: error
