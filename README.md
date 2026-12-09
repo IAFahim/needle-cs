@@ -13,7 +13,7 @@ Reads `.cact` model files directly in place with AVX2, ARM64 NEON (SDOT with a w
 | Area | What is available |
 |---|---|
 | Tool calls | Triggers, argument repair, grounding checks, and confidence-based refusal. The [4.x API guide](docs/design/native-api-4x.md#11-what-is-built-phases-1-to-3-and-speech-from-phase-4) covers `NeedleModel`, `NeedleAgent`, generated `[Tools]` interfaces, and streamed turns. |
-| Allocation | The struct-handle APIs offer allocation-free warm paths; the object-returning examples below are a separate convenience API. See the allocation gates under Benchmarks rather than assuming every path allocates nothing. |
+| Allocation | The struct-handle APIs offer allocation-free warm paths; the object-returning examples below are a separate convenience API. See the allocation gates under [Benchmarking](#benchmarking) rather than assuming every path allocates nothing. |
 | Platforms | The [.NET CI matrix](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml) exercises Linux, Windows, and macOS. [Unity CI](https://github.com/IAFahim/needle-cs/actions/workflows/unity.yml) is a separate gate. |
 | Speech | Whistle supports transcription, streaming, and voice-to-tool calls. [Known beam-search variance](https://github.com/IAFahim/needle-cs/issues/85) remains open; text acceptance scores are not evidence of speech parity. |
 
