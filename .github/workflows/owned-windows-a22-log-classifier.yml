@@ -1,0 +1,55 @@
+name: Classify the previous isolated a22 log
+on:
+  push:
+    branches: [dot/unity-worst-main-thread-ask]
+    paths: ['.github/workflows/owned-windows-a22-log-classifier.yml']
+permissions: {}
+jobs:
+  classify:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '06e41e6efd36a9ed0c358f1228f1116baae5d7ff' && github.run_attempt == 1 && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 3
+    steps:
+      - name: Count allowlisted error categories in this workflow's previous log
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Require($ok) { if (!$ok) { throw 'unavailable' } }
+          function LocalPlain([string]$path, [bool]$directory) {
+            Require ($path -match '^[A-Za-z]:\\')
+            $p = [IO.Path]::GetFullPath($path)
+            Require (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p))).DriveType -eq [IO.DriveType]::Fixed)
+            $a = [IO.File]::GetAttributes($p)
+            Require (([bool]($a -band [IO.FileAttributes]::Directory)) -eq $directory)
+            while ($p) {
+              Require (([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -eq 0)
+              $p = [IO.Path]::GetDirectoryName($p)
+            }
+          }
+          try {
+            Require ($env:RUNNER_NAME -ceq 'needle-cs-unity-win' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64')
+            LocalPlain $env:GITHUB_WORKSPACE $true
+            $owned = Join-Path $env:GITHUB_WORKSPACE 'needle-a22-48292254366-1'
+            $headFile = Join-Path $owned '.git\HEAD'
+            LocalPlain $headFile $false
+            Require ((Get-Item -LiteralPath $headFile).Length -le 43)
+            Require ([IO.File]::ReadAllText($headFile).Trim() -ceq '06e41e6efd36a9ed0c358f1228f1116baae5d7ff')
+            $log = Join-Path $owned '.owned-evidence\run\unity.log'
+            LocalPlain $log $false
+            $f = [IO.File]::Open($log,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            try {
+              Require ($f.Length -gt 0 -and $f.Length -le 16777216)
+              $r = [IO.StreamReader]::new($f)
+              $rules = [ordered]@{ compile='\berror\s+CS[0-9]{4}\b|scripts have compiler errors|compilation failed'; package='error resolving packages|failed to resolve packages|package manager error'; license='no valid unity editor license|failed to acquire (a )?license|failed to initialize unity licensing'; test_runner='no tests (found|to run)|failed to (load|initialize) (the )?test framework|unknown command line (argument|option).*test'; project='failed to (load|open) project|another instance of unity'; crash='fatal error!?|access violation|crash!!!'; graphics='failed to initialize graphics|no supported graphics' }
+              $counts = [ordered]@{}; foreach ($key in $rules.Keys) { $counts[$key] = 0 }
+              $codes = @{}; $truncated = $false
+              while ($null -ne ($line = $r.ReadLine())) {
+                foreach ($key in $rules.Keys) { if ($line -match $rules[$key]) { $counts[$key]++ } }
+                foreach ($m in [regex]::Matches($line,'(?i)\berror\s+(CS[0-9]{4})\b')) {
+                  $code = $m.Groups[1].Value.ToUpperInvariant()
+                  if ($codes.Count -lt 32 -or $codes.ContainsKey($code)) { $codes[$code] = 1 } else { $truncated = $true }
+                }
+              }
+              [ordered]@{ prior_run=48292254366; prior_job=148262574295; category_hits=$counts; compiler_codes=@($codes.Keys | Sort-Object); compiler_codes_truncated=$truncated } | ConvertTo-Json -Compress -Depth 4
+            } finally { $f.Dispose() }
+          } catch { Write-Output 'Previous owned Editor log unavailable; no classification.'; exit 1 }
