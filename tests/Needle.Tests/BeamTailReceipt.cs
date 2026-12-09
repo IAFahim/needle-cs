@@ -29,11 +29,18 @@ sealed class BeamTailReceipt(ITestOutputHelper output)
         if (step >= Limit) return;
         var lineage = Hash(history);
         output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} logits {lineage} {Hash(logits)}");
-        Span<int> bits = stackalloc int[13];
+        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} top {lineage} {HashTop(ids, scores, carry)}");
+    }
+
+    internal static string HashTop(ReadOnlySpan<int> ids, ReadOnlySpan<float> scores, float carry)
+    {
+        if (ids.Length is not (5 or 6) || scores.Length != ids.Length)
+            throw new ArgumentException("Expected matching width-5 or width-6 beam candidates.");
+        Span<int> bits = stackalloc int[1 + 2 * ids.Length];
         bits[0] = BitConverter.SingleToInt32Bits(carry);
         ids.CopyTo(bits[1..]);
-        MemoryMarshal.Cast<float, int>(scores).CopyTo(bits[7..]);
-        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} top {lineage} {Hash<int>(bits)}");
+        MemoryMarshal.Cast<float, int>(scores).CopyTo(bits[(1 + ids.Length)..]);
+        return Hash<int>(bits);
     }
 
     void Rank(int step, ReadOnlySpan<Whistle.BeamCandidate> rows)

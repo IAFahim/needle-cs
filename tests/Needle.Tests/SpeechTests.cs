@@ -125,7 +125,8 @@ public sealed class SpeechTests : IDisposable
         whistle.BeamWidth = beamWidth;
         if (stages != null) whistle.Observer = (stage, values) => Report("beam", stage, values);
 #if NEEDLE_BEAM_TRACE
-        if (stages != null && beamWidth == 6 && gain == 1f)
+        if (stages != null && Environment.GetEnvironmentVariable("NEEDLE_BEAM_TAIL_CASE") ==
+            $"width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8}")
             new BeamTailReceipt(output).Attach(whistle);
 #endif
         var beam = whistle.Transcribe(clip, "en").Text;

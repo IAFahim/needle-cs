@@ -355,6 +355,11 @@ jobs:
             if [[ "$receipt" != "$first" ]]; then failed=1; fi
           done
           if [[ -n "$failure_receipt" ]]; then
+            tail_case="$(awk '$NF=="reason=beam-missed" &&
+              (($4=="width=5" && $5=="gain=3f7eb852") || ($4=="width=6" && $5=="gain=3f800000")) {
+                print $4, $5; exit
+              }' <<< "$failure_receipt")"
+            tail_width="$(cut -d' ' -f1 <<< "$tail_case" | cut -d= -f2)"
             expected_shapes="$(awk '
               { print $0, "pass=input stage=pcm count=384000";
                 for (p=1;p<=2;p++) {
@@ -390,8 +395,8 @@ jobs:
                  grep -Eq '^[[:space:]]*Passed:[[:space:]]*5[[:space:]]*$' <<< "$log" &&
                  ! grep -Eq ' reason=(greedy-recovered|beam-missed)$' <<< "$receipt" &&
                  [[ "$(cut -d' ' -f2 <<< "$receipt" | LC_ALL=C sort -u)" == "$(cut -d' ' -f2 <<< "$failure_receipt" | LC_ALL=C sort -u)" &&
-                    "$(grep -F ' width=6 gain=3f800000 pass=input stage=pcm ' <<< "$control_stages")" == \
-                    "$(grep -F ' width=6 gain=3f800000 pass=input stage=pcm ' <<< "$neutral_stages")" ]]; then
+                    "$(grep -F ' pass=input stage=pcm ' <<< "$control_stages")" == \
+                    "$(grep -F ' pass=input stage=pcm ' <<< "$neutral_stages")" ]]; then
                 shift
                 recovery_policy="$policy"
                 recovery_env=("$@")
@@ -414,7 +419,7 @@ jobs:
               local tail_reuse=()
               shift 4
               if [[ "$policy" != default ]]; then tail_reuse=(--no-build --no-restore); fi
-              tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
+              tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 NEEDLE_BEAM_TAIL_CASE="$tail_case" dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
               tail_cases="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$tail_log" | LC_ALL=C sort)"
               tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64}))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
                 awk '$1=="cross" { print "0000 0", $0; next }
@@ -422,7 +427,7 @@ jobs:
                      { print "1"$1, ($2=="logits"?1:$2=="top"?2:$2=="rank"?3:4), $0 }' |
                 LC_ALL=C sort)"
               if [[ -z "$tail_rows" ]] ||
-                 ! awk '
+                 ! awk -v width="$tail_width" '
                   $3=="cross" { cross++; next }
                   $3=="end" { end++; last=$4; next }
                   $4=="logits" { k=$3 FS $5; if (++logits[k] != 1) bad=1; l[$3]++; next }
@@ -435,7 +440,7 @@ jobs:
                     for (k in top) if (logits[k]!=1) exit 1
                     for (i=0; i<last; i++) {
                       s=sprintf("%03d",i)
-                      if (l[s]<1 || l[s]>6 || l[s]!=t[s] || r[s]!=1 || p[s]!=1) exit 1
+                      if (l[s]<1 || l[s]>width || l[s]!=t[s] || r[s]!=1 || p[s]!=1) exit 1
                     }
                     for (s in p) if (s+0>=last) exit 1
                     for (s in l) if (s+0>=last) exit 1
@@ -485,7 +490,8 @@ jobs:
                 control no-evex -u NEEDLE_TIER NEEDLE_NOEVEX=1 || failed=1
               fi
               recovery_control scalar NEEDLE_SCALAR=1 NEEDLE_TIER=Scalar || failed=1
-              if grep -Eq ' width=6 gain=3f800000 .* reason=beam-missed$' <<< "$failure_receipt"; then
+              if [[ -n "$tail_case" ]]; then
+                printf 'NEEDLE_BEAM_TAIL_CASE %s\n' "$tail_case"
                 prepare_tail_trace
                 if tail_trace default "$failure_status" "$failure_receipt" "$neutral_stages"; then
                   native_tail="$tail_rows"
