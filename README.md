@@ -147,6 +147,19 @@ var voiceCall = voice.Complete(pcm);
 
 ## Performance
 
+### Latest tested comparator: Cactus 4.2.2
+
+The [same-input Cactus 4.2.2 comparison](https://github.com/IAFahim/needle-cs/actions/runs/48289877962) used the unchanged pinned Needle 3 weights, 192 text cases, and four threads:
+
+| Hosted Linux | needle-cs | Cactus 4.1.0 | Cactus 4.2.2 |
+|---|---:|---:|---:|
+| x64 | 180/192 | 177/192 | 178/192 |
+| ARM64 | 179/192 | 177/192 | 179/192 |
+
+These totals hide different failing cases. Needle-CS passed 2 of 6 complete suites on each host; Cactus 4.2.2 passed none under this harness's critical-case rule. The latency run completed, but no prompts met its all-engine same-output and same-token-count rule, so those timings are not a matched-work speed claim. Whistle and Unity are not covered by this comparison.
+
+### Previous 4.1.0 comparison
+
 The [4.x acceptance run](https://github.com/IAFahim/needle-cs/actions/runs/46012876375) tested six tool-call suites: needle-cs scored 180/192 on both Linux x64 and ARM64; the pinned upstream engine scored 177/192 on x64 and 176/192 on ARM64. This was a tool-call comparison, not blanket parity.
 
 The [matching 4.x benchmark](https://github.com/IAFahim/needle-cs/actions/runs/46012876089) used pinned `libcactus` 4.1.0. On the four-thread game workload, best-of-five wall time was 51.7 vs 114.2 ms on x64 and 79.2 vs 85.1 ms on ARM64 (needle-cs vs upstream). These are results from that run, not measurements against newer 4.x releases or a Unity performance promise.
