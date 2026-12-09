@@ -51,18 +51,22 @@ internal sealed unsafe class Pool : IDisposable
         [FieldOffset(3 * CacheLine)] public int Sleeping;
         [FieldOffset(3 * CacheLine + 4)] public int Stopping;
         [FieldOffset(3 * CacheLine + 8)] public int Paused;
-        [FieldOffset(4 * CacheLine)] public long TeamTicket;
         [FieldOffset(4 * CacheLine + 8)] public delegate*<void*, int, void> TeamFunction;
         [FieldOffset(4 * CacheLine + 16)] public void* TeamContext;
         [FieldOffset(4 * CacheLine + 24)] public int TeamDone;
-        [FieldOffset(4 * CacheLine + 28)] public int TeamActive;
-        [FieldOffset(4 * CacheLine + 32)] public int TeamMembers;
         [FieldOffset(5 * CacheLine)] public int CallerSleeping;
         [FieldOffset(5 * CacheLine + 8)] public long PingTicket;
     }
 
+    struct Mailbox
+    {
+        public long Invitation;
+        public int Parked;
+    }
+
     readonly Control* control;
     readonly Thread[] workers;
+    readonly Mailbox[] mailboxes;
     readonly ThreadPolicy policy;
     readonly int[] nativeWorkerIds;
     readonly long spinTicks;
@@ -96,7 +100,7 @@ internal sealed unsafe class Pool : IDisposable
     {
     }
 
-    internal Pool(ThreadPolicy requested, bool sampleSystemIdle)
+    internal Pool(ThreadPolicy requested, bool sampleSystemIdle, Action<int>? beforeWorkerStart = null)
     {
         idleKnown = sampleSystemIdle;
         policy = WithDiagnosticOverrides(requested);
@@ -108,6 +112,7 @@ internal sealed unsafe class Pool : IDisposable
         var callerSlots = policy.Caller == CallerRole.Participates && policy.Placement != CorePlacement.Explicit ? 1 : 0;
         workers = new Thread[policy.Workers];
         nativeWorkerIds = new int[workers.Length];
+        mailboxes = new Mailbox[workers.Length];
         teamSize = Members;
         teamCost = new double[Members + 1];
         pongs = new long[workers.Length];
@@ -123,7 +128,7 @@ internal sealed unsafe class Pool : IDisposable
         {
             var index = i;
             var cpu = cores.Length > 0 ? cores[(i + callerSlots) % cores.Length] : -1;
-            workers[i] = new Thread(() => Work(index, cpu)) { IsBackground = true, Name = $"needle-{i}" };
+            workers[i] = new Thread(() => { beforeWorkerStart?.Invoke(index); Work(index, cpu); }) { IsBackground = true, Name = $"needle-{i}" };
             workers[i].Start();
         }
     }
@@ -241,7 +246,7 @@ internal sealed unsafe class Pool : IDisposable
     public void RunAdaptiveTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members) =>
         RunTeam(function, context, barrier, members, true);
 
-    void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members, bool adapt)
+    internal void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members, bool adapt, Action? beforePublish = null)
     {
         members = Math.Min(members, Members);
         // A paused pool still runs a team on its workers: running the members one after another on the
@@ -260,20 +265,23 @@ internal sealed unsafe class Pool : IDisposable
         barrier->SpinTicks = waitTicks;
         barrier->Sleepers = 0;
         var started = Stopwatch.GetTimestamp();
-        var generation = Volatile.Read(ref control->TeamTicket) + 1;
         control->TeamFunction = function;
         control->TeamContext = context;
-        control->TeamMembers = participates ? members - 1 : members;
+        var selected = participates ? members - 1 : members;
         Volatile.Write(ref control->TeamDone, 0);
-        Interlocked.Exchange(ref control->TeamTicket, generation);
-        if (Volatile.Read(ref control->Sleeping) > 0) WakeAll();
+        beforePublish?.Invoke();
+        for (var i = 0; i < selected; i++)
+            Volatile.Write(ref mailboxes[i].Invitation, unchecked(mailboxes[i].Invitation + 1));
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref control->Sleeping) != 0)
+            for (var i = 0; i < selected; i++)
+                if (Volatile.Read(ref mailboxes[i].Parked) != 0) { WakeAll(); break; }
         if (participates)
         {
             function(context, members - 1);
             Interlocked.Increment(ref control->TeamDone);
         }
         WaitForWorkers(ref control->TeamDone, members);
-        Volatile.Write(ref control->TeamActive, 0);
         if (adapt && !IsPaused) RecordAdaptiveTeamCost(members, Stopwatch.GetTimestamp() - started);
     }
 
@@ -545,8 +553,10 @@ internal sealed unsafe class Pool : IDisposable
     {
         lock (gate)
         {
+            Volatile.Write(ref mailboxes[index].Parked, 1);
             Interlocked.Increment(ref control->Sleeping);
-            while (Volatile.Read(ref control->Stopping) == 0 && Volatile.Read(ref control->TeamTicket) == teamSeen && (IsPaused || (!HasWork(index) && Volatile.Read(ref control->PingTicket) == pingSeen))) Monitor.Wait(gate);
+            while (Volatile.Read(ref control->Stopping) == 0 && Volatile.Read(ref mailboxes[index].Invitation) == teamSeen && (IsPaused || (!HasWork(index) && Volatile.Read(ref control->PingTicket) == pingSeen))) Monitor.Wait(gate);
+            Volatile.Write(ref mailboxes[index].Parked, 0);
             Interlocked.Decrement(ref control->Sleeping);
         }
     }
@@ -556,6 +566,7 @@ internal sealed unsafe class Pool : IDisposable
         Volatile.Write(ref nativeWorkerIds[index], OsThreads.CurrentThreadId());
         OsThreads.ConfigureCurrentThread(policy.Priority, policy.Placement, cpu);
         var deadline = Stopwatch.GetTimestamp() + spinTicks;
+        ref var invitation = ref mailboxes[index].Invitation;
         var teamSeen = 0L;
         var pingSeen = 0L;
         var spins = 0;
@@ -568,11 +579,10 @@ internal sealed unsafe class Pool : IDisposable
                 Volatile.Write(ref pongs[index], Stopwatch.GetTimestamp());
             }
             var paused = IsPaused;
-            var teamTicket = Volatile.Read(ref control->TeamTicket);
+            var teamTicket = Volatile.Read(ref invitation);
             if (teamTicket != teamSeen)
             {
                 teamSeen = teamTicket;
-                if (index >= control->TeamMembers) continue;
                 var teamFunction = control->TeamFunction;
                 var teamContext = control->TeamContext;
                 teamFunction(teamContext, index);
