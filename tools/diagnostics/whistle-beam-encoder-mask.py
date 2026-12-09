@@ -34,13 +34,17 @@ def check(text, case, mode):
 
 def compare(native, active, case, mode):
     n, a = check(native, case, "native"), check(active, case, mode)
+    first_forced = 1 if mode == "later" else 0
     for decoder_pass in ("greedy", "beam"):
-        if n[decoder_pass, 0][0] != a[decoder_pass, 0][0]:
-            raise ValueError(f"{decoder_pass} layer 0 Q/K/V inputs changed")
-        if mode == "later" and n[decoder_pass, 0][1] != a[decoder_pass, 0][1]:
-            raise ValueError(f"{decoder_pass} native layer 0 output changed")
-        first = next((str(layer) for layer in range(8) if n[decoder_pass, layer] != a[decoder_pass, layer]), "none")
-        print(f"NEEDLE_BEAM_ENCODER_BOUNDARY mode={mode} pass={decoder_pass} first={first}")
+        for layer in range(first_forced):
+            if n[decoder_pass, layer] != a[decoder_pass, layer]:
+                raise ValueError(f"{decoder_pass} native layer {layer} input or output changed before intervention")
+        if n[decoder_pass, first_forced][0] != a[decoder_pass, first_forced][0]:
+            raise ValueError(f"{decoder_pass} layer {first_forced} Q/K/V inputs changed at the intervention")
+    for decoder_pass in ("greedy", "beam"):
+        first_qkv = next((str(layer) for layer in range(8) if n[decoder_pass, layer][0] != a[decoder_pass, layer][0]), "none")
+        first_attention = next((str(layer) for layer in range(8) if n[decoder_pass, layer][1] != a[decoder_pass, layer][1]), "none")
+        print(f"NEEDLE_BEAM_ENCODER_BOUNDARY mode={mode} pass={decoder_pass} first_qkv={first_qkv} first_attention={first_attention}")
 
 
 def self_test():
@@ -56,7 +60,15 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("invalid route coverage passed")
-    print("PASS: four valid masks; planted off-by-one, unqualified route and missing row rejected")
+    changed_boundary = receipt(0xfe).replace(f"layer=1 route=2 qkv={'a'*64}", f"layer=1 route=2 qkv={'c'*64}", 1)
+    try:
+        compare(receipt(0), changed_boundary, case, "later")
+    except ValueError as error:
+        if "Q/K/V inputs changed at the intervention" not in str(error):
+            raise
+    else:
+        raise AssertionError("changed first forced input passed")
+    print("PASS: four valid masks; planted off-by-one, unqualified route, missing row and changed first forced input rejected")
 
 
 def main():
