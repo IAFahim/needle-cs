@@ -1,0 +1,115 @@
+name: Native Windows Unity inventory (no tests)
+on:
+  push:
+    branches: [dot/unity-worst-main-thread-ask]
+permissions: {}
+jobs:
+  source:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '0dd47317510bcc3a83a992c69ccf8b5177ebfd07' && !github.event.deleted
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      packages: ${{ steps.source.outputs.packages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=0dd47317510bcc3a83a992c69ccf8b5177ebfd07
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git diff --name-status "$base" HEAD)" == $'A\t.github/workflows/owned-windows-unity-preflight.yml' ]]
+          lock=unity/NeedleDemo/Packages/packages-lock.json
+          [[ "$(git rev-parse "HEAD:$lock")" == c079caa820ac0290e885835da05ca6b657408a19 ]]
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          data=json.loads(Path('unity/NeedleDemo/Packages/packages-lock.json').read_text())['dependencies']
+          rows=[]
+          for name, value in sorted(data.items()):
+              kind, version=value['source'], value['version']
+              if kind=='local':
+                  assert (name,version)==('com.needle.inference','file:../../com.needle.inference')
+                  continue
+              assert kind in ('builtin','registry') and re.fullmatch(r'com\.unity\.[a-z0-9.-]+',name)
+              assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
+              if kind=='registry':
+                  assert value['url']=='https://packages.unity.com'
+              rows.append([kind,name,version])
+          assert sum(row[0]=='registry' for row in rows)==10 and len(rows)==66
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('packages='+json.dumps(rows,separators=(',',':')),file=f)
+          PY
+  inventory:
+    name: Installed editor and offline package inventory only
+    needs: source
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == '0dd47317510bcc3a83a992c69ccf8b5177ebfd07' && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 5
+    steps:
+      - name: Read version metadata and package manifests (no editor or UPM process)
+        shell: powershell
+        env:
+          REQUIRED_PACKAGES: ${{ needs.source.outputs.packages }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function PlainLocal([string]$p,[bool]$directory) {
+            if (!$p -or $p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')) { return $false }
+            $full=[IO.Path]::GetFullPath($p)
+            if ($p.TrimEnd('\') -ne $full.TrimEnd('\')) { return $false }
+            $root=[IO.Path]::GetPathRoot($full)
+            if (([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Fixed) { return $false }
+            $current=$root
+            foreach($part in $full.Substring($root.Length).Split('\',[StringSplitOptions]::RemoveEmptyEntries)){
+              $current=[IO.Path]::Combine($current,$part)
+              if (![IO.File]::Exists($current) -and ![IO.Directory]::Exists($current)) { return $false }
+              if (([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0){ return $false }
+            }
+            if ($directory) { return [IO.Directory]::Exists($full) }
+            return [IO.File]::Exists($full)
+          }
+          function HasDescriptor([string]$folder,[string]$name,[string]$version) {
+            $p=[IO.Path]::Combine($folder,'package.json')
+            if (!(PlainLocal $p $false)) { return $false }
+            $f=[IO.FileInfo]::new($p)
+            if ($f.Length -lt 2 -or $f.Length -gt 1048576) { return $false }
+            $descriptor=([IO.File]::ReadAllText($p) | ConvertFrom-Json)
+            return ($descriptor.name -ceq $name -and $descriptor.version -ceq $version)
+          }
+          try {
+            if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or ![Environment]::Is64BitProcess){ throw 'host' }
+            $exe=$env:UNITY_EDITOR
+            if (!$exe){$exe=[IO.Path]::Combine($env:ProgramFiles,'Unity\Hub\Editor\7000.0.0a16\Editor\Unity.exe')}
+            $exact=$false; $bundle=$false; $built=0; $cached=0
+            $safeExe=([IO.Path]::GetFileName($exe) -ieq 'Unity.exe' -and (PlainLocal $exe $false))
+            if ($safeExe){
+              $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+              $meta="$($v.ProductVersion) $($v.FileVersion)"
+              $exact=($meta -match '(?<![0-9A-Za-z])7000\.0\.0a16(?![0-9A-Za-z])' -and $meta -match '(?<![0-9A-Fa-f])0745a91df592(?![0-9A-Fa-f])')
+              $d=[IO.Path]::GetDirectoryName($exe)
+              $bundle=(PlainLocal ([IO.Path]::Combine($d,'Data\Resources\PackageManager\Server\UnityPackageManager.exe')) $false)
+            }
+            $cache=$env:NEEDLE_UNITY_OFFLINE_PACKAGES
+            $safeCache=(PlainLocal $cache $true) -and ($cache -ne [IO.Path]::GetPathRoot($cache))
+            foreach ($row in (ConvertFrom-Json $env:REQUIRED_PACKAGES)){
+              $kind,$name,$version=$row
+              if ($kind -ceq 'builtin' -and $safeExe){
+                $folder=[IO.Path]::Combine($d,'Data\Resources\PackageManager\BuiltInPackages',$name)
+                if (HasDescriptor $folder $name $version){$built++}
+              }
+              if ($kind -ceq 'registry' -and $safeCache){
+                $folder=[IO.Path]::Combine($cache,"$name@$version")
+                if (HasDescriptor $folder $name $version){$cached++}
+              }
+            }
+            Write-Output "Editor version and revision verified: $exact; package manager executable present: $bundle."
+            Write-Output "Pinned package descriptors present: built-in $built/56; dedicated offline registry packages $cached/10."
+            Write-Output 'Inventory only: license, archive integrity, Unity import, PlayMode and gamepath receipt NOT tested.'
+            if (!$exact -or !$bundle -or $built -ne 56 -or $cached -ne 10){exit 1}
+          } catch { Write-Output 'BLOCKED: failed to verify the local inventory; no paths or diagnostic contents disclosed.'; exit 1 }
