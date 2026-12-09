@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   source:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'b72f64904e36a317d07ecdd2faa3eea46c2c1341' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'd894b740f70dfa5df7454da0c35ab75c33dc87be' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -43,7 +43,7 @@ jobs:
 
   windows:
     needs: source
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'b72f64904e36a317d07ecdd2faa3eea46c2c1341' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'd894b740f70dfa5df7454da0c35ab75c33dc87be' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 45
     permissions:
@@ -68,6 +68,41 @@ jobs:
           function Check([bool]$passed, [string]$category) {
             if (!$passed) { throw $category }
           }
+          function CompilerTags([string]$logText, [string]$checkout, [string]$projectRoot) {
+            $compare = [StringComparison]::OrdinalIgnoreCase
+            $checkout = $checkout.Replace('\','/').TrimEnd('/') + '/'
+            $projectRoot = $projectRoot.Replace('\','/').TrimEnd('/') + '/'
+            $all = [regex]'(?i)\b(error|warning)\s+(CS\d{4})\b'
+            $source = [regex]'(?i)^\s*(?<path>[^\"<>|]*?\.cs)\((?:\d+,){0,3}\d+\)\s*:\s*$'
+            $tags = foreach ($line in ($logText -split '\r?\n')) {
+              foreach ($match in $all.Matches($line)) {
+                $origin = 'unknown'
+                $loc = $source.Match($line.Substring(0,$match.Index))
+                if ($loc.Success) {
+                  $path = $loc.Groups['path'].Value.Trim().Replace('\','/')
+                  if ($path.StartsWith($projectRoot,$compare)) { $path = $path.Substring($projectRoot.Length) }
+                  elseif ($path.StartsWith($checkout,$compare)) { $path = $path.Substring($checkout.Length) }
+                  if ($path -notmatch '(?:^|/)\.\.?(?:/|$)') {
+                    if ($path -match '^(?:Assets/|Packages/com\.needle\.inference/|unity/(?:NeedleDemo/Assets|com\.needle\.inference)/)') { $origin = 'owned' }
+                    elseif ($path -match '^Library/PackageCache/(?!com\.needle\.inference(?:@|/))[A-Za-z0-9._-]+(?:@[^/]+)?/') { $origin = 'dependency' }
+                  }
+                }
+                $origin + '/' + $match.Groups[1].Value.ToLowerInvariant() + '/' + $match.Groups[2].Value.ToUpperInvariant()
+              }
+            }
+            return ($tags | Sort-Object -Unique)
+          }
+          $sample = @'
+          Assets\Example.cs(1,2): warning CS0414: PRIVATE
+          Library\PackageCache\com.unity.sample@token\Example.cs(1,2): warning CS0618: PRIVATE
+          C:\owned\unity\NeedleDemo\Assets\Example.cs(1,2): error CS1522: PRIVATE
+          warning CS0168: PRIVATE
+          Library\PackageCache\com.needle.inference@token\Example.cs(1,2): warning CS0169: PRIVATE
+          Library/PackageCache/../Example.cs(1,2): warning CS0999: PRIVATE
+          '@
+          $tags = @(CompilerTags $sample 'C:\owned' 'C:\owned\unity\NeedleDemo')
+          $expectedTags = @('dependency/warning/CS0618','owned/error/CS1522','owned/warning/CS0414','unknown/warning/CS0168','unknown/warning/CS0169','unknown/warning/CS0999')
+          Check (($tags -join ',') -ceq ($expectedTags -join ',')) 'Compiler origin classification self-test failed'
           function Digest([string]$file) {
             return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
           }
@@ -145,7 +180,7 @@ jobs:
                 if ($packages) { throw 'Editor could not resolve the pinned packages' }
                 throw 'Unity did not complete with verified a22 startup'
               }
-              $compiler = @([regex]::Matches([IO.File]::ReadAllText($log),'(?i)\b(error|warning)\s+(CS\d{4})\b') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() + ' ' + $_.Groups[2].Value.ToUpperInvariant() } | Sort-Object -Unique)
+              $compiler = @(CompilerTags ([IO.File]::ReadAllText($log)) $root $project)
               if ($compiler.Count -gt 0) {
                 $phase = if ($name.EndsWith('.WindowsSubmitWakeBreakdown')) { 'split' } else { 'canonical' }
                 throw ("Unity emitted C# diagnostics (" + $phase + "): " + ($compiler -join ', '))
