@@ -1,0 +1,91 @@
+name: Capture the Linux heavy Whistle failure
+on:
+  push:
+    branches: [dot/needle85-intel-heavy-evidence]
+    paths: ['.github/workflows/whistle-intel-heavy-evidence.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/needle85-intel-heavy-evidence' && github.event.before == '6518c0bd86c2570a7716d4e0c5cb6c03293f119b' && !github.event.deleted
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and select the Intel evidence lane
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=6518c0bd86c2570a7716d4e0c5cb6c03293f119b
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git diff --name-only "$base" HEAD)" == '.github/workflows/whistle-intel-heavy-evidence.yml' ]]
+          mkdir -p evidence
+          lscpu | awk '/^(Model name|Flags):/' | tee evidence/cpu.txt
+          if ! grep -q 'GenuineIntel' /proc/cpuinfo; then
+            echo 'BLOCKED: standard hosted lane assigned a non-Intel CPU; not a reproduction.' | tee evidence/verdict.txt
+            exit 3
+          fi
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            10.0.405
+            11.0.100
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ref-fixtures
+          run-id: 48293326885
+          github-token: ${{ github.token }}
+          path: ref
+      - name: Run the unchanged heavy assertion first and capture evidence on the same host
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ! -e global.json ]]
+          printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"disable","allowPrerelease":false}}' > global.json
+          export TMPDIR
+          TMPDIR="$(mktemp -d "$RUNNER_TEMP/needle85-intel.XXXXXX")"
+          cp global.json "$TMPDIR/global.json"
+          [[ "$(dotnet --version)" == 11.0.100 ]]
+          dotnet --list-runtimes | tee evidence/runtimes.txt
+          grep -Eq '^Microsoft\.NETCore\.App 10\.0\.16 ' evidence/runtimes.txt
+          shopt -s nullglob
+          bash tools/fetch.sh --verify
+          export NEEDLE_REQUIRE_MODEL=1
+          dotnet run -c Release --project src/Needle.Cli -- cpu | tee evidence/needle-cpu.txt
+          filter='FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests'
+          rc=0
+          dotnet test tests/Needle.Tests -c Release --filter "$filter" --logger 'console;verbosity=normal' --logger 'trx;LogFileName=original.trx' --results-directory evidence 2>&1 | tee evidence/original.log || rc=$?
+          if ((rc == 0)); then
+            echo 'The Intel heavy execution did not reproduce the original failure.' | tee evidence/verdict.txt
+            exit 0
+          fi
+          if ! grep -Eq 'Failed Needle\.Tests\.SpeechTests\.BeamSearchRecoversWordsGreedyDecodingMisses\(beamWidth: 6, gain: 1\)' evidence/original.log; then
+            echo 'Original heavy run failed, but not the named width-6/gain-1 case.' | tee evidence/verdict.txt
+            exit "$rc"
+          fi
+          if ! grep -Eq '\.NET 10\.0\.16([),[:space:]]|$)' evidence/original.log; then
+            echo 'Named failure observed but the actual test-host runtime was not verified.' | tee evidence/verdict.txt
+            exit "$rc"
+          fi
+          echo 'Original Intel width-6/gain-1 failure preserved; starting same-host controls.' | tee evidence/verdict.txt
+          control=0
+          bash tools/diagnostics/whistle-beam-repeatability.sh 2>&1 | tee evidence/same-host.log || control=$?
+          printf 'original_exit=%s diagnostic_exit=%s\n' "$rc" "$control" >> evidence/verdict.txt
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: intel-heavy-whistle-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 5
