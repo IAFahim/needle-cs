@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using Needle.Cli;
 using Xunit;
 
 namespace Needle.Tests;
@@ -135,6 +137,17 @@ public sealed class TierDispatchTests
             return;
         Assert.Equal(Tiers.Resolve(null, Tiers.Detected, None), Tiers.Active);
         Assert.Equal(EvexVnni.Ready, Tiers.Detected.Avx512Vnni);
+    }
+
+    [Fact]
+    public void BenchmarkReportsTheSelectedTierWithoutChangingSimdFamily()
+    {
+        var output = new BenchJson().BeginObject();
+        BenchMachine.Write(output);
+        using var report = JsonDocument.Parse(output.EndObject().ToString());
+        var machine = report.RootElement.GetProperty("machine");
+        Assert.Equal(Tiers.Active.ToString(), machine.GetProperty("cpu_tier").GetString());
+        Assert.Equal(Simd.UseNeon ? "neon" : Simd.UseAvx ? "avx2" : "scalar", machine.GetProperty("simd").GetString());
     }
 
     static CpuFeatures Machine(string name) => name switch

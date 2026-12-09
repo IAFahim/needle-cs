@@ -178,6 +178,7 @@ internal static class BenchMachine
             .Field("logical_cores", Environment.ProcessorCount)
             .Field("runtime", RuntimeInformation.FrameworkDescription)
             .Field("simd", SimdTier)
+            .Field("cpu_tier", Tiers.Active.ToString())
             .Field("native_alloc_counters", Mem.CountersEnabled)
             .EndObject();
 
