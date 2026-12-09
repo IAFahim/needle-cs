@@ -52,10 +52,6 @@ public sealed unsafe partial class Whistle : IDisposable
     int frames;
 
     internal StageObserver? Observer { get; set; }
-#if NEEDLE_BEAM_TRACE
-    internal delegate void BeamCrossTrace(ReadOnlySpan<sbyte> keys, ReadOnlySpan<float> keyScales, ReadOnlySpan<sbyte> values, ReadOnlySpan<float> valueScales);
-    internal BeamCrossTrace? TraceCross { get; set; }
-#endif
 
     public int Frames => frames;
     public IReadOnlyList<string> Languages => languages;
@@ -1004,14 +1000,6 @@ public sealed unsafe partial class Whistle : IDisposable
         }
         memory.Frames = count;
         decoder.Attach(memory);
-#if NEEDLE_BEAM_TRACE
-        if (TraceCross != null)
-        {
-            var slots = count * heads * g.Layers;
-            TraceCross(new ReadOnlySpan<sbyte>(memory.Keys, slots * g.QkDim), new ReadOnlySpan<float>(memory.KeyScales, slots),
-                new ReadOnlySpan<sbyte>(memory.Values, slots * g.VDim), new ReadOnlySpan<float>(memory.ValueScales, slots));
-        }
-#endif
         if (Observer != null)
         {
             Observer("cross_key0", DequantizedCross(memory.Keys, memory.KeyScales, g.QkDim, 0));

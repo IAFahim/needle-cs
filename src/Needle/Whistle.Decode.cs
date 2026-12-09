@@ -228,15 +228,6 @@ public sealed unsafe partial class Whistle
     public int BeamWidth { get; set; } = 3;
     public float BeamLengthPenalty { get; set; } = 1f;
 
-#if NEEDLE_BEAM_TRACE
-    internal delegate void BeamParentsTrace(int step, ReadOnlySpan<int> history, ReadOnlySpan<float> logits, ReadOnlySpan<int> ids, ReadOnlySpan<float> scores, float carry);
-    internal delegate void BeamRankTrace(int step, ReadOnlySpan<BeamCandidate> ranked);
-    internal delegate void BeamPruneTrace(int step, int kept, int finished, float bestFinished, float bestLive, ReadOnlySpan<int> winner, int stop);
-    internal BeamParentsTrace? TraceParents { get; set; }
-    internal BeamRankTrace? TraceRank { get; set; }
-    internal BeamPruneTrace? TracePrune { get; set; }
-    internal
-#endif
     struct BeamCandidate
     {
         public float Score;
@@ -442,17 +433,10 @@ public sealed unsafe partial class Whistle
                     fixed (float* lp = logits)
                         Ops.TopKLogSoftmax(lp, textVocab, width, topIdx, topLogProbs, trackProbs ? topProbs : null, true);
                 }
-#if NEEDLE_BEAM_TRACE
-                TraceParents?.Invoke(step, new ReadOnlySpan<int>(liveTokens, i * stride, liveLengths[i]), logits[..textVocab],
-                    new ReadOnlySpan<int>(topIdx, width), new ReadOnlySpan<float>(topLogProbs, width), liveScores[i]);
-#endif
                 for (var k = 0; k < width; k++)
                     candidates[n++] = new BeamCandidate { Score = liveScores[i] + topLogProbs[k], Prob = trackProbs ? topProbs[k] : 0f, Parent = i, Token = topIdx[k] };
             }
             SortCandidates(candidates, n);
-#if NEEDLE_BEAM_TRACE
-            TraceRank?.Invoke(step, candidates.AsSpan(0, n));
-#endif
             var kept = 0;
             for (var c = 0; c < n; c++)
             {
@@ -481,28 +465,13 @@ public sealed unsafe partial class Whistle
                 }
                 if (kept >= width) break;
             }
-            if (kept == 0)
-            {
-#if NEEDLE_BEAM_TRACE
-                TracePrune?.Invoke(step, kept, finishedCount, bestFinished, float.NegativeInfinity,
-                    outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), 1);
-#endif
-                break;
-            }
+            if (kept == 0) break;
             if (finishedCount >= width)
             {
                 var bestLive = float.NegativeInfinity;
                 for (var j = 0; j < kept; j++) bestLive = MathF.Max(bestLive, Normalized(pickScores[j], liveLengths[parents[j]] + 1));
-#if NEEDLE_BEAM_TRACE
-                TracePrune?.Invoke(step, kept, finishedCount, bestFinished, bestLive,
-                    outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), bestFinished >= bestLive ? 2 : 0);
-#endif
                 if (bestFinished >= bestLive) break;
             }
-#if NEEDLE_BEAM_TRACE
-            else TracePrune?.Invoke(step, kept, finishedCount, bestFinished, float.NegativeInfinity,
-                outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), 0);
-#endif
             for (var p = 0; p < liveCount; p++) lastChild[p] = -1;
             for (var j = 0; j < kept; j++) lastChild[parents[j]] = j;
             if (beamParallel)

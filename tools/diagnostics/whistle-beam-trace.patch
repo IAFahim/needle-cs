@@ -1,0 +1,110 @@
+diff --git a/Directory.Build.props b/Directory.Build.props
+index 1f06e41..1473a28 100644
+--- a/Directory.Build.props
++++ b/Directory.Build.props
+@@ -8,6 +8,7 @@
+     <InvariantGlobalization>true</InvariantGlobalization>
+     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+     <Optimize>true</Optimize>
++    <DefineConstants Condition="'$(Configuration)' == 'BeamTrace'">$(DefineConstants);NEEDLE_BEAM_TRACE</DefineConstants>
+     <DebugType>portable</DebugType>
+     <TieredPGO>false</TieredPGO>
+     <TieredCompilation>false</TieredCompilation>
+diff --git a/src/Needle/Whistle.Decode.cs b/src/Needle/Whistle.Decode.cs
+index 91732b3..ca52ab5 100644
+--- a/src/Needle/Whistle.Decode.cs
++++ b/src/Needle/Whistle.Decode.cs
+@@ -228,6 +228,15 @@ public sealed unsafe partial class Whistle
+     public int BeamWidth { get; set; } = 3;
+     public float BeamLengthPenalty { get; set; } = 1f;
+
++#if NEEDLE_BEAM_TRACE
++    internal delegate void BeamParentsTrace(int step, ReadOnlySpan<int> history, ReadOnlySpan<float> logits, ReadOnlySpan<int> ids, ReadOnlySpan<float> scores, float carry);
++    internal delegate void BeamRankTrace(int step, ReadOnlySpan<BeamCandidate> ranked);
++    internal delegate void BeamPruneTrace(int step, int kept, int finished, float bestFinished, float bestLive, ReadOnlySpan<int> winner, int stop);
++    internal BeamParentsTrace? TraceParents { get; set; }
++    internal BeamRankTrace? TraceRank { get; set; }
++    internal BeamPruneTrace? TracePrune { get; set; }
++    internal
++#endif
+     struct BeamCandidate
+     {
+         public float Score;
+@@ -433,10 +442,17 @@ public sealed unsafe partial class Whistle
+                     fixed (float* lp = logits)
+                         Ops.TopKLogSoftmax(lp, textVocab, width, topIdx, topLogProbs, trackProbs ? topProbs : null, true);
+                 }
++#if NEEDLE_BEAM_TRACE
++                TraceParents?.Invoke(step, new ReadOnlySpan<int>(liveTokens, i * stride, liveLengths[i]), logits[..textVocab],
++                    new ReadOnlySpan<int>(topIdx, width), new ReadOnlySpan<float>(topLogProbs, width), liveScores[i]);
++#endif
+                 for (var k = 0; k < width; k++)
+                     candidates[n++] = new BeamCandidate { Score = liveScores[i] + topLogProbs[k], Prob = trackProbs ? topProbs[k] : 0f, Parent = i, Token = topIdx[k] };
+             }
+             SortCandidates(candidates, n);
++#if NEEDLE_BEAM_TRACE
++            TraceRank?.Invoke(step, candidates.AsSpan(0, n));
++#endif
+             var kept = 0;
+             for (var c = 0; c < n; c++)
+             {
+@@ -465,13 +481,28 @@ public sealed unsafe partial class Whistle
+                 }
+                 if (kept >= width) break;
+             }
+-            if (kept == 0) break;
++            if (kept == 0)
++            {
++#if NEEDLE_BEAM_TRACE
++                TracePrune?.Invoke(step, kept, finishedCount, bestFinished, float.NegativeInfinity,
++                    outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), 1);
++#endif
++                break;
++            }
+             if (finishedCount >= width)
+             {
+                 var bestLive = float.NegativeInfinity;
+                 for (var j = 0; j < kept; j++) bestLive = MathF.Max(bestLive, Normalized(pickScores[j], liveLengths[parents[j]] + 1));
++#if NEEDLE_BEAM_TRACE
++                TracePrune?.Invoke(step, kept, finishedCount, bestFinished, bestLive,
++                    outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), bestFinished >= bestLive ? 2 : 0);
++#endif
+                 if (bestFinished >= bestLive) break;
+             }
++#if NEEDLE_BEAM_TRACE
++            else TracePrune?.Invoke(step, kept, finishedCount, bestFinished, float.NegativeInfinity,
++                outTokens.AsSpan(0, Math.Max(0, bestFinishedLength)), 0);
++#endif
+             for (var p = 0; p < liveCount; p++) lastChild[p] = -1;
+             for (var j = 0; j < kept; j++) lastChild[parents[j]] = j;
+             if (beamParallel)
+diff --git a/src/Needle/Whistle.cs b/src/Needle/Whistle.cs
+index bd49f4f..618e6d0 100644
+--- a/src/Needle/Whistle.cs
++++ b/src/Needle/Whistle.cs
+@@ -52,6 +52,10 @@ public sealed unsafe partial class Whistle : IDisposable
+     int frames;
+
+     internal StageObserver? Observer { get; set; }
++#if NEEDLE_BEAM_TRACE
++    internal delegate void BeamCrossTrace(ReadOnlySpan<sbyte> keys, ReadOnlySpan<float> keyScales, ReadOnlySpan<sbyte> values, ReadOnlySpan<float> valueScales);
++    internal BeamCrossTrace? TraceCross { get; set; }
++#endif
+
+     public int Frames => frames;
+     public IReadOnlyList<string> Languages => languages;
+@@ -1000,6 +1004,14 @@ public sealed unsafe partial class Whistle : IDisposable
+         }
+         memory.Frames = count;
+         decoder.Attach(memory);
++#if NEEDLE_BEAM_TRACE
++        if (TraceCross != null)
++        {
++            var slots = count * heads * g.Layers;
++            TraceCross(new ReadOnlySpan<sbyte>(memory.Keys, slots * g.QkDim), new ReadOnlySpan<float>(memory.KeyScales, slots),
++                new ReadOnlySpan<sbyte>(memory.Values, slots * g.VDim), new ReadOnlySpan<float>(memory.ValueScales, slots));
++        }
++#endif
+         if (Observer != null)
+         {
+             Observer("cross_key0", DequantizedCross(memory.Keys, memory.KeyScales, g.QkDim, 0));

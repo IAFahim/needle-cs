@@ -315,6 +315,8 @@ jobs:
             test "$(awk -v f="$fixture" '$1=="file" && $6==f {print $2}' tools/ref.lock)" = "$hash"
             printf 'NEEDLE_BEAM_FIXTURE sha256=%s path=%s\n' "$hash" "$fixture"
           done
+          trace_patch="$PWD/tools/diagnostics/whistle-beam-trace.patch"
+          git apply --check --whitespace=error-all "$trace_patch"
           filter=FullyQualifiedName=Needle.Tests.SpeechTests.BeamSearchRecoversWordsGreedyDecodingMisses
           pattern='NEEDLE_BEAM_RECEIPT runtime=[^[:space:]]+ tier=[^[:space:]]+ width=[1-9][0-9]* gain=[0-9a-f]{8} greedy=[0-9a-f]{64} beam=[0-9a-f]{64} reason=(none|greedy-recovered|beam-missed)'
           run_receipt() {
@@ -376,12 +378,22 @@ jobs:
                  "$(cut -d' ' -f4,5 <<< "$receipt" | LC_ALL=C sort -u)" == "$expected_cases" ]] ||
                 { printf 'NEEDLE_BEAM_TRACE policy=%s unexpected_fixture_case_or_stage_coverage\n' "$policy"; return 1; }
             }
+            prepare_tail_trace() {
+              trace_checkout="$(mktemp -d)"
+              trap 'rm -rf -- "$trace_checkout"' EXIT
+              git archive HEAD | tar -xf - -C "$trace_checkout"
+              git -C "$trace_checkout" init -q
+              git -C "$trace_checkout" apply --whitespace=error-all "$trace_patch"
+              mkdir -p "$trace_checkout/ref/hf/whistle" "$trace_checkout/ref/audio"
+              cp ref/hf/whistle/whistle.cact "$trace_checkout/ref/hf/whistle/"
+              cp ref/audio/{record.wav,test_long.wav} "$trace_checkout/ref/audio/"
+            }
             tail_trace() {
               local policy="$1" tail_status=0 tail_log tail_cases
               local tail_reuse=()
               shift
               if [[ "$policy" == serial ]]; then tail_reuse=(--no-build --no-restore); fi
-              tail_log="$(env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
+              tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
               tail_cases="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$tail_log" | LC_ALL=C sort)"
               tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64}))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
                 awk '$1=="cross" { print "0000 0", $0; next }
@@ -423,7 +435,10 @@ jobs:
             }
             reuse=(--no-build --no-restore)
             if control neutral && [[ "$status" == "$failure_status" && "$receipt" == "$failure_receipt" ]]; then
-              if grep -Eq ' width=6 gain=3f800000 .* reason=beam-missed$' <<< "$failure_receipt" && tail_trace default; then
+              if grep -Eq ' width=6 gain=3f800000 .* reason=beam-missed$' <<< "$failure_receipt"; then
+                prepare_tail_trace
+              fi
+              if [[ -n "${trace_checkout:-}" ]] && tail_trace default; then
                 native_tail="$tail_rows"
                 if tail_trace serial NEEDLE_BEAM_PARALLEL=0; then
                   awk 'NR==FNR { native[FNR]=$0; count=FNR; next }
