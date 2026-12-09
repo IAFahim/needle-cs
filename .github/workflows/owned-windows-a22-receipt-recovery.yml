@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   recover:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == 'a843ea7937731e435c8350a8838c3375d42c029f' && github.run_attempt == '1' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == 'f4bad10545ed6a256cb41d2a656949f51616de54' && github.run_attempt == '1' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 3
     steps:
@@ -64,7 +64,7 @@ jobs:
           function PublicVersion($v) {
             return ($v -is [string] -and $v -cmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-(?:pre|preview|exp|alpha|beta|rc)\.[0-9]{1,5})?$')
           }
-          function PackageId($id) { return ($id -is [string] -and $id -cmatch '^com\.[a-z0-9][a-z0-9.\-]{0,150}$') }
+          function PackageId($id) { return ($id -is [string] -and $id -cmatch '^com\.[a-z0-9][a-z0-9._\-]{0,150}$') }
           function ManifestKey($m) {
             Require ((@(Names $m | Sort-Object) -join ',') -ceq 'dependencies,testables')
             Require ($m.testables -is [array] -and $m.testables.Count -eq 1 -and $m.testables[0] -ceq 'com.needle.inference')
