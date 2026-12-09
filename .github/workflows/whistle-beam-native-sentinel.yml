@@ -1,0 +1,151 @@
+name: Whistle same-job Intel encoder evidence
+on:
+  push:
+    branches: [dot/proof-whistle-6975-sentinel]
+    paths:
+      - .github/workflows/whistle-beam-native-sentinel.yml
+      - tools/diagnostics/whistle-native-sentinel.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whistle-6975-native-sentinel
+  cancel-in-progress: false
+
+jobs:
+  sentinel:
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/dot/proof-whistle-6975-sentinel' && github.event.before == 'b72f64904e36a317d07ecdd2faa3eea46c2c1341' && !github.event.deleted
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      NATIVE: e34578d502b9a5547f09cd3166d85ed26af65a8f
+      SPLIT: 99d33922cf96efe6b8a3955c82a911d6de0db574
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      NEEDLE_LATENCY_GATES: '0'
+    steps:
+      - name: Check Intel host before fixtures or tests
+        id: host
+        run: |
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]] &&
+             grep -Eq '^model name[[:space:]]*:[[:space:]]*Intel\(R\) Xeon\(R\) 6975P-C[[:space:]]*$' /proc/cpuinfo; then
+            echo 'qualified=true' >> "$GITHUB_OUTPUT"
+            echo 'NEEDLE_SENTINEL Linux x64 Intel Xeon 6975P-C'
+          else
+            echo 'qualified=false' >> "$GITHUB_OUTPUT"
+            echo 'NEEDLE_SENTINEL other-host; no Intel evidence or retry'
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.host.outputs.qualified == 'true'
+        with:
+          ref: ${{ github.sha }}
+          path: witness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.host.outputs.qualified == 'true'
+        with:
+          ref: ${{ env.NATIVE }}
+          path: native
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.host.outputs.qualified == 'true'
+        with:
+          ref: ${{ env.SPLIT }}
+          path: split
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        if: steps.host.outputs.qualified == 'true'
+        with:
+          dotnet-version: '10.0.404'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: steps.host.outputs.qualified == 'true'
+        with:
+          python-version: '3.12'
+      - name: Prove exact source and fixture correspondence
+        if: steps.host.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git -C native rev-parse HEAD)" = "$NATIVE"
+          test "$(git -C split rev-parse HEAD)" = "$SPLIT"
+          test "$(dotnet --version)" = 10.0.404
+          diff -qr native/src/Needle split/src/Needle > /dev/null
+          cmp -s native/tools/ref.lock split/tools/ref.lock
+          cmp -s native/Directory.Build.props split/Directory.Build.props
+          (cd native && timeout -k 10s 7m bash tools/fetch.sh >/dev/null 2>&1)
+          mkdir -p split/ref
+          cp -a native/ref/. split/ref/
+          for fixture in hf/whistle/whistle.cact audio/test_long.wav audio/record.wav; do
+            pin="$(awk -v f="$fixture" '$1=="file" && $6==f {print $2, $3}' native/tools/ref.lock)"
+            for path in "native/ref/$fixture" "split/ref/$fixture"; do
+              digest="$(sha256sum "$path" | cut -d' ' -f1)"
+              length="$(wc -c < "$path" | tr -d '[:space:]')"
+              test "$pin" = "$digest $length"
+            done
+          done
+          printf 'NEEDLE_SENTINEL native=%s split=%s sdk=%s\n' "$NATIVE" "$SPLIT" "$(dotnet --version)"
+      - name: Generate and verify the ordinary CI golden fixtures
+        if: steps.host.outputs.qualified == 'true'
+        working-directory: native
+        env:
+          OPENBLAS_CORETYPE: Sandybridge
+          OPENBLAS_NUM_THREADS: '1'
+          NPY_DISABLE_CPU_FEATURES: X86_V4 AVX512_ICL AVX512_SPR
+          PYTHONFAULTHANDLER: '1'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          if ! timeout -k 10s 4m python3 -m pip --disable-pip-version-check install numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0 >/dev/null 2>&1; then
+            echo 'NEEDLE_SENTINEL fixture dependency install failed'
+            exit 1
+          fi
+          if ! timeout -k 15s 12m bash -e -c 'python3 tools/golden.py 40; python3 tools/golden_confidence.py; python3 tools/golden_whistle.py' >/dev/null 2>&1; then
+            echo 'NEEDLE_SENTINEL golden fixture generation failed'
+            exit 1
+          fi
+          for file in ref/hf/needle3.cact ref/hf/tokenizer/tokenizer.model ref/hf/whistle/whistle.cact ref/audio/record.wav \
+                      ref/golden/golden.json ref/golden/case0/{ids,x0,logits,pooled}.bin ref/golden/case0/confidence.txt; do
+            test -s "$file" || { echo 'NEEDLE_SENTINEL required CI fixture missing'; exit 1; }
+          done
+          for clip in record hotword test long25; do
+            for file in pcm.f32 mel.f32 encoder.f32 memory.f32 cross_key0.f32 cross_value_last.f32 logits_bos.f32 logits_tag.f32 meta.json; do
+              test -s "ref/golden/whistle/$clip/$file" || { echo 'NEEDLE_SENTINEL required Whistle golden missing'; exit 1; }
+            done
+          done
+          echo 'NEEDLE_SENTINEL ordinary CI golden fixture set verified'
+      - name: Run unchanged heavy gate, then split only on exact native miss
+        if: steps.host.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          report="$GITHUB_WORKSPACE/whistle-native-sentinel.txt"
+          checker="$GITHUB_WORKSPACE/witness/tools/diagnostics/whistle-native-sentinel.py"
+          printf 'NEEDLE_SENTINEL native=%s split=%s host=linux-x64-xeon-6975p-c\n' "$NATIVE" "$SPLIT" > "$report"
+          if ! (cd native && timeout -k 10s 3m dotnet run -c Release --project src/Needle.Cli -- cpu) > "$scratch/tier" 2>&1 ||
+             ! grep -Eq '^active tier[[:space:]]*:[[:space:]]*Avx512Vnni[[:space:]]*$' "$scratch/tier"; then
+            printf 'NEEDLE_SENTINEL selected tier not verified; no evidence\n' >> "$report"
+            cat "$report"
+            exit 1
+          fi
+          filter='FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests'
+          native_status=0
+          (cd native && timeout -k 15s 8m dotnet test tests/Needle.Tests -c Release --filter "$filter" --logger 'console;verbosity=normal' --blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false) > "$scratch/native" 2>&1 || native_status=$?
+          if python3 "$checker" native "$native_status" "$scratch/native" >> "$report"; then
+            split_status=0
+            (cd split && export GITHUB_SHA="$SPLIT" && timeout -k 15s 15m bash tools/diagnostics/whistle-beam-repeatability.sh) > "$scratch/split" 2>&1 || split_status=$?
+            python3 "$checker" split "$split_status" "$scratch/split" >> "$report" || true
+          fi
+          cat "$report"
+          exit "$native_status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled() && steps.host.outputs.qualified == 'true'
+        with:
+          name: whistle-6975-same-job-receipt
+          path: whistle-native-sentinel.txt
+          if-no-files-found: ignore
+          retention-days: 5
