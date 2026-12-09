@@ -8,8 +8,8 @@ permissions:
   actions: read
 jobs:
   evidence:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/needle85-intel-heavy-evidence' && github.event.before == '6518c0bd86c2570a7716d4e0c5cb6c03293f119b' && !github.event.deleted
-    runs-on: ubuntu-26.04
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/needle85-intel-heavy-evidence' && github.event.before == 'aefd3a864136aa36c6788fa855cf24cddf607f34' && !github.event.deleted
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -20,14 +20,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify source and select the Intel evidence lane
         shell: bash
         run: |
           set -euo pipefail
           base=6518c0bd86c2570a7716d4e0c5cb6c03293f119b
-          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA aefd3a864136aa36c6788fa855cf24cddf607f34" ]]
+          git merge-base --is-ancestor "$base" HEAD
           [[ "$(git diff --name-only "$base" HEAD)" == '.github/workflows/whistle-intel-heavy-evidence.yml' ]]
           mkdir -p evidence
           lscpu | awk '/^(Model name|Flags):/' | tee evidence/cpu.txt
