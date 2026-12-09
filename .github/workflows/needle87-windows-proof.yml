@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   source:
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'd894b740f70dfa5df7454da0c35ab75c33dc87be' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == '87f81e7df407936046e1f52989ddb8f3a8eab01c' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -14,19 +14,25 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 8707e35d54587805e889af4f0c7be15744dfa2dd
-          fetch-depth: 3
+          ref: e34578d502b9a5547f09cd3166d85ed26af65a8f
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify only the evidence workflow changed and pin the model
         shell: bash
         run: |
           set -euo pipefail
-          target=8707e35d54587805e889af4f0c7be15744dfa2dd
+          target=e34578d502b9a5547f09cd3166d85ed26af65a8f
           expected=b72f64904e36a317d07ecdd2faa3eea46c2c1341
-          [[ "$(git rev-parse HEAD)" == "$target" && "$(git rev-parse HEAD~2)" == "$expected" ]]
-          paths=$'tools/check-gamepath-submit-wake.py\ntools/gamepath-submit-wake.cs.txt'
-          [[ "$(git diff --name-only "$expected" HEAD)" == "$paths" ]]
-          git diff --exit-code "$expected" HEAD -- unity
+          [[ "$(git rev-parse HEAD)" == "$target" && "$(git rev-parse HEAD~3)" == "$expected" ]]
+          demo='unity/NeedleDemo/Assets/Samples/Needle Inference/0.2.0/NPC commands (Entities)/NpcCommands.g.cs'
+          package='unity/com.needle.inference/Samples~/NpcCommands/NpcCommands.g.cs'
+          build='unity/com.needle.inference/Tests/Bench/BenchBuild.cs'
+          mapfile -t changed < <(git diff --no-renames --name-only "$expected" HEAD)
+          [[ "${#changed[@]}" == 5 ]]
+          [[ "${changed[0]}" == tools/check-gamepath-submit-wake.py && "${changed[1]}" == tools/gamepath-submit-wake.cs.txt ]]
+          [[ "${changed[2]}" == "$demo" && "${changed[3]}" == "$package" && "${changed[4]}" == "$build" ]]
+          cmp -- "$demo" "$package"
+          git diff --exit-code "$expected" HEAD -- unity/com.needle.inference/Tests/PlayMode unity/com.needle.inference/Runtime unity/NeedleDemo/Packages unity/NeedleDemo/ProjectSettings
           grep -Fq 'public IEnumerator WindowsSubmitWakeBreakdown()' tools/gamepath-submit-wake.cs.txt
           grep -Fx 'm_EditorVersionWithRevision: 7000.0.0a22 (dbac4d68c4de)' unity/NeedleDemo/ProjectSettings/ProjectVersion.txt
           mkdir pinned
@@ -43,7 +49,7 @@ jobs:
 
   windows:
     needs: source
-    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'd894b740f70dfa5df7454da0c35ab75c33dc87be' && !github.event.deleted
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == '87f81e7df407936046e1f52989ddb8f3a8eab01c' && !github.event.deleted
     runs-on: [self-hosted, Windows, X64, unity-win]
     timeout-minutes: 45
     permissions:
@@ -53,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 8707e35d54587805e889af4f0c7be15744dfa2dd
+          ref: e34578d502b9a5547f09cd3166d85ed26af65a8f
           path: ${{ env.CHECKOUT_DIR }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -129,7 +135,7 @@ jobs:
           try {
             Check ($env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and [Environment]::Is64BitProcess) 'Expected an owned x64 Windows runner'
             $root = Join-Path $env:GITHUB_WORKSPACE $env:CHECKOUT_DIR
-            Check ((git -C $root rev-parse HEAD) -ceq '8707e35d54587805e889af4f0c7be15744dfa2dd' -and $LASTEXITCODE -eq 0) 'Wrong checkout'
+            Check ((git -C $root rev-parse HEAD) -ceq 'e34578d502b9a5547f09cd3166d85ed26af65a8f' -and $LASTEXITCODE -eq 0) 'Wrong checkout'
             $model = Join-Path $root '.owned-evidence\model\needle3.cact'
             $modelHash = Digest $model
             Check ((Get-Item -LiteralPath $model).Length -eq 35335380 -and $modelHash -ceq 'c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38') 'Pinned model hash mismatch'
@@ -250,7 +256,7 @@ jobs:
             $manifestAfter = Digest $manifest
             $lockAfter = Digest $lock
             Check ($manifestText -ceq [IO.File]::ReadAllText($manifest).Replace("`r`n","`n") -and $lockText -ceq [IO.File]::ReadAllText($lock).Replace("`r`n","`n")) 'Unity changed package pins beyond line endings'
-            $receipt = [ordered]@{ head = '8707e35d54587805e889af4f0c7be15744dfa2dd'; source_pin = '7000.0.0a22 (dbac4d68c4de)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
+            $receipt = [ordered]@{ head = 'e34578d502b9a5547f09cd3166d85ed26af65a8f'; source_pin = '7000.0.0a22 (dbac4d68c4de)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
             $receipt['split'] = [ordered]@{test=$splitName;managed_bytes=0;failed=0;planted_ask_31_rejected=$plantRejected;rows=$triplets}
             $receipt['canonical_target_met'] = ([double]$data.main_thread_us_per_ask.p99 -le 20.0)
             $receipt | ConvertTo-Json -Depth 7 | Set-Content (Join-Path $root '.owned-evidence\receipt.json') -Encoding UTF8
