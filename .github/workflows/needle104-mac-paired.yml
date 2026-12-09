@@ -14,7 +14,6 @@ jobs:
     env:
       NEEDLE_SOURCE: dd9502fe3277311766265ac6b9b19544a19b3850
       NEEDLE_TREE: ffdac5331efc1dff61fe1d98b02d5d46b2c9f55e
-      DOTNET_INSTALL_DIR: ${{ runner.temp }}/needle104-dotnet
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
@@ -24,7 +23,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: guard
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify the exact failing source and diagnostic-only diff
         shell: bash
@@ -32,7 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 && "$(uname -m)" == arm64 ]]
-          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $NEEDLE_SOURCE" ]]
+          previous=499a18385563fb4156eb3ca2d1b04ed0d8be300e
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $previous" ]]
+          [[ "$(git rev-list --parents -n 1 "$previous")" == "$previous $NEEDLE_SOURCE" ]]
           [[ "$(git rev-parse "$NEEDLE_SOURCE^{tree}")" == "$NEEDLE_TREE" ]]
           [[ "$(git diff --name-status "$NEEDLE_SOURCE" HEAD)" == $'A\t.github/workflows/needle104-mac-paired.yml' ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -47,6 +48,8 @@ jobs:
           sparse-checkout: tools/diagnostics
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/needle104-dotnet
         with:
           dotnet-version: '10.0.405'
       - name: Verify the original CI fixture archive before unpacking it
