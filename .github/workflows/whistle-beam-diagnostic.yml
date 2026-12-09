@@ -2,16 +2,6 @@ name: Whistle beam repeatability evidence
 on:
   push:
     branches: [dot/beam-repeatability]
-    paths:
-      - .github/workflows/whistle-beam-diagnostic.yml
-      - tools/diagnostics/whistle-beam-repeatability.sh
-      - tools/diagnostics/whistle-beam-trace.patch
-      - tools/fetch.sh
-      - tools/ref.lock
-      - Directory.Build.props
-      - src/Needle/Whistle*.cs
-      - tests/Needle.Tests/BeamTailReceipt.cs
-      - tests/Needle.Tests/SpeechTests.cs
   workflow_dispatch:
 concurrency:
   group: whistle-beam-diagnostic-${{ github.ref }}

@@ -99,6 +99,7 @@ namespace Needle.Unity.PlayMode.Tests
             var askMainUs = new List<double>();
             var engineMs = new List<double>();
             var askFrames = new List<double>();
+            var worstAsk = (Index: -1, SubmitUs: 0.0, SuccessfulPollUs: 0.0);
             long allocatedBytes = 0;
             int failed = 0;
             var failures = new StringBuilder();
@@ -136,7 +137,10 @@ namespace Needle.Unity.PlayMode.Tests
                         pollUs.Add(lastPoll);
                     }
 
-                    askMainUs.Add(askUs + lastPoll);
+                    double mainUs = askUs + lastPoll;
+                    if (worstAsk.Index < 0 || mainUs > worstAsk.SubmitUs + worstAsk.SuccessfulPollUs)
+                        worstAsk = (askMainUs.Count, askUs, lastPoll);
+                    askMainUs.Add(mainUs);
                     askFrames.Add(frames);
                     engineMs.Add(reply.Reply.ElapsedTicks * 1000.0 / Stopwatch.Frequency);
                     if (reply.Ticket != ticket || reply.Reply.Status == ReplyStatus.Failed || reply.Reply.Status == ReplyStatus.Cancelled)
@@ -147,7 +151,7 @@ namespace Needle.Unity.PlayMode.Tests
                 }
             }
 
-            string json = Report(threads, rounds, idleWork, busyWork, submitUs, pollUs, askMainUs, engineMs, askFrames, allocatedBytes, failed);
+            string json = Report(threads, rounds, idleWork, busyWork, submitUs, pollUs, askMainUs, engineMs, askFrames, allocatedBytes, failed, worstAsk);
             UnityEngine.Debug.Log("[needle-gamepath] " + json);
             string outPath = Environment.GetEnvironmentVariable("NEEDLE_GAMEPATH_OUT");
             if (!string.IsNullOrEmpty(outPath))
@@ -174,7 +178,8 @@ namespace Needle.Unity.PlayMode.Tests
         }
 
         static string Report(int threads, int rounds, List<double> idle, List<double> busy, List<double> submitUs, List<double> pollUs,
-            List<double> askMainUs, List<double> engineMs, List<double> askFrames, long allocatedBytes, int failed)
+            List<double> askMainUs, List<double> engineMs, List<double> askFrames, long allocatedBytes, int failed,
+            (int Index, double SubmitUs, double SuccessfulPollUs) worstAsk)
         {
             double idleP50 = Percentile(idle, 50), idleP99 = Percentile(idle, 99);
             double busyP50 = Percentile(busy, 50), busyP99 = Percentile(busy, 99);
@@ -191,6 +196,9 @@ namespace Needle.Unity.PlayMode.Tests
             Stats(b, "submit_us", submitUs);
             Stats(b, "poll_us", pollUs);
             Stats(b, "main_thread_us_per_ask", askMainUs);
+            b.Append(",\"worst_main_thread_ask\":{\"index_zero_based\":").Append(worstAsk.Index.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"submit_us\":").Append(Num(worstAsk.SubmitUs))
+                .Append(",\"successful_poll_us\":").Append(Num(worstAsk.SuccessfulPollUs)).Append('}');
             Stats(b, "frames_per_ask", askFrames);
             Stats(b, "engine_ms", engineMs);
             Stats(b, "frame_work_idle_ms", idle);
