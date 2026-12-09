@@ -1,0 +1,203 @@
+name: Recover the existing Needle a22 evidence
+on:
+  push:
+    branches: [dot/unity-worst-main-thread-ask]
+    paths: [.github/workflows/owned-windows-a22-receipt-recovery.yml]
+permissions: {}
+jobs:
+  recover:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/unity-worst-main-thread-ask' && github.event.before == 'a843ea7937731e435c8350a8838c3375d42c029f' && github.run_attempt == '1' && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 3
+    steps:
+      - name: Recover sanitized previous test and dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Require($ok) { if (!$ok) { throw 'unavailable' } }
+          function LocalPlain([string]$path, [bool]$directory) {
+            Require ($path -match '^[A-Za-z]:\\')
+            $p = [IO.Path]::GetFullPath($path)
+            Require (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p))).DriveType -eq [IO.DriveType]::Fixed)
+            $parents = [Collections.Generic.Stack[string]]::new()
+            $node = $p
+            while ($node) { $parents.Push($node); $node = [IO.Path]::GetDirectoryName($node) }
+            while ($parents.Count -gt 0) {
+              $attr = [IO.File]::GetAttributes($parents.Pop())
+              Require (($attr -band [IO.FileAttributes]::ReparsePoint) -eq 0)
+              Require (([bool]($attr -band [IO.FileAttributes]::Directory)) -eq ($parents.Count -gt 0 -or $directory))
+            }
+          }
+          function FiniteNumber($x) {
+            return $null -ne $x -and $x -is [ValueType] -and $x -isnot [bool] -and ![double]::IsNaN([double]$x) -and ![double]::IsInfinity([double]$x)
+          }
+          function Stats($row, [int]$n) {
+            Check ($null -ne $row -and $row.n -eq $n -and (FiniteNumber $row.p50) -and (FiniteNumber $row.p99) -and (FiniteNumber $row.max) -and $row.p50 -ge 0 -and $row.p99 -ge $row.p50 -and $row.max -ge $row.p99) 'GamePath metric shape mismatch'
+            return [ordered]@{ n = $n; p50 = $row.p50; p99 = $row.p99; max = $row.max }
+          }
+          function Check($ok, [string]$tag) { if (!$ok) { throw $tag } }
+          function Bounded([string]$file) {
+            LocalPlain $file $false
+            $size = ([IO.FileInfo]::new($file)).Length
+            Require ($size -gt 0 -and $size -le 2097152)
+          }
+          function SafeJson([string]$s) {
+            $tokens = [regex]::Matches($s,'"[A-Za-z0-9_.:@/+\-]*"|[0-9]+|[{}\[\],:]')
+            Require (($tokens.Value -join '') -ceq ($s -replace '[ \t\r\n]',''))
+            $keys = [Collections.Generic.Stack[hashtable]]::new()
+            for ($i = 0; $i -lt $tokens.Count; $i++) {
+              $t = $tokens[$i].Value
+              if ($t -ceq '{') { $keys.Push(@{}) }
+              elseif ($t -ceq '}') { [void]$keys.Pop() }
+              elseif ($t.StartsWith('"') -and $i + 1 -lt $tokens.Count -and $tokens[$i+1].Value -ceq ':') {
+                $top = $keys.Peek()
+                Require (!$top.ContainsKey($t))
+                $top[$t] = 1
+              }
+            }
+            return (ConvertFrom-Json -InputObject $s)
+          }
+          function Names($o) {
+            Require ($o -is [pscustomobject])
+            foreach ($field in $o.PSObject.Properties) { $field.Name }
+          }
+          function PublicVersion($v) {
+            return ($v -is [string] -and $v -cmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-(?:pre|preview|exp|alpha|beta|rc)\.[0-9]{1,5})?$')
+          }
+          function PackageId($id) { return ($id -is [string] -and $id -cmatch '^com\.[a-z0-9][a-z0-9.\-]{0,150}$') }
+          function ManifestKey($m) {
+            Require ((@(Names $m | Sort-Object) -join ',') -ceq 'dependencies,testables')
+            Require ($m.testables -is [array] -and $m.testables.Count -eq 1 -and $m.testables[0] -ceq 'com.needle.inference')
+            foreach ($k in @(Names $m.dependencies | Sort-Object)) {
+              $v = $m.dependencies.$k
+              Require ((PackageId $k) -and ((PublicVersion $v) -or ($k -ceq 'com.needle.inference' -and $v -ceq 'file:../../com.needle.inference')))
+              "$k=$v"
+            }
+          }
+          function LockRows($doc) {
+            Require ((@(Names $doc) -join ',') -ceq 'dependencies')
+            $rows = @{}
+            foreach ($k in @(Names $doc.dependencies)) {
+              $row = $doc.dependencies.$k
+              $shape = @(Names $row | Sort-Object) -join ','
+              Require ((PackageId $k) -and ($row.source -cin @('local','registry','builtin')))
+              Require ((FiniteNumber $row.depth) -and $row.depth -eq [Math]::Truncate($row.depth) -and $row.depth -ge 0 -and $row.depth -le 100)
+              if ($row.source -ceq 'registry') {
+                Require ($shape -ceq 'dependencies,depth,source,url,version' -and $row.url -ceq 'https://packages.unity.com')
+              } else { Require ($shape -ceq 'dependencies,depth,source,version') }
+              if ($row.source -ceq 'local') {
+                Require ($k -ceq 'com.needle.inference' -and $row.version -ceq 'file:../../com.needle.inference')
+              } else { Require ((PublicVersion $row.version) -and $k -cne 'com.needle.inference') }
+              $edges = @{}
+              foreach ($dep in @(Names $row.dependencies)) {
+                $v = $row.dependencies.$dep
+                Require ((PackageId $dep) -and (PublicVersion $v))
+                $edges[$dep] = $v
+              }
+              $rows[$k] = [ordered]@{ version=$row.version; depth=[int]$row.depth; source=$row.source; edges=$edges }
+            }
+            Require ($rows.Count -ge 1 -and $rows.Count -le 400)
+            return $rows
+          }
+          function CleanVersion($v) {
+            if ($v -ceq 'file:../../com.needle.inference') { return 'owned local package' }
+            return $v
+          }
+          try {
+            Require ($env:RUNNER_NAME -ceq 'needle-cs-unity-win' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64')
+            LocalPlain $env:GITHUB_WORKSPACE $true
+            $owned = Join-Path $env:GITHUB_WORKSPACE 'needle-a22-48293971897-1'
+            LocalPlain (Join-Path $owned '.git') $true
+            LocalPlain (Join-Path $owned '.git\HEAD') $false
+            $env:GIT_CONFIG_NOSYSTEM = '1'; $env:GIT_CONFIG_GLOBAL = 'NUL'; $env:GIT_CONFIG_COUNT = '0'; $env:GIT_OPTIONAL_LOCKS = '0'
+            $env:GIT_CEILING_DIRECTORIES = $env:GITHUB_WORKSPACE
+            foreach ($key in @('GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG','GIT_CONFIG_PARAMETERS')) {
+              [Environment]::SetEnvironmentVariable($key,$null,'Process')
+            }
+            Require ([IO.File]::ReadAllText((Join-Path $owned '.git\HEAD')).Trim() -ceq 'a843ea7937731e435c8350a8838c3375d42c029f')
+            $head = & git -C $owned rev-parse --verify HEAD 2>$null
+            Require ($LASTEXITCODE -eq 0 -and $head -ceq 'a843ea7937731e435c8350a8838c3375d42c029f')
+
+            $xml = Join-Path $owned '.owned-evidence\run\playmode.xml'
+            $json = Join-Path $owned '.owned-evidence\run\gamepath.json'
+            Bounded $xml
+            Bounded $json
+            $name = 'Needle.Unity.PlayMode.Tests.GamePathBench.GamePathStaysOffTheMainThread'
+            $readerSettings = [Xml.XmlReaderSettings]::new()
+            $readerSettings.MaxCharactersInDocument = 2097152
+            $readerSettings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+            $readerSettings.XmlResolver = $null
+            $reader = [Xml.XmlReader]::Create($xml, $readerSettings)
+            $doc = [Xml.XmlDocument]::new()
+            $doc.XmlResolver = $null
+            try { $doc.Load($reader) } finally { $reader.Dispose() }
+            $test = @($doc.SelectNodes('//test-case'))
+            Check ($test.Count -eq 1 -and $test[0].GetAttribute('fullname') -ceq $name -and $test[0].GetAttribute('result') -ceq 'Passed' -and $doc.DocumentElement.GetAttribute('result') -ceq 'Passed') 'Named PlayMode test did not report one real passing result'
+            foreach ($field in @('testcasecount','total','passed')) { Check ($doc.DocumentElement.GetAttribute($field) -ceq '1') 'Named PlayMode XML count mismatch' }
+            foreach ($field in @('failed','skipped')) { Check ($doc.DocumentElement.GetAttribute($field) -ceq '0') 'Named PlayMode XML count mismatch' }
+            $data = [IO.File]::ReadAllText($json) | ConvertFrom-Json
+            Check ($data.schema -ceq 'needle.unity-gamepath/1' -and $data.threads -eq 4 -and $data.rounds -eq 5 -and $data.asks -eq 40 -and $null -ne $data.failed -and $data.failed -eq 0 -and $null -ne $data.main_thread_alloc_bytes -and $data.main_thread_alloc_bytes -eq 0 -and $data.targets.zero_main_thread_alloc.met -eq $true) 'GamePath receipt counters do not match'
+            $metrics = [ordered]@{}
+            foreach ($key in @('submit_us','main_thread_us_per_ask','frames_per_ask','engine_ms')) { $metrics[$key] = Stats $data.$key 40 }
+            $metrics['frame_work_idle_ms'] = Stats $data.frame_work_idle_ms 240
+            $pollCount = $data.poll_us.n
+            Check ((FiniteNumber $pollCount) -and $pollCount -eq [Math]::Truncate($pollCount) -and $pollCount -ge 40 -and $pollCount -le [int]::MaxValue -and $data.frame_work_busy_ms.n -eq $pollCount -and $data.frames_per_ask.p50 -ge 1 -and $data.engine_ms.max -gt 0 -and $data.frame_work_idle_ms.p99 -gt 0) 'Missing populated timing evidence'
+            $metrics['poll_us'] = Stats $data.poll_us ([int]$pollCount)
+            $metrics['frame_work_busy_ms'] = Stats $data.frame_work_busy_ms ([int]$pollCount)
+            $worst = $data.worst_main_thread_ask
+            Check ((FiniteNumber $worst.index_zero_based) -and $worst.index_zero_based -eq [Math]::Truncate($worst.index_zero_based) -and $worst.index_zero_based -ge 0 -and $worst.index_zero_based -lt 40 -and (FiniteNumber $worst.submit_us) -and $worst.submit_us -ge 0 -and (FiniteNumber $worst.successful_poll_us) -and $worst.successful_poll_us -ge 0 -and [Math]::Abs($worst.submit_us + $worst.successful_poll_us - $data.main_thread_us_per_ask.max) -le 0.002) 'Worst-ask receipt mismatch'
+
+            $package = [ordered]@{ status='unavailable-or-invalid' }
+            try {
+              $manifestPath = 'unity/NeedleDemo/Packages/manifest.json'
+              $lockPath = 'unity/NeedleDemo/Packages/packages-lock.json'
+              $manifestBlob = & git -C $owned rev-parse ('HEAD:' + $manifestPath) 2>$null
+              Require ($LASTEXITCODE -eq 0 -and $manifestBlob -ceq 'c2c57af7d4b370dbf90a4fcf395f0e978c537735')
+              $lockBlob = & git -C $owned rev-parse ('HEAD:' + $lockPath) 2>$null
+              Require ($LASTEXITCODE -eq 0 -and $lockBlob -ceq 'c079caa820ac0290e885835da05ca6b657408a19')
+              $publicManifest = & git -C $owned show ('HEAD:' + $manifestPath) 2>$null
+              Require ($LASTEXITCODE -eq 0)
+              $publicLock = & git -C $owned show ('HEAD:' + $lockPath) 2>$null
+              Require ($LASTEXITCODE -eq 0)
+              $scratchManifest = Join-Path $owned $manifestPath
+              $scratchLock = Join-Path $owned $lockPath
+              Bounded $scratchManifest
+              Bounded $scratchLock
+              $expectedManifest = SafeJson ($publicManifest -join ' ')
+              $currentManifest = SafeJson ([IO.File]::ReadAllText($scratchManifest))
+              $expected = LockRows (SafeJson ($publicLock -join ' '))
+              $observed = LockRows (SafeJson ([IO.File]::ReadAllText($scratchLock)))
+              $rider = 'com.unity.ide.rider'
+              Require ($expectedManifest.dependencies.$rider -ceq '3.1.0' -and $expected[$rider].version -ceq '3.1.0')
+              $expectedManifest.dependencies.$rider = '3.1.1'
+              $expected[$rider].version = '3.1.1'
+              $manifestSame = ((@(ManifestKey $expectedManifest) -join '|') -ceq (@(ManifestKey $currentManifest) -join '|'))
+              $safe = [Collections.Generic.List[object]]::new()
+              $unknownAdded = 0
+              foreach ($k in @($observed.Keys)) { if (!$expected.ContainsKey($k)) { $unknownAdded++ } }
+              foreach ($k in @($expected.Keys | Sort-Object)) {
+                if (!$observed.ContainsKey($k)) { $safe.Add([ordered]@{ package=$k; change='removed' }); continue }
+                $b = $expected[$k]; $a = $observed[$k]
+                $fields = [ordered]@{}
+                foreach ($key in @('version','depth','source')) {
+                  if ($a[$key] -cne $b[$key]) {
+                    if ($key -eq 'version') { $fields[$key] = @((CleanVersion $b[$key]),(CleanVersion $a[$key])) }
+                    else { $fields[$key] = @($b[$key],$a[$key]) }
+                  }
+                }
+                $edgeChanges = [ordered]@{}; $unknownEdges = 0
+                foreach ($dep in @((@($b.edges.Keys) + @($a.edges.Keys)) | Sort-Object -Unique)) {
+                  if ($b.edges[$dep] -cne $a.edges[$dep]) {
+                    if ($expected.ContainsKey($dep)) { $edgeChanges[$dep] = @($b.edges[$dep],$a.edges[$dep]) }
+                    else { $unknownEdges++ }
+                  }
+                }
+                if ($fields.Count -or $edgeChanges.Count -or $unknownEdges) {
+                  $safe.Add([ordered]@{ package=$k; fields_before_after=$fields; edge_versions_before_after=$edgeChanges; unknown_changed_edges=$unknownEdges })
+                }
+              }
+              $package = [ordered]@{ status='compared'; manifest_matches_planned_rider=$manifestSame; lock_matches_planned_rider=($safe.Count -eq 0 -and $unknownAdded -eq 0); planned_packages=$expected.Count; observed_packages=$observed.Count; unlisted_added_packages=$unknownAdded; public_changes=@($safe.ToArray()) }
+            } catch {}
+            [ordered]@{ prior_run=48293971897; prior_job=148268551259; head=$head; editor_prior_verified='7000.0.0a22 (dbac4d68c4de)'; test=$name; test_result='Passed'; asks=40; managed_bytes=0; metrics=$metrics; worst=[ordered]@{index_zero_based=$worst.index_zero_based; submit_us=$worst.submit_us; successful_poll_us=$worst.successful_poll_us}; packages=$package } | ConvertTo-Json -Compress -Depth 9
+            if ($package.status -ne 'compared') { exit 1 }
+          } catch { Write-Output 'Previous owned evidence unavailable or invalid; no receipt recovered.'; exit 1 }
