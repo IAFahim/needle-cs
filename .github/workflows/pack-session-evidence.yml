@@ -26,18 +26,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base=480f91d84b9dceefefe4a3e0313a9b5b58c00dda
+          base=4b29d04a78ac2e849a09e43be6ab3ad85f005bd2
           engine=src/Needle/Engine.cs
           session=src/Needle/NeedleSession.cs
           tests=tests/Needle.Tests/PrefixSnapshotTests.cs
           gen=unity/com.needle.inference/Analyzers/Needle.Generators.dll
           ns=unity/com.needle.inference/Runtime/Plugins/netstandard2.1/Needle.Inference.dll
           net=unity/com.needle.inference/Runtime/Plugins/net10.0/Needle.Inference.Net10.dll
-          [[ "$(git rev-list --parents -n1 HEAD)" == "$GITHUB_SHA $base" ]]
+          [[ "$(git rev-list --parents -n1 HEAD)" == "$GITHUB_SHA b85f6011afc95a80aea14e5e7cb17eb2b3732a60 $base" ]]
           [[ "$(git diff --name-only "$base" HEAD)" == $'.github/workflows/pack-session-evidence.yml\nsrc/Needle/Engine.cs\nsrc/Needle/NeedleSession.cs\ntests/Needle.Tests/PrefixSnapshotTests.cs' ]]
           [[ "$(git rev-parse "HEAD:$engine")" == d376e13a8eca15fa13e7a34051f43517fa75e673 ]]
           [[ "$(git rev-parse "HEAD:$session")" == 3bc6de04bc2deb8965ab085c0ed33ebf98fb1f93 ]]
           [[ "$(git rev-parse "HEAD:$tests")" == d722dec565f8855b9b99da69493db7071b8eecc2 ]]
+          [[ "$(git rev-parse HEAD:src/Needle/Hosting/NeedleHost.cs)" == 85888c456693eae40836e876aa4c5fa3b2eeae07 ]]
           [[ "$(git rev-parse "HEAD:$gen")" == 0a5232ec5965e834c88845f007edd57f4e84d7b2 ]]
           scratch="$(mktemp -d "$RUNNER_TEMP/needle90-pack.XXXXXX")"
           printf '%s\n' '{"sdk":{"version":"10.0.403","rollForward":"disable","allowPrerelease":false}}' > "$scratch/global.json"
