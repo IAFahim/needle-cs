@@ -114,7 +114,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     public ReadOnlySpan<float> Logits => new(logits, model.Embedding.Rows);
 
-    internal EngineCore(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared, TClock clock, int slots = 0)
+    internal EngineCore(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared, TClock clock, int slots = 0, bool speculative = true)
     {
         Kernels.EnsureDefault();
         this.model = model;
@@ -209,7 +209,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         stateBytes = stateFloats * sizeof(float);
         state = arena.Take<float>(stateFloats);
         snapshot = arena.Take<float>(stateFloats);
-        specSnapshot = (float*)Mem.Alloc(stateBytes);
+        specSnapshot = speculative ? (float*)Mem.Alloc(stateBytes) : null;
         qkvHistory = state;
         engramHistory = state + g.Layers * historyPerLayer;
         previousTokens = (int*)(engramHistory + g.SiteCount * EngramHistory * dim);
@@ -548,6 +548,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     internal PrefixSnapshot CheckpointSpec()
     {
+        if (specSnapshot == null) throw new InvalidOperationException("speculative snapshots are disabled");
         Buffer.MemoryCopy(state, specSnapshot, stateBytes, stateBytes);
         specLength = Length;
         specVersion++;
@@ -556,12 +557,14 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     internal void RestoreSpec()
     {
+        if (specSnapshot == null) throw new InvalidOperationException("speculative snapshots are disabled");
         Buffer.MemoryCopy(specSnapshot, state, stateBytes, stateBytes);
         Length = specLength;
     }
 
     internal void RestoreSpec(in PrefixSnapshot token)
     {
+        if (specSnapshot == null) throw new InvalidOperationException("speculative snapshots are disabled");
         if (token.Owner != snapshotOwner || token.Version >= 0 || token.Version != -specVersion || token.Length != specLength)
             throw new ArgumentException("stale or foreign speculative snapshot");
         var snapTokens = (int*)((byte*)specSnapshot + ((byte*)previousTokens - (byte*)state));
@@ -2906,8 +2909,8 @@ public sealed unsafe class Engine : EngineCore<NoClock>
     {
     }
 
-    internal Engine(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared)
-        : base(model, contextLength, chunkSize, policy, shared, default)
+    internal Engine(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared, bool speculative = true)
+        : base(model, contextLength, chunkSize, policy, shared, default, speculative: speculative)
     {
     }
 }
