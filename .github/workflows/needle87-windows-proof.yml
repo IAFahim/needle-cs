@@ -1,0 +1,236 @@
+name: Native Windows Unity a22 submit and wake evidence
+on:
+  push:
+    branches: [dot/proof-needle87-windows-isolated]
+    paths: ['.github/workflows/needle87-windows-proof.yml']
+permissions: {}
+jobs:
+  source:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'b72f64904e36a317d07ecdd2faa3eea46c2c1341' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8707e35d54587805e889af4f0c7be15744dfa2dd
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify only the evidence workflow changed and pin the model
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=8707e35d54587805e889af4f0c7be15744dfa2dd
+          expected=b72f64904e36a317d07ecdd2faa3eea46c2c1341
+          [[ "$(git rev-parse HEAD)" == "$target" && "$(git rev-parse HEAD~2)" == "$expected" ]]
+          paths=$'tools/check-gamepath-submit-wake.py\ntools/gamepath-submit-wake.cs.txt'
+          [[ "$(git diff --name-only "$expected" HEAD)" == "$paths" ]]
+          git diff --exit-code "$expected" HEAD -- unity
+          grep -Fq 'public IEnumerator WindowsSubmitWakeBreakdown()' tools/gamepath-submit-wake.cs.txt
+          grep -Fx 'm_EditorVersionWithRevision: 7000.0.0a22 (dbac4d68c4de)' unity/NeedleDemo/ProjectSettings/ProjectVersion.txt
+          mkdir pinned
+          curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
+            'https://huggingface.co/Cactus-Compute/needle3/resolve/d6c7d6a2e9655505e0f8e23339356dd1705900eb/needle3.cact' -o pinned/needle3.cact
+          [[ "$(wc -c < pinned/needle3.cact)" == 35335380 ]]
+          echo 'c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38  pinned/needle3.cact' | sha256sum --check --strict
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gamepath-model-${{ github.sha }}
+          path: pinned/needle3.cact
+          retention-days: 1
+          if-no-files-found: error
+
+  windows:
+    needs: source
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/proof-needle87-windows-isolated' && github.event.before == 'b72f64904e36a317d07ecdd2faa3eea46c2c1341' && !github.event.deleted
+    runs-on: [self-hosted, Windows, X64, unity-win]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CHECKOUT_DIR: needle-a22-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8707e35d54587805e889af4f0c7be15744dfa2dd
+          path: ${{ env.CHECKOUT_DIR }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gamepath-model-${{ github.sha }}
+          path: ${{ env.CHECKOUT_DIR }}/.owned-evidence/model
+      - name: Run separate Unity processes for canonical and split timing
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          function Check([bool]$passed, [string]$category) {
+            if (!$passed) { throw $category }
+          }
+          function Digest([string]$file) {
+            return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          function SafeEditor([string]$candidate) {
+            if (!$candidate -or ![IO.Path]::IsPathRooted($candidate) -or $candidate -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($candidate) -ine 'Unity.exe') { return $false }
+            $candidate = [IO.Path]::GetFullPath($candidate)
+            if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($candidate))).DriveType -ne [IO.DriveType]::Fixed -or ![IO.File]::Exists($candidate)) { return $false }
+            $node = $candidate
+            while ($node) {
+              if ([IO.File]::GetAttributes($node) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+              $node = [IO.Path]::GetDirectoryName($node)
+            }
+            $signature = Get-AuthenticodeSignature -LiteralPath $candidate
+            return ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match '(?i)(?:^|,\s*)(?:CN|O)=Unity Technologies(?: [^,]+)?(?:,|$)')
+          }
+          function FiniteNumber($x) {
+            return $null -ne $x -and $x -is [ValueType] -and $x -isnot [bool] -and ![double]::IsNaN([double]$x) -and ![double]::IsInfinity([double]$x)
+          }
+          function Stats($row, [int]$n) {
+            Check ($null -ne $row -and $row.n -eq $n -and (FiniteNumber $row.p50) -and (FiniteNumber $row.p99) -and (FiniteNumber $row.max) -and $row.p50 -ge 0 -and $row.p99 -ge $row.p50 -and $row.max -ge $row.p99) 'GamePath metric shape mismatch'
+            return [ordered]@{ n = $n; p50 = $row.p50; p99 = $row.p99; max = $row.max }
+          }
+          $runnerLock = $null
+          try {
+            Check ($env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and [Environment]::Is64BitProcess) 'Expected an owned x64 Windows runner'
+            $root = Join-Path $env:GITHUB_WORKSPACE $env:CHECKOUT_DIR
+            Check ((git -C $root rev-parse HEAD) -ceq '8707e35d54587805e889af4f0c7be15744dfa2dd' -and $LASTEXITCODE -eq 0) 'Wrong checkout'
+            $model = Join-Path $root '.owned-evidence\model\needle3.cact'
+            $modelHash = Digest $model
+            Check ((Get-Item -LiteralPath $model).Length -eq 35335380 -and $modelHash -ceq 'c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38') 'Pinned model hash mismatch'
+            $editor = Join-Path $env:ProgramFiles 'Unity\Hub\Editor\7000.0.0a22\Editor\Unity.exe'
+            Check (SafeEditor $editor) 'Unity a22 signed executable not verified in the standard Hub installation'
+            $project = Join-Path $root 'unity\NeedleDemo'
+            $projectVersion = Join-Path $project 'ProjectSettings\ProjectVersion.txt'
+            $manifest = Join-Path $project 'Packages\manifest.json'
+            $lock = Join-Path $project 'Packages\packages-lock.json'
+            $manifestBefore = Digest $manifest
+            $lockBefore = Digest $lock
+            $pin = [IO.File]::ReadAllText($projectVersion)
+            Check ($pin -match '(?m)^m_EditorVersionWithRevision: 7000\.0\.0a22 \(dbac4d68c4de\)\r?$') 'Unexpected final a22 source pin'
+            $manifestText = [IO.File]::ReadAllText($manifest).Replace("`r`n","`n")
+            $lockText = [IO.File]::ReadAllText($lock).Replace("`r`n","`n")
+            $work = Join-Path $root '.owned-evidence\run'
+            Check (!(Test-Path -LiteralPath $work)) 'Evidence path already exists'
+            [IO.Directory]::CreateDirectory($work) | Out-Null
+            $xml = Join-Path $work 'playmode.xml'
+            $log = Join-Path $work 'unity.log'
+            $json = Join-Path $work 'gamepath.json'
+            $name = 'Needle.Unity.PlayMode.Tests.GamePathBench.GamePathStaysOffTheMainThread'
+            $env:NEEDLE_MODEL = $model
+            $env:NEEDLE_GAME_TOOLS = Join-Path $root 'tools\game_tools.json'
+            $env:NEEDLE_REQUIRE_MODEL = '1'
+            $env:NEEDLE_GAMEPATH_OUT = $json
+            $env:NEEDLE_THREADS = '4'
+            $env:NEEDLE_REPS = '5'
+            $env:NEEDLE_FRAME_BUDGET_MS = '1.0'
+            foreach ($key in @('UNITY_LICENSE', 'UNITY_EMAIL', 'UNITY_PASSWORD', 'UNITY_SERIAL', 'UNITY_LICENSE_FILE')) {
+              [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+            }
+            function RunGamePath([string]$name,[string]$xml,[string]$log) {
+              $arguments = "-batchmode -nographics -projectPath ""$project"" -runTests -testPlatform PlayMode -assemblyNames Needle.Unity.PlayMode.Tests -testFilter ""$name"" -testResults ""$xml"" -logFile ""$log"""
+              $p = Start-Process -FilePath $editor -ArgumentList $arguments -WorkingDirectory $project -PassThru
+              try {
+                if (!$p.WaitForExit(1050000)) {
+                  try { $p.Kill(); $p.WaitForExit(15000) | Out-Null } catch {}
+                  throw 'Unity timed out on the isolated checkout'
+                }
+                $code = $p.ExitCode
+              } finally { $p.Dispose() }
+              $versionSeen = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)Initialize engine version:\s*7000\.0\.0a22 \(dbac4d68c4de\)' -Quiet)
+              if ($code -ne 0 -or !$versionSeen) {
+                $license = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)no valid unity editor license|failed to acquire (a )?license|failed to initialize unity licensing' -Quiet)
+                $packages = [IO.File]::Exists($log) -and (Select-String -LiteralPath $log -Pattern '(?i)error resolving packages|an error occurred while resolving packages' -Quiet)
+                if ($license) { throw 'Editor could not use the existing runner license' }
+                if ($packages) { throw 'Editor could not resolve the pinned packages' }
+                throw 'Unity did not complete with verified a22 startup'
+              }
+              $compiler = @([regex]::Matches([IO.File]::ReadAllText($log),'(?i)\b(error|warning)\s+(CS\d{4})\b') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() + ' ' + $_.Groups[2].Value.ToUpperInvariant() } | Sort-Object -Unique)
+              if ($compiler.Count -gt 0) {
+                $phase = if ($name.EndsWith('.WindowsSubmitWakeBreakdown')) { 'split' } else { 'canonical' }
+                throw ("Unity emitted C# diagnostics (" + $phase + "): " + ($compiler -join ', '))
+              }
+            $readerSettings = [Xml.XmlReaderSettings]::new()
+              $readerSettings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+              $readerSettings.XmlResolver = $null
+              $reader = [Xml.XmlReader]::Create($xml, $readerSettings)
+              $doc = [Xml.XmlDocument]::new()
+              $doc.XmlResolver = $null
+              try { $doc.Load($reader) } finally { $reader.Dispose() }
+              $test = @($doc.SelectNodes('//test-case'))
+              Check ($test.Count -eq 1 -and $test[0].GetAttribute('fullname') -ceq $name -and $test[0].GetAttribute('result') -ceq 'Passed' -and $doc.DocumentElement.GetAttribute('result') -ceq 'Passed') 'Named PlayMode test did not report one real passing result'
+              foreach ($field in @('testcasecount','total','passed')) { Check ($doc.DocumentElement.GetAttribute($field) -ceq '1') 'Named PlayMode XML count mismatch' }
+              foreach ($field in @('failed','skipped')) { Check ($doc.DocumentElement.GetAttribute($field) -ceq '0') 'Named PlayMode XML count mismatch' }
+            }
+            $runnerLock = [IO.File]::Open((Join-Path $env:RUNNER_TEMP 'needle-unity-windows.lock'),'OpenOrCreate','ReadWrite','None')
+            RunGamePath $name $xml $log
+            $data = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+            Check ($data.schema -ceq 'needle.unity-gamepath/1' -and $data.threads -eq 4 -and $data.rounds -eq 5 -and $data.asks -eq 40 -and $null -ne $data.failed -and $data.failed -eq 0 -and $null -ne $data.main_thread_alloc_bytes -and $data.main_thread_alloc_bytes -eq 0 -and $data.targets.zero_main_thread_alloc.met -eq $true) 'GamePath receipt counters do not match'
+            $metrics = [ordered]@{}
+            foreach ($key in @('submit_us','main_thread_us_per_ask','frames_per_ask','engine_ms')) { $metrics[$key] = Stats $data.$key 40 }
+            $metrics['frame_work_idle_ms'] = Stats $data.frame_work_idle_ms 240
+            $pollCount = $data.poll_us.n
+            Check ((FiniteNumber $pollCount) -and $pollCount -eq [Math]::Truncate($pollCount) -and $pollCount -ge 40 -and $pollCount -le [int]::MaxValue -and $data.frame_work_busy_ms.n -eq $pollCount -and $data.frames_per_ask.p50 -ge 1 -and $data.engine_ms.max -gt 0 -and $data.frame_work_idle_ms.p99 -gt 0) 'Missing populated timing evidence'
+            $metrics['poll_us'] = Stats $data.poll_us ([int]$pollCount)
+            $metrics['frame_work_busy_ms'] = Stats $data.frame_work_busy_ms ([int]$pollCount)
+            $worst = $data.worst_main_thread_ask
+            Check ((FiniteNumber $worst.index_zero_based) -and $worst.index_zero_based -ge 0 -and $worst.index_zero_based -lt 40 -and (FiniteNumber $worst.submit_us) -and $worst.submit_us -ge 0 -and (FiniteNumber $worst.successful_poll_us) -and $worst.successful_poll_us -ge 0 -and [Math]::Abs($worst.submit_us + $worst.successful_poll_us - $data.main_thread_us_per_ask.max) -le 0.002) 'Worst-ask receipt mismatch'
+            $splitName = 'Needle.Unity.PlayMode.Tests.GamePathBench.WindowsSubmitWakeBreakdown'
+            [Environment]::SetEnvironmentVariable('NEEDLE_GAMEPATH_OUT', $null, 'Process')
+            $env:NEEDLE_GAMEPATH_SPLIT_OUT = Join-Path $work 'split.json'
+            $bench = Join-Path $root 'unity\com.needle.inference\Tests\PlayMode\GamePathBench.cs'
+            $fragment = Join-Path $root 'tools\gamepath-submit-wake.cs.txt'
+            $original = [IO.File]::ReadAllBytes($bench)
+            $originalText = [IO.File]::ReadAllText($bench)
+            $anchor = '        // A fixed piece of main-thread work'
+            $where = $originalText.IndexOf($anchor, [StringComparison]::Ordinal)
+            Check ($where -ge 0 -and $where -eq $originalText.LastIndexOf($anchor,[StringComparison]::Ordinal)) 'GamePath isolated insertion point mismatch'
+            $probe = [IO.File]::ReadAllText($fragment)
+            Check ($probe.Contains('public IEnumerator WindowsSubmitWakeBreakdown()') -and !$originalText.Contains('WindowsSubmitWakeBreakdown')) 'GamePath isolated method mismatch'
+            try {
+              [IO.File]::WriteAllText($bench,$originalText.Insert($where,$probe),[Text.UTF8Encoding]::new($false))
+              RunGamePath $splitName (Join-Path $work 'split.xml') (Join-Path $work 'split.log')
+            } finally { [IO.File]::WriteAllBytes($bench,$original) }
+            $split = Get-Content -LiteralPath $env:NEEDLE_GAMEPATH_SPLIT_OUT -Raw | ConvertFrom-Json
+            Check ($split.schema -ceq 'needle.unity-gamepath-submit-wake/1' -and $split.threads -eq 4 -and $split.rounds -eq 5 -and $null -ne $split.failed -and $split.failed -eq 0 -and $null -ne $split.main_thread_alloc_bytes -and $split.main_thread_alloc_bytes -eq 0) 'GamePath split receipt counters do not match'
+            function ValidatedRows($rows) {
+              Check ($rows.Count -eq 40) 'GamePath split expected exactly 40 asks'
+              for ($i=0; $i -lt 40; $i++) {
+                $row = $rows[$i]
+                Check ((FiniteNumber $row.index) -and $row.index -eq $i) 'GamePath split row index mismatch'
+                foreach ($leg in @('enqueue_us','wake_us','successful_poll_us')) {
+                  Check ((FiniteNumber $row.$leg) -and $row.$leg -ge 0) 'GamePath split row timing mismatch'
+                }
+                [ordered]@{index=$i;enqueue_us=$row.enqueue_us;wake_us=$row.wake_us;successful_poll_us=$row.successful_poll_us}
+              }
+            }
+            $triplets = @(ValidatedRows $split.asks)
+            $plantRejected = $false
+            try { ValidatedRows @($split.asks[0..30] + $split.asks[32..39]) | Out-Null }
+            catch {
+              if ($_.Exception.Message -cne 'GamePath split expected exactly 40 asks') { throw }
+              $plantRejected = $true
+            }
+            Check $plantRejected 'GamePath planted omitted ask escaped validation'
+            $manifestAfter = Digest $manifest
+            $lockAfter = Digest $lock
+            Check ($manifestText -ceq [IO.File]::ReadAllText($manifest).Replace("`r`n","`n") -and $lockText -ceq [IO.File]::ReadAllText($lock).Replace("`r`n","`n")) 'Unity changed package pins beyond line endings'
+            $receipt = [ordered]@{ head = '8707e35d54587805e889af4f0c7be15744dfa2dd'; source_pin = '7000.0.0a22 (dbac4d68c4de)'; editor = '7000.0.0a22 (dbac4d68c4de)'; test = $name; result = 'Passed'; asks = 40; frame_budget_ms = 1.0; managed_bytes = 0; model_sha256 = $modelHash; manifest_before = $manifestBefore; manifest_after = $manifestAfter; lock_before = $lockBefore; lock_after = $lockAfter; metrics = $metrics; worst = [ordered]@{ index_zero_based = $worst.index_zero_based; submit_us = $worst.submit_us; successful_poll_us = $worst.successful_poll_us } }
+            $receipt['split'] = [ordered]@{test=$splitName;managed_bytes=0;failed=0;planted_ask_31_rejected=$plantRejected;rows=$triplets}
+            $receipt['canonical_target_met'] = ([double]$data.main_thread_us_per_ask.p99 -le 20.0)
+            $receipt | ConvertTo-Json -Depth 7 | Set-Content (Join-Path $root '.owned-evidence\receipt.json') -Encoding UTF8
+            Write-Output "a22: named PlayMode passed, 40/40 asks, 0 managed bytes. p99 $($data.main_thread_us_per_ask.p99) µs per ask."
+          } catch {
+            if ($_.Exception.Message -match '^(Expected|Wrong checkout|Pinned model hash|Unity a22 executable|Unexpected|Evidence path|Unity timed out|Editor could not|Unity did not|Named PlayMode|GamePath|Unity emitted|Missing populated|Worst-ask|Unity changed)') {
+              Write-Output ('BLOCKED: ' + $_.Exception.Message)
+            } else { Write-Output 'BLOCKED: Unity or receipt validation failed; raw paths and logs withheld.' }
+            exit 1
+          } finally {
+            if ($null -ne $runnerLock) { $runnerLock.Dispose() }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gamepath-a22-${{ github.sha }}
+          path: ${{ env.CHECKOUT_DIR }}/.owned-evidence/receipt.json
+          if-no-files-found: ignore
