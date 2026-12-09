@@ -298,29 +298,10 @@ jobs:
       # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
       # time, 11 spinning needle-* threads). Run test collections one at a time.
       - name: Run shard tests (Release)
-        id: release_shard
-        env:
-          NEEDLE_TRIGGER_TRACE: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/windows-trigger-evidence')) && matrix.name == 'windows-x64' && matrix.shard == 'unit' }}
         run: |
           BLAME=""
           if [ "${{ matrix.shard }}" != "unit" ]; then BLAME="--blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type full"; fi
-          if [[ "$NEEDLE_TRIGGER_TRACE" == true ]]; then
-            dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false 2>&1 |
-              tee "$RUNNER_TEMP/needle-trigger-unit.log"
-          else
-            dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=normal" $BLAME -- xUnit.ParallelizeTestCollections=false
-          fi
-
-      - name: Diagnose the warm trigger allocation on this runner
-        if: >-
-          failure() && steps.release_shard.outcome == 'failure' &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.event.pull_request.head.ref == 'dot/windows-trigger-evidence')) &&
-          matrix.name == 'windows-x64' && matrix.shard == 'unit'
-        timeout-minutes: 8
-        run: bash tools/diagnose-trigger-allocation.sh "$RUNNER_TEMP/needle-trigger-unit.log" "$FILTER"
+          dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=normal" $BLAME -- xUnit.ParallelizeTestCollections=false
 
       - name: Upload hang dumps and blame sequence
         if: failure()
