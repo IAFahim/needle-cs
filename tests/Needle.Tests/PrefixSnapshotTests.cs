@@ -114,6 +114,58 @@ public sealed unsafe class PrefixSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void NonSpeculativeEngineKeepsPrefixRollback()
+    {
+        using var engine = new Engine(model, 128, 16, ThreadPolicy.Default.WithThreads(1), null, false);
+        engine.Feed([500, 600, 700], computeLogits: false);
+        var mark = engine.Mark();
+        Assert.Throws<InvalidOperationException>(() => engine.CheckpointSpec());
+        Assert.Throws<InvalidOperationException>(() => engine.RestoreSpec());
+        Assert.Throws<InvalidOperationException>(() => engine.RestoreSpec(mark));
+        Assert.Throws<InvalidOperationException>(() => engine.RestoreSpec(default));
+        engine.Feed([800], computeLogits: false);
+        engine.Rewind(mark);
+        Assert.Equal(3, engine.Length);
+    }
+
+    [Fact]
+    public void DefaultSessionsDoNotAllocatePromptLookupHistory()
+    {
+        var tools = File.ReadAllText(Assets.Tools);
+        var ordinary = new NeedleOptions();
+        var lookup = new NeedleOptions { PromptLookup = true };
+        Assert.False(ordinary.PromptLookup);
+
+        long Measure(NeedleOptions options)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            using var session = new NeedleSession(model, tools, options);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Measure(ordinary);
+        Measure(lookup);
+        var ordinaryBytes = long.MaxValue;
+        var lookupBytes = long.MaxValue;
+        for (var sample = 0; sample < 6; sample++)
+        {
+            if ((sample & 1) == 0)
+            {
+                ordinaryBytes = Math.Min(ordinaryBytes, Measure(ordinary));
+                lookupBytes = Math.Min(lookupBytes, Measure(lookup));
+            }
+            else
+            {
+                lookupBytes = Math.Min(lookupBytes, Measure(lookup));
+                ordinaryBytes = Math.Min(ordinaryBytes, Measure(ordinary));
+            }
+        }
+
+        var expectedHistoryBytes = Math.Min(ordinary.Context, model.Geometry.MaxSeq) * sizeof(int);
+        Assert.InRange(lookupBytes - ordinaryBytes, expectedHistoryBytes, expectedHistoryBytes + 128);
+    }
+
+    [Fact]
     public void ForeignAndStaleSpecTokensThrow()
     {
         using var engine = Primed(out var prefix);
