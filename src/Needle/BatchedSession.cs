@@ -149,7 +149,15 @@ public sealed unsafe class BatchedSession : IDisposable
 
     public int MaxSequences => lanes.Length;
 
-    public int Open(string toolsJson)
+    internal void OpenUniform(string toolsJson)
+    {
+        if (laneCount != 0) throw new InvalidOperationException("batch already opened");
+        while (laneCount < lanes.Length) Open(toolsJson, laneCount != 0);
+    }
+
+    public int Open(string toolsJson) => Open(toolsJson, false);
+
+    int Open(string toolsJson, bool copyFirstPrefix)
     {
         if (laneCount >= lanes.Length) throw new InvalidOperationException("all batch lanes are open");
         var tools = new ToolSet(toolsJson);
@@ -189,7 +197,8 @@ public sealed unsafe class BatchedSession : IDisposable
             }
             lane.Reasoning = new byte[Math.Max(0, options.MaxReasoningTokens) * MaxPieceBytes];
             lane.Response = new byte[Math.Max(0, options.MaxCallTokens) * MaxPieceBytes];
-            Prime(ref lane);
+            if (copyFirstPrefix) engine.CopyFirstPrefix(lane.Slot);
+            else Prime(ref lane);
         }
         catch
         {

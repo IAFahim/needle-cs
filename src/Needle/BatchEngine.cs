@@ -25,6 +25,8 @@ public sealed unsafe class BatchedEngine : IDisposable
 
     public void ResetSlot(int slot) => engine.ResetSlot(slot);
 
+    internal void CopyFirstPrefix(int slot) => engine.CopyFirstPrefix(slot);
+
     public void MarkSlot(int slot) => engine.MarkSlot(slot);
     public void RewindSlot(int slot) => engine.RewindSlot(slot);
 
