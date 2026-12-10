@@ -1312,6 +1312,11 @@ internal static unsafe class HadamardMlp
 #endif
         if (!Simd.Enabled) { Scalar.ConditionWeights(condV, input, dim, weights); return; }
 #if NEEDLE_SIMD
+        if (Simd.Wide && dim % 4 == 0)
+        {
+            ConditionWeightsWide(condV, input, dim, weights);
+            return;
+        }
         var l0 = Vector256<float>.Zero;
         var l1 = Vector256<float>.Zero;
         var l2 = Vector256<float>.Zero;
@@ -1329,6 +1334,29 @@ internal static unsafe class HadamardMlp
         Ops.Softmax(weights, Conditions);
 #endif
     }
+
+#if NEEDLE_SIMD
+    static void ConditionWeightsWide(float* condV, float* input, int dim, float* weights)
+    {
+        var firstPair = Vector512.Create(Vector256<int>.Zero, Vector256.Create(1));
+        var secondPair = Vector512.Create(Vector256.Create(2), Vector256.Create(3));
+        var sums01 = Vector512<float>.Zero;
+        var sums23 = Vector512<float>.Zero;
+        for (var i = 0; i < dim; i += 4)
+        {
+            var values = Avx512F.BroadcastVector128ToVector512(input + i);
+            var inputs01 = Avx512F.PermuteVar16x32(values, firstPair);
+            var inputs23 = Avx512F.PermuteVar16x32(values, secondPair);
+            var column = condV + i * Conditions;
+            sums01 = Avx512F.FusedMultiplyAdd(inputs01, Avx512F.LoadVector512(column), sums01);
+            sums23 = Avx512F.FusedMultiplyAdd(inputs23, Avx512F.LoadVector512(column + 2 * Conditions), sums23);
+        }
+        var pair01 = Avx.Add(sums01.GetLower(), sums01.GetUpper());
+        var pair23 = Avx.Add(sums23.GetLower(), sums23.GetUpper());
+        Avx.Store(weights, Avx.Add(pair01, pair23));
+        Ops.Softmax(weights, Conditions);
+    }
+#endif
 
     static void ScaleInput(float* input, float* d1, int dim, int padded, float* destination)
     {
