@@ -9,6 +9,7 @@ usage: python3 tools/eval_compare.py needle-cs.json upstream.json [...] [--out r
 """
 import argparse
 from decimal import Decimal
+from math import isfinite
 import json
 import os
 import sys
@@ -91,6 +92,24 @@ def check_fields(label, reported, expected):
             raise ValueError(f"{label}: {key}: reported {actual!r}, expected {value!r}")
 
 
+def finite_number(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def check_case_shape(case, label):
+    for key in ("negation", "engine_failed"):
+        if type(case[key]) is not bool:
+            raise ValueError(f"{label}: {key} must be a Boolean")
+    for key in ("raw_calls", "want", "got", "ungrounded"):
+        if not isinstance(case[key], list):
+            raise ValueError(f"{label}: {key} must be an array")
+    if any(not isinstance(item, str) for item in case["ungrounded"]):
+        raise ValueError(f"{label}: ungrounded must contain only strings")
+    confidence = case["confidence"]
+    if confidence is not None and not finite_number(confidence):
+        raise ValueError(f"{label}: confidence must be null or a finite number")
+
+
 def scored_calls(case, report, label):
     raw, gate = case["raw_calls"], case["gated"]
     if not raw:
@@ -111,6 +130,8 @@ def scored_calls(case, report, label):
 
 def verified_report(report, expected):
     engine = report["engine"]
+    if not finite_number(report["min_confidence"]):
+        raise ValueError(f"{engine}: min_confidence must be a finite number")
     suites = require_rows(report["suites"], "suite", expected.keys(), f"{engine}: suites")
     verified, indexed = [], {}
     for name, suite in suites.items():
@@ -118,6 +139,7 @@ def verified_report(report, expected):
         cases = require_rows(suite["cases"], "query", fixtures.keys(), f"{engine}: {name} cases")
         for query, case in cases.items():
             label, fixture = f"{engine}: {name}: {query}", fixtures[query]
+            check_case_shape(case, label)
             got = scored_calls(case, report, label)
             for key, calls in (("want", fixture["calls"]), ("got", got)):
                 if not eval_rule.calls_equal(case[key], calls):
@@ -149,7 +171,7 @@ def main():
             report = json.load(handle)
         try:
             report, cases = verified_report(report, expected)
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, OverflowError, TypeError, ValueError) as error:
             parser.error(f"{path}: {error}")
         reports.append(report)
         indexed.append(cases)

@@ -56,6 +56,36 @@ def compare(a, b, fixtures=(SUITE,), options=()):
 
 
 class EvalCompareTests(unittest.TestCase):
+    def test_string_false_cannot_forge_a_validated_critical_case(self):
+        a = make_report("reference")
+        b = make_report("candidate", response_for=lambda _: [CALL])
+        cases = b["suites"][0]["cases"]
+        cases[1].update(negation="false", gated="validation", got=[], ok=True)
+        replace_cases(b, cases)
+        code, out, err = compare(a, b)
+        self.assertEqual(code, 2)
+        self.assertIn("negation", err)
+        self.assertEqual(out, "")
+
+    def test_malformed_scoring_fields_are_rejected(self):
+        a = make_report("reference")
+        for key, value in (
+                ("negation", None), ("ungrounded", ""), ("ungrounded", [False]),
+                ("raw_calls", ""), ("want", {}), ("got", ""),
+                ("engine_failed", 0), ("confidence", True), ("confidence", "0.5"),
+                ("confidence", float("nan")), ("confidence", float("inf")),
+                ("min_confidence", None), ("min_confidence", False),
+                ("min_confidence", "0"), ("min_confidence", float("nan")),
+                ("min_confidence", float("-inf"))):
+            with self.subTest(key=key, value=value):
+                b = make_report("candidate")
+                target = b if key == "min_confidence" else b["suites"][0]["cases"][1]
+                target[key] = value
+                code, out, err = compare(a, b)
+                self.assertEqual(code, 2)
+                self.assertIn(key, err)
+                self.assertEqual(out, "")
+
     def test_report_cannot_supply_its_own_answer_key(self):
         for planted in ("want", "critical", "got", "ok"):
             with self.subTest(planted=planted):
