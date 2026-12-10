@@ -181,7 +181,7 @@ public sealed unsafe class NeedleHost : IDisposable
         try
         {
             next = new BatchedSession(model!, batchOptions, maxBatch);
-            for (var i = 0; i < maxBatch; i++) next.Open(batchTools);
+            next.OpenUniform(batchTools);
         }
         catch (Exception)
         {

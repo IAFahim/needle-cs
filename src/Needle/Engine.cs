@@ -2413,6 +2413,24 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         ResetView(ref view);
     }
 
+    internal void CopyFirstPrefix(int slot)
+    {
+        ref var src = ref slotViews![0];
+        ref var dst = ref slotViews[slot];
+        int length = src.Marked;
+        for (var l = 0; l < g.Layers; l++)
+        {
+            var offset = (long)l * capacity;
+            CopyPrefix(src.Keys, dst.Keys, offset * kWidth, (long)length * kWidth);
+            CopyPrefix(src.Values, dst.Values, offset * vWidth, (long)length * vWidth);
+            CopyPrefix(src.KeyScales, dst.KeyScales, offset * g.KvHeads, (long)length * g.KvHeads);
+            CopyPrefix(src.ValueScales, dst.ValueScales, offset * g.KvHeads, (long)length * g.KvHeads);
+        }
+        Buffer.MemoryCopy(src.Snapshot, dst.Snapshot, stateBytes, stateBytes);
+        dst.Marked = length;
+        RewindView(ref dst);
+    }
+
     internal void MarkSlot(int slot)
     {
         ref var view = ref slotViews![slot];

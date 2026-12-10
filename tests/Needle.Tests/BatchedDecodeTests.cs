@@ -186,6 +186,31 @@ public sealed class BatchedDecodeTests : IDisposable
     }
 
     [Fact]
+    public void UniformHostLanesMatchIndependentPrefixesAcrossContinuationAndReset()
+    {
+        var options = Options(2);
+        var tools = File.ReadAllText(Assets.Tools);
+        string[] queries = ["weather in Lagos please", "weather in Paris please", "weather in Dhaka please"];
+        using var control = new BatchedSession(model, options, queries.Length);
+        foreach (var _ in queries) control.Open(tools);
+        using var uniform = new BatchedSession(model, options, queries.Length);
+        uniform.OpenUniform(tools);
+        Compare(control.Complete(queries), uniform.Complete(queries));
+        string[] results = ["""{"temp_c":31}""", """{"temp_c":7}""", """{"temp_c":28}"""];
+        Compare(control.CompleteWithToolResult(results), uniform.CompleteWithToolResult(results));
+        control.Reset(1);
+        uniform.Reset(1);
+        Array.Reverse(queries);
+        Compare(control.Complete(queries), uniform.Complete(queries));
+
+        static void Compare(CallResult[] expected, CallResult[] actual)
+        {
+            for (var i = 0; i < expected.Length; i++)
+                AssertSameCallResult($"lane {i}", expected[i], actual[i]);
+        }
+    }
+
+    [Fact]
     public void MixedToolsetsDecodeIdentically()
     {
         var options = Options(4);
