@@ -248,31 +248,33 @@ public sealed unsafe class UpstreamBughuntTests
         {
             using var tokenizer = SyntheticTokenizer(p, blob.Length);
             using var trie = new TokenTrie(tokenizer, tokenizer.PieceCount);
-            var alpha = new ToolSet("[" + Tool("alpha") + "]");
-            var beta = new ToolSet("[" + Tool("beta") + "]");
+            using var alpha = new Grammar(new ToolSet("[" + Tool("alpha") + "]").Tools);
+            using var beta = new Grammar(new ToolSet("[" + Tool("beta") + "]").Tools);
             var alphaId = pieces.FindIndex(x => x.Item1 == "alpha");
             var betaId = pieces.FindIndex(x => x.Item1 == "beta");
+            var alphaState = Advanced(alpha, "[{\"name\":\"");
+            var betaState = Advanced(beta, "[{\"name\":\"");
+            Assert.Equal(0, alphaState.Alternatives);
+            Assert.Equal(0, betaState.Alternatives);
+            Assert.Equal(alphaState.Primary.Route, betaState.Primary.Route);
+            Assert.Equal(alphaState.Depth, betaState.Depth);
+            Assert.True(new ReadOnlySpan<byte>(alphaState.Frames, alphaState.Depth * sizeof(Frame))
+                .SequenceEqual(new ReadOnlySpan<byte>(betaState.Frames, betaState.Depth * sizeof(Frame))));
+            Assert.NotEqual(alpha.Program->Serial, beta.Program->Serial);
+
+            var recycledSlot = *alpha.Program;
             var mask = new uint[trie.Words];
-            var recycled = false;
-            for (var attempt = 0; attempt < 64 && !recycled; attempt++)
+            fixed (uint* m = mask)
             {
-                var first = new Grammar(alpha.Tools);
-                var address = (nuint)first.Program;
-                fixed (uint* m = mask) trie.Allow(first.Program, Advanced(first, "[{\"name\":\""), m);
-                var second = new Grammar(beta.Tools);
-                first.Dispose();
-                var third = new Grammar(beta.Tools);
-                second.Dispose();
-                if ((nuint)third.Program == address)
-                {
-                    recycled = true;
-                    fixed (uint* m = mask) trie.Allow(third.Program, Advanced(third, "[{\"name\":\""), m);
-                }
-                third.Dispose();
+                trie.Allow(&recycledSlot, alphaState, m);
+                Assert.True((mask[alphaId / 32] >> (alphaId % 32) & 1) != 0);
+                Assert.False((mask[betaId / 32] >> (betaId % 32) & 1) != 0);
+
+                recycledSlot = *beta.Program;
+                trie.Allow(&recycledSlot, betaState, m);
+                Assert.True((mask[betaId / 32] >> (betaId % 32) & 1) != 0, "beta must be allowed by the grammar now living at that address");
+                Assert.False((mask[alphaId / 32] >> (alphaId % 32) & 1) != 0, "alpha belongs to the previous grammar");
             }
-            Assert.True(recycled, "the allocator never handed a disposed grammar's address to a new one");
-            Assert.True((mask[betaId / 32] >> (betaId % 32) & 1) != 0, "beta must be allowed by the grammar now living at that address");
-            Assert.False((mask[alphaId / 32] >> (alphaId % 32) & 1) != 0, "alpha belongs to the disposed grammar");
         }
     }
 
