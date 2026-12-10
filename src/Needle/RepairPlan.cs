@@ -32,6 +32,7 @@ internal sealed class RepairParam
     public bool Phone;
     // Free text the request must supply word for word (no enum, format or pattern).
     public bool FreeText;
+    public bool UserCopy;
     // Every option is a proper name ("Maya", "Dr. Patel"): a closed set of people or places.
     public bool NameOptions;
     public ParamRole Role;
@@ -212,6 +213,7 @@ internal sealed class RepairPlan
             (lower.Contains("phone") || lower == "tel" || lower.Contains("mobile") || (lower == "number" || lower.EndsWith("_number") && lower.Contains("contact")) && Mentions(schema, resolved, "phone"));
         param.FreeText = param.Kind == ParamKind.String && param.Options.Length == 0 && !param.Date && !param.Phone && format == null &&
             resolved.GetString("pattern") == null && schema.GetString("pattern") == null;
+        param.UserCopy = param.FreeText && CopiesUserText(schema.GetString("description") ?? resolved.GetString("description"));
         if (param.Kind == ParamKind.Boolean) param.BoolPolar = BoolFamily(lower);
         param.Role = param.Kind != ParamKind.String || param.Options.Length > 0 ? ParamRole.None : lower switch
         {
@@ -224,6 +226,28 @@ internal sealed class RepairPlan
             _ => ParamRole.None,
         };
         return param;
+    }
+
+    static bool CopiesUserText(string? description)
+    {
+        if (description is null) return false;
+        var text = description.Trim().ToLowerInvariant();
+        if (text == "copy from the user.") return true;
+        const string suffix = ", copied from the user.";
+        const string link = " for the ";
+        if (!text.EndsWith(suffix, StringComparison.Ordinal)) return false;
+        var prefix = text.AsSpan(0, text.Length - suffix.Length);
+        var split = prefix.IndexOf(link.AsSpan(), StringComparison.Ordinal);
+        return split > 0 && DescriptorWord(prefix[..split]) && DescriptorWord(prefix[(split + link.Length)..]);
+    }
+
+    static bool DescriptorWord(ReadOnlySpan<char> word)
+    {
+        if (word.IsEmpty || word is "if" or "when" or "unless" or "provided" or "otherwise" or "default" or "fallback" or "except" or "only" or "optional" or "never" or "not" or "no")
+            return false;
+        foreach (var ch in word)
+            if (ch is < 'a' or > 'z') return false;
+        return true;
     }
 
     static bool Mentions(JsonValue schema, JsonValue resolved, params string[] words)
