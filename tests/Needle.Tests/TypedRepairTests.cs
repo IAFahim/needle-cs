@@ -130,6 +130,36 @@ public sealed unsafe class TypedRepairTests
     static string Text(Utf8Text128 text) => Encoding.UTF8.GetString(text.Span);
 
     [Fact]
+    public void InventoryPluralReplaysOnlyTheTypedItem()
+    {
+        var schema = Encoding.UTF8.GetString(NpcCommands.Schema);
+        var set = new ToolSet(schema);
+        using var grammar = new Grammar(set.Tools);
+        var plan = new RepairPlan(set, schema);
+        var request = new RepairText(1024);
+        var history = new RepairText(8192);
+        request.Load("give Lyra 3 potions"u8);
+        history.Append("give Lyra 3 potions"u8);
+        var text = """[{"name":"give_item","arguments":{"item":"sword","count":3,"to":"Lyra"}}]"""u8;
+        var before = new NpcSink();
+        var sink = before;
+        var state = Grammar.Start(grammar.Program);
+        foreach (var b in text) Assert.True(Grammar.Advance(grammar.Program, &state, b, ref sink));
+        Assert.True(Grammar.Complete(state));
+        Assert.True(sink.TryTakeCall(out var wrong));
+        Assert.Equal(Item.Sword, wrong.GiveItem.Item);
+        var commands = new[] { wrong };
+        var stored = 1;
+        var outcome = CallReplay.Repair(grammar.Program, set.Aliases, plan, new RepairScratch(4, 16, 1024), request,
+            history, null, text, new byte[1024], new byte[64], new CallSpan[4], in before, ref sink, commands.AsSpan(),
+            ref stored, out var count, out _, out var failure);
+        Assert.Equal((FailureReason.None, RepairOutcome.Repaired, 1, 1), (failure, outcome, stored, count));
+        Assert.Equal(Item.Potion, commands[0].GiveItem.Item);
+        Assert.Equal(wrong.GiveItem.Count, commands[0].GiveItem.Count);
+        Assert.True(wrong.GiveItem.To.Span.SequenceEqual(commands[0].GiveItem.To.Span));
+    }
+
+    [Fact]
     public void CleanTypedCallKeepsTheSinkCommands()
     {
         using var rig = new Rig();

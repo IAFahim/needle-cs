@@ -389,7 +389,8 @@ internal static class ArgumentRepair
             }
             if (param.Options.Length > 0)
             {
-                changed |= RepairEnum(param, s, json, request, history, ref arg, anchor);
+                changed |= RepairEnum(param, s, json, request, history, ref arg, anchor) ||
+                    RepairInventoryPlural(tool, param, s, json, request, ref arg, call);
                 continue;
             }
             if (param.Kind == ParamKind.String && arg.Kind == ValueKind.String)
@@ -466,6 +467,96 @@ internal static class ArgumentRepair
             return true;
         }
         return false;
+    }
+
+    static bool RepairInventoryPlural(RepairTool tool, RepairParam item, RepairScratch s, ReadOnlySpan<byte> json,
+        RepairText request, ref ArgSlot arg, int call)
+    {
+        if (!tool.Name.AsSpan().SequenceEqual("give_item"u8) || !item.Required || item.Inferred ||
+            item.Kind != ParamKind.String || arg.Kind != ValueKind.String || !item.Key.AsSpan().SequenceEqual("item"u8) ||
+            s.CallCount != 1 || s.Calls[call].ArgCount != 3 || tool.Params.Length != 3 ||
+            request.Clauses != 1 || request.Words is < 4 or > 5 || request.NumberCount != 1 ||
+            request.SourceLength >= request.Capacity - 1 || tool.SingleNumber < 0) return false;
+        var count = tool.Params[tool.SingleNumber];
+        if (!count.Required || count.Inferred || count.Kind != ParamKind.Integer || !count.Key.AsSpan().SequenceEqual("count"u8)) return false;
+        var countIndex = FindArg(s, call, tool.SingleNumber);
+        var toParam = tool.FindParam("to"u8);
+        if (countIndex < 0 || s.Args[countIndex].Kind != ValueKind.Number || toParam < 0 ||
+            tool.Params[toParam] is not { Required: true, Inferred: false, FreeText: true }) return false;
+        var toIndex = FindArg(s, call, toParam);
+        if (toIndex < 0 || s.Args[toIndex].Kind != ValueKind.String) return false;
+        var digits = Value(s, json, s.Args[countIndex]);
+        if (!Utf8Parser.TryParse(digits, out int amount, out var read) || read != digits.Length ||
+            amount < 2 || request.Numbers[0] != amount) return false;
+
+        var raw = TrimInventorySpace(new ReadOnlySpan<byte>(request.Source, 0, request.SourceLength));
+        var recipient = StringContent(s, json, s.Args[toIndex]);
+        TakeInventoryWord(ref raw, "please"u8);
+        if (!TakeInventoryWord(ref raw, "give"u8) || !NamedInventoryRecipient(raw, recipient) || !TakeInventoryWord(ref raw, recipient) ||
+            !TakeInventoryWord(ref raw, digits) || raw.IsEmpty) return false;
+        if (raw[^1] is (byte)'.' or (byte)'!') raw = raw[..^1];
+        if (raw.Length < 4 || (raw[^1] | 0x20) != (byte)'s') return false;
+
+        var found = -1;
+        for (var i = 0; i < item.OptionWords.Length; i++)
+        {
+            var option = item.OptionWords[i].AsSpan();
+            var value = item.Options[i].AsSpan();
+            if (option.Length < 3 || value.Length != option.Length + 2 || value[0] != (byte)'"' ||
+                !value[1..^1].SequenceEqual(option) || request.FindPhrase(option) >= 0) return false;
+            foreach (var c in option) if (c is < (byte)'a' or > (byte)'z') return false;
+            if (!SameInventoryWord(raw[..^1], option)) continue;
+            if (found >= 0) return false;
+            found = i;
+        }
+        var current = CurrentOption(item, s, json, arg);
+        if (found < 0 || current < 0 || found == current ||
+            s.ArenaLength + item.Options[found].Length > s.Arena.Length) return false;
+        SetJson(s, ref arg, item.Options[found], ValueKind.String);
+        return true;
+    }
+
+    static bool NamedInventoryRecipient(ReadOnlySpan<byte> source, ReadOnlySpan<byte> name)
+    {
+        if (name.Length is < 2 or > 48 || source.Length <= name.Length ||
+            source[0] is < (byte)'A' or > (byte)'Z') return false;
+        Span<byte> key = stackalloc byte[name.Length + 2];
+        key[0] = key[^1] = (byte)'|';
+        for (var i = 0; i < name.Length; i++)
+        {
+            var lower = name[i] | 0x20;
+            if (lower is < 'a' or > 'z' || i > 0 && source[i] is < (byte)'a' or > (byte)'z') return false;
+            key[i + 1] = (byte)lower;
+        }
+        ReadOnlySpan<byte> reserved = "|a|an|the|this|that|these|those|both|some|all|any|my|your|his|her|its|our|their|none|nobody|noone|somebody|someone|anybody|anyone|everybody|everyone|whoever|whomever|up|away|back|out|over|in|off|on|forth|way|about|around|roughly|approximately|exactly|precisely|only|just|nearly|almost|under|quickly|gently|already|immediately|now|another|other|maybe|perhaps|merely|simply|possibly|probably|"u8;
+        return reserved.IndexOf(key) < 0;
+    }
+
+    static ReadOnlySpan<byte> TrimInventorySpace(ReadOnlySpan<byte> text)
+    {
+        while (!text.IsEmpty && text[0] is (byte)' ' or (byte)'\t') text = text[1..];
+        while (!text.IsEmpty && text[^1] is (byte)' ' or (byte)'\t') text = text[..^1];
+        return text;
+    }
+
+    static bool TakeInventoryWord(ref ReadOnlySpan<byte> text, ReadOnlySpan<byte> word)
+    {
+        if (text.Length <= word.Length || text[word.Length] is not ((byte)' ' or (byte)'\t') ||
+            !SameInventoryWord(text[..word.Length], word)) return false;
+        text = TrimInventorySpace(text[word.Length..]);
+        return true;
+    }
+
+    static bool SameInventoryWord(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        if (a.Length != b.Length || a.IsEmpty) return false;
+        for (var i = 0; i < a.Length; i++)
+        {
+            var lower = b[i] | 0x20;
+            if ((lower is < 'a' or > 'z' && !RepairText.IsDigit(b[i])) || (a[i] | 0x20) != lower ||
+                RepairText.IsDigit(b[i]) && !RepairText.IsDigit(a[i])) return false;
+        }
+        return true;
     }
 
     static int CurrentOption(RepairParam param, RepairScratch s, ReadOnlySpan<byte> json, in ArgSlot arg)
