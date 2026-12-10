@@ -7,7 +7,6 @@ extern "C" {
 int32_t needle_load(const uint8_t *data, uint64_t length);
 int32_t needle_init(const char *system, const char *tools, const char *extra);
 int32_t needle_complete(const char *query, const float *audio, int32_t samples, int32_t budget, char *output, int32_t capacity);
-/* v1 records are fixed-width byte ranges in the caller-owned arena. */
 typedef struct needle_cs_call_v1 {
     uint32_t name_offset, name_bytes, arguments_offset, arguments_bytes;
 } needle_cs_call_v1;
