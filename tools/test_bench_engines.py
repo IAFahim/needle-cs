@@ -99,6 +99,16 @@ class StrictBenchTests(unittest.TestCase):
         text, _ = compare([report(calls=same1), report(calls=same2)])
         self.assertIn("| 1 | game | 0/1 |", matched(text))
 
+    def test_single_fast_round_does_not_mask_four_slower_rounds(self):
+        def at(ms):
+            value = report()
+            value["runs"][0]["sets"][0]["prompts"][0]["total_ms"]["best"] = ms
+            return value
+
+        text, _ = compare([at(t) for t in (9, 8, 30, 9, 9, 30, 30, 9, 9, 30)], rounds=5)
+        self.assertIn("| 1 | game | 1/1 | 9.0 | 30.0 | 0.30x |", matched(text))
+        self.assertIn("| game | go | 9 | 9.0 | 9.0 | 9 | 30.0 | 8.0 | yes | yes |", text)
+
     def test_only_measured_equal_stable_completed_work_matches(self):
         text, _ = compare([report(), report()])
         self.assertIn("| 1 | game | 1/1 |", matched(text))

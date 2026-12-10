@@ -3,8 +3,8 @@
 
 Each --engine command prints needle.bench-e2e/1 JSON (needle bench-e2e --json or
 tools/native_bench.py --json). Rounds alternate the engine order. For every
-(threads, set, prompt) the per-round best is kept and the best over rounds is
-reported. Means are taken over the prompts every engine completed; failed
+(threads, set, prompt) the per-round best is kept. Medians across rounds lead the
+report; best observed total times appear in the per-prompt detail. Means are taken over the prompts every engine completed; failed
 prompts are listed, never dropped silently. Decoded token counts and the
 returned calls (normalized JSON) are compared across engines and every
 mismatch is listed. Matched timings require the same measured token counts and calls.
@@ -76,6 +76,10 @@ def best_of(values, metric):
     if not values:
         return None
     return max(values) if metric in HIGHER_IS_BETTER else min(values)
+
+
+def median_of(values):
+    return statistics.median(values) if values else None
 
 
 def strict_rows(document, label):
@@ -261,8 +265,8 @@ def main():
     lines = []
     if options.title:
         lines += [f"## {options.title}", ""]
-    lines.append(f"Best of {options.rounds} interleaved rounds per prompt; means over the prompts that every engine present on the row completed "
-                 "(column `prompts`). Speedup is the baseline's time over each engine's time. `n/a`: the engine has no such thread row "
+    lines.append(f"Median of {options.rounds} interleaved rounds per prompt; means over the prompts that every engine present on the row completed "
+                 "(column `prompts`). Ratios use those means, not fastest rounds. `n/a`: the engine has no such thread row "
                  "(needle-cs has no automatic thread count yet; `lib default` is an engine run without set_threads).")
     lines.append("")
 
@@ -274,13 +278,13 @@ def main():
             common = [q for q in queries[(label, set_name)] if all(completed(n, label, set_name, q) for n in engines_here)]
             values = []
             for n in names:
-                per_prompt = [best_of(entry(n, label, set_name, q)["metrics"][metric], metric) for q in common] if n in engines_here else []
+                per_prompt = [median_of(entry(n, label, set_name, q)["metrics"][metric]) for q in common] if n in engines_here else []
                 values.append(statistics.fmean(per_prompt) if common and per_prompt and None not in per_prompt else None)
             lines.append(f"| {label} | {set_name} | {len(common)}/{len(queries[(label, set_name)])} | " + " | ".join(fmt(v) for v in values)
                          + " | " + " | ".join(ratio(values[0], v, metric) for v in values[1:]) + " |")
             if metric == "total_ms" and len(engines_here) > 1:
                 matched = [q for q in common if matched_work([entry(n, label, set_name, q) for n in engines_here])]
-                matched_values = [statistics.fmean(best_of(entry(n, label, set_name, q)["metrics"]["total_ms"], "total_ms") for q in matched)
+                matched_values = [statistics.fmean(median_of(entry(n, label, set_name, q)["metrics"]["total_ms"]) for q in matched)
                                   if n in engines_here and matched else None for n in names]
                 matched_rows.append(f"| {label} | {set_name} | {len(matched)}/{len(queries[(label, set_name)])} | " + " | ".join(fmt(v) for v in matched_values)
                                     + " | " + " | ".join(ratio(matched_values[0], v, "total_ms") for v in matched_values[1:]) + " |")
@@ -292,9 +296,9 @@ def main():
     lines.append("")
 
     detail = options.detail_threads
-    lines += [f"### Per prompt at threads {detail}: decoded tokens, best total ms", "",
-              "| set | query | " + " | ".join(f"{n} dtok | {n} ms" for n in names) + " | same tokens | same calls |",
-              "|---|---|" + "---|---|" * len(names) + "---|---|"]
+    lines += [f"### Per prompt at threads {detail}: decoded tokens, median and best total ms", "",
+              "| set | query | " + " | ".join(f"{n} dtok | {n} median ms | {n} best ms" for n in names) + " | same tokens | same calls |",
+              "|---|---|" + "---|---|---|" * len(names) + "---|---|"]
     for label, set_name in rows:
         if label != detail:
             continue
@@ -303,15 +307,15 @@ def main():
             for n in names:
                 e = entry(n, label, set_name, q)
                 if e is None:
-                    cells.append("n/a | n/a")
+                    cells.append("n/a | n/a | n/a")
                     continue
                 dtok = "/".join(str(t) for t in sorted(e["decode_tokens"])) or "-"
                 if e["varied"]:
                     dtok += "~"
                 if e["probed"]:
                     dtok += " (probe)"
-                ms = best_of(e["metrics"]["total_ms"], "total_ms")
-                cells.append(f"{dtok} | {fmt(ms) if ms is not None else 'FAILED'}")
+                times = e["metrics"]["total_ms"]
+                cells.append(f"{dtok} | {fmt(median_of(times)) if times else 'FAILED'} | {fmt(best_of(times, 'total_ms'))}")
                 tokens.add(tuple(sorted(e["decode_tokens"])))
                 calls.add(tuple(sorted(e["calls"])))
             lines.append(f"| {set_name} | {q} | " + " | ".join(cells) + f" | {'yes' if len(tokens) == 1 else 'NO'} | {'yes' if len(calls) == 1 else 'NO'} |")
