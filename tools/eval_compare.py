@@ -5,7 +5,7 @@ Prints a markdown per-suite table for every engine, re-scores each report with
 the Python rule (tools/eval_rule.py) to cross-check the C# scorer, and lists
 every case where the engines' scored calls differ, with a best-guess cause.
 
-usage: python3 tools/eval_compare.py needle-cs.json upstream.json [...] [--out report.md]
+usage: python3 tools/eval_compare.py needle-cs.json upstream.json [...] [--out report.md] [--suite name ...]
 """
 import argparse
 import json
@@ -79,15 +79,44 @@ def brief(case):
     return (text + (" (" + "; ".join(flags) + ")" if flags else "")).replace("|", "\\|")
 
 
+def require_rows(rows, key, expected, label):
+    index = {}
+    for row in rows:
+        identity = row[key]
+        if identity in index:
+            raise ValueError(f"{label}: duplicate {identity!r}")
+        index[identity] = row
+    missing, extra = expected - index.keys(), index.keys() - expected
+    if missing or extra:
+        raise ValueError(f"{label}: missing={sorted(missing)!r}, extra={sorted(extra)!r}")
+    return index
+
+
+def index_cases(report, expected):
+    engine = report["engine"]
+    suites = require_rows(report["suites"], "suite", expected.keys(), f"{engine}: suites")
+    return {name: require_rows(suite["cases"], "query", expected[name], f"{engine}: {name} cases")
+            for name, suite in suites.items()}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("reports", nargs="+")
     parser.add_argument("--out")
+    parser.add_argument("--suite", nargs="+", default=["all"], help="expected fixture suites (default: all)")
     options = parser.parse_args()
-    reports = []
+    fixtures = os.path.join(os.path.dirname(__file__), "..", "tests", "eval", "environments")
+    expected = {suite["suite"]: {case["query"] for case in suite["cases"]}
+                for suite in eval_rule.load_suites(fixtures, options.suite)}
+    reports, indexed = [], []
     for path in options.reports:
         with open(path, encoding="utf-8") as handle:
-            reports.append(json.load(handle))
+            report = json.load(handle)
+        try:
+            indexed.append(index_cases(report, expected))
+        except ValueError as error:
+            parser.error(f"{path}: {error}")
+        reports.append(report)
 
     lines = ["### 4.x acceptance suites (rule: passed >= round(0.9 n), no failed critical case)", ""]
     lines.append(" · ".join(f"{r['engine']}: threads {r['threads']}, date fact `{r['date']}`, confidence gate {r['min_confidence']}" for r in reports))
@@ -104,10 +133,9 @@ def main():
         a, b = reports[0], reports[1]
         rows, causes = [], {}
         for suite_a in a["suites"]:
-            suite_b = next((s for s in b["suites"] if s["suite"] == suite_a["suite"]), None)
-            if suite_b is None:
-                continue
-            for ca, cb in zip(suite_a["cases"], suite_b["cases"]):
+            name = suite_a["suite"]
+            for query, ca in indexed[0][name].items():
+                cb = indexed[1][name][query]
                 if keys(ca["got"]) == keys(cb["got"]) and ca["ok"] == cb["ok"]:
                     continue
                 why = cause(ca, cb)
@@ -124,9 +152,7 @@ def main():
         lines.append("")
         tokens = []
         for suite_a in a["suites"]:
-            suite_b = next((s for s in b["suites"] if s["suite"] == suite_a["suite"]), None)
-            if suite_b is None:
-                continue
+            suite_b = next(s for s in b["suites"] if s["suite"] == suite_a["suite"])
             def total(s, k, digits=0):
                 values = [c.get(k) for c in s["cases"]]
                 return "n/a" if any(v is None for v in values) else f"{sum(values):.{digits}f}"
