@@ -52,6 +52,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/smoke.c "$PWD/abi-out/lib/needle_cs.${{ matrix.target.ext }}" "-Wl,-rpath,$PWD/abi-out/lib" -o abi-out/smoke
+          cc -std=c11 -Wall -Wextra -Werror tests/Needle.Native.Smoke/typed-smoke.c "$PWD/abi-out/lib/needle_cs.${{ matrix.target.ext }}" "-Wl,-rpath,$PWD/abi-out/lib" -o abi-out/typed-smoke
       - name: Link the C caller on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -64,6 +65,9 @@ jobs:
           $envCmd = "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS tests\Needle.Native.Smoke\smoke.c `"$($import.FullName)`" /Fe:abi-out\smoke.exe"
           cmd /d /c $envCmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $typed = "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS tests\Needle.Native.Smoke\typed-smoke.c `"$($import.FullName)`" /Fe:abi-out\typed-smoke.exe"
+          cmd /d /c $typed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item abi-out/lib/needle_cs.dll abi-out/needle_cs.dll
       - name: Compare generated token IDs, tool calls and reset replay
         run: |
@@ -73,9 +77,22 @@ jobs:
           "$smoke" abi-out/model.cact tools/tools.json > abi-out/native.jsonl
           dotnet tests/Needle.Native.Smoke/bin/Release/net10.0/ManagedOracle.dll abi-out/model.cact tools/tools.json > abi-out/managed.jsonl
           python tests/Needle.Native.Smoke/check.py abi-out/managed.jsonl abi-out/native.jsonl
+      - name: Check the additive typed C result protocol
+        run: |
+          if [[ "${{ matrix.profile }}" == portable ]]; then export NEEDLE_TIER=scalar DOTNET_EnableHWIntrinsic=0; fi
+          smoke=./abi-out/typed-smoke
+          if [[ "$RUNNER_OS" == Windows ]]; then smoke+=.exe; fi
+          typed_args=()
+          if [[ "${{ matrix.target.rid }}" == linux-x64 && "${{ matrix.profile }}" == portable ]]; then
+            typed_args+=(--require-multiple)
+          fi
+          "$smoke" abi-out/model.cact tools/tools.json > abi-out/typed.txt
+          python tests/Needle.Native.Smoke/typed-check.py abi-out/native.jsonl abi-out/typed.txt "${typed_args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-abi-${{ matrix.target.rid }}-${{ matrix.profile }}-${{ github.sha }}
-          path: abi-out/*.jsonl
+          path: |
+            abi-out/*.jsonl
+            abi-out/typed.txt
           if-no-files-found: ignore

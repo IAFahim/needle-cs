@@ -63,6 +63,27 @@ internal static unsafe class Exports
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct CallV1
+    {
+        public uint NameOffset, NameBytes, ArgumentsOffset, ArgumentsBytes;
+    }
+
+    static CallResult? Decode(byte* query, int budget)
+    {
+        if (session == null || model == null || budget > model.Info.MaxPositions) return null;
+        if (budget != activeBudget)
+        {
+            if (!fresh) return null;
+            var next = Open(model, systemText, toolText, budget);
+            session.Dispose();
+            session = next;
+            activeBudget = budget;
+        }
+        fresh = false;
+        return session.Complete(Marshal.PtrToStringUTF8((nint)query)!);
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "needle_complete", CallConvs = [typeof(CallConvCdecl)])]
     internal static int Complete(byte* query, float* audio, int samples, int budget, byte* output, int capacity)
     {
@@ -71,19 +92,10 @@ internal static unsafe class Exports
         if (query == null || audio != null || samples != 0 || budget <= 0) return -1;
         lock (Gate)
         {
-            if (session == null || model == null || budget > model.Info.MaxPositions) return -1;
             try
             {
-                if (budget != activeBudget)
-                {
-                    if (!fresh) return -1;
-                    var next = Open(model, systemText, toolText, budget);
-                    session.Dispose();
-                    session = next;
-                    activeBudget = budget;
-                }
-                fresh = false;
-                var result = session.Complete(Marshal.PtrToStringUTF8((nint)query)!);
+                var result = Decode(query, budget);
+                if (result == null) return -1;
                 var json = result.ToJson();
                 var count = Encoding.UTF8.GetByteCount(json);
                 if (count >= capacity || result.DecodeTokens > budget)
@@ -96,6 +108,63 @@ internal static unsafe class Exports
                 return result.Success ? count : -1;
             }
             catch (Exception) { return -1; }
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "needle_cs_complete_calls_v1", CallConvs = [typeof(CallConvCdecl)])]
+    internal static int CompleteCallsV1(byte* query, int budget, byte* output, int capacity,
+        CallV1* calls, int callCapacity, byte* arena, int arenaCapacity, uint* callsWritten, uint* arenaWritten)
+    {
+        if (callsWritten != null) *callsWritten = 0;
+        if (arenaWritten != null) *arenaWritten = 0;
+        if (output == null || capacity < 1) return -1;
+        output[0] = 0;
+        if (query == null || budget <= 0 || callsWritten == null || arenaWritten == null ||
+            callCapacity < 0 || arenaCapacity < 0 || calls == null && callCapacity != 0 ||
+            arena == null && arenaCapacity != 0) return -1;
+        lock (Gate)
+        {
+            try
+            {
+                var result = Decode(query, budget);
+                if (result == null) return -1;
+                var json = result.ToJson();
+                var jsonBytes = Encoding.UTF8.GetByteCount(json);
+                var data = result.FunctionCalls;
+                long arenaBytes = 0;
+                foreach (var call in data)
+                    arenaBytes += (long)Encoding.UTF8.GetByteCount(call.Name) + Encoding.UTF8.GetByteCount(call.ArgumentsJson);
+                if (jsonBytes >= capacity || result.DecodeTokens > budget || data.Count > callCapacity ||
+                    arenaBytes > arenaCapacity)
+                {
+                    Rewind();
+                    return -1;
+                }
+                Encoding.UTF8.GetBytes(json.AsSpan(), new Span<byte>(output, jsonBytes));
+                output[jsonBytes] = 0;
+                if (!result.Success) return -1;
+                var written = 0;
+                for (var i = 0; i < data.Count; i++)
+                {
+                    calls[i].NameOffset = (uint)written;
+                    var name = Encoding.UTF8.GetBytes(data[i].Name.AsSpan(), new Span<byte>(arena + written, arenaCapacity - written));
+                    calls[i].NameBytes = (uint)name;
+                    written += name;
+                    calls[i].ArgumentsOffset = (uint)written;
+                    var args = Encoding.UTF8.GetBytes(data[i].ArgumentsJson.AsSpan(), new Span<byte>(arena + written, arenaCapacity - written));
+                    calls[i].ArgumentsBytes = (uint)args;
+                    written += args;
+                }
+                *callsWritten = (uint)data.Count;
+                *arenaWritten = (uint)written;
+                return jsonBytes;
+            }
+            catch (Exception)
+            {
+                output[0] = 0;
+                Rewind();
+                return -1;
+            }
         }
     }
 
