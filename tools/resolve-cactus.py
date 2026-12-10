@@ -13,7 +13,7 @@ PYPI = "https://pypi.org/pypi/cactus-compute/json"
 ENGINE = "Cactus-Compute/cactus"
 NATIVE = "cactus/agent/fetch.py"
 LIMIT = 16 * 1024 * 1024
-APPROVED_FETCH_SHAPE = "9c2c049562d21c2edbf866ce2b8791469a43399c168d326cb96f99b8840e7c14"
+APPROVED_FETCH_SHAPE = "958d2237c659f9397f02f5fd864238f6097685dbefa6d7ceacced41fe3342ced"
 STABLE = re.compile(r"(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+){0,5})(?:\.post([0-9]+))?")
 PRERELEASE = re.compile(r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+(?:\.post[0-9]+)?(?:\.dev[0-9]+)?|(?:\.post[0-9]+)?\.dev[0-9]+)")
 FIELDS = {"WHISTLE", "MIRAGE", "ENGINE_REPO", "ENGINE_VERSION", "ENGINE_REVISION",
@@ -103,7 +103,7 @@ def fetch_constants(body):
 def fetch_shape(body):
     tree = ast.parse(body)
     for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in FIELDS:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in FIELDS - {"WHISTLE", "MIRAGE", "ENGINE_REPO"}:
             node.value = ast.Constant(None)
     def normalized(node):
         if isinstance(node, ast.AST):

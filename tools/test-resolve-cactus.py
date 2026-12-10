@@ -15,6 +15,7 @@ LOCK = f"file {NEEDLE} 100 needle3 needle3.cact hf/needle3.cact\nfile {WHISTLE} 
 def fixture(needle=NEEDLE, content=None):
     text = f'''
 WHISTLE = "whistle"
+MIRAGE = "mirage"
 ENGINE_REPO = "Cactus-Compute/cactus"
 ENGINE_VERSION = "4.7.9"
 ENGINE_REVISION = "{'c' * 40}"
@@ -105,6 +106,14 @@ class ResolveTest(unittest.TestCase):
         wheel = fixture(content=body + change)
         with self.assertRaisesRegex(ValueError, "fetcher recipe changed"):
             job.resolve(metadata(wheel), lambda *_: wheel, LOCK, APPROVED_FIXTURE)
+
+    def test_model_selector_cannot_alias_needle(self):
+        body = source(fixture()).replace('WHISTLE:', '"whistle":')
+        for name in ("WHISTLE", "MIRAGE"):
+            with self.subTest(name=name):
+                wheel = fixture(content=body.replace(f'{name} = "{name.lower()}"', f"{name} = 3"))
+                with self.assertRaisesRegex(ValueError, "fetcher recipe changed"):
+                    job.resolve(metadata(wheel), lambda *_: wheel, LOCK, APPROVED_FIXTURE)
 
     def test_host_fails_before_network(self):
         with self.assertRaisesRegex(ValueError, "Unexpected download host"):
