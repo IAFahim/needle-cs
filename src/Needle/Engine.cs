@@ -1023,10 +1023,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 #if NEEDLE_SIMD
         var simdAttnGate = (Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.GateFakeA8 == null)) && g.OutputWidth == g.Heads * g.VDim;
         var parallelPool = members > 1 && job.Confidence != null;
-        // On NEON the MLP stays on the lead: each member would repeat the begin, permute and scale steps
-        // around a Kron that is short there, and three barriers per layer cost more than the split saves.
-        // The stream prepare still splits (one barrier for the lead's combine when the MLP is serial).
-        var parallelMlp = members > 1 && !Simd.UseNeon && HadamardMlp.CanSplit(g.HadaRows, g.HadaCols);
+        var parallelMlp = members > 1 && HadamardMlp.CanSplit(g.HadaRows, g.HadaCols);
         var splitPrepare = members > 1 && Quant.CanSplitRmsFakeA8 && (parallelMlp || Simd.UseNeon);
 #else
         var parallelPool = members > 1 && job.Confidence != null;
