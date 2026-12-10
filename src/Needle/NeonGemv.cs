@@ -25,20 +25,10 @@ internal readonly struct WideningNeonDot : INeonDot
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<int> Dot(Vector128<int> sum, Vector128<sbyte> weights, Vector128<sbyte> values)
     {
-        var weightLow = AdvSimd.SignExtendWideningLower(weights.GetLower());
-        var weightHigh = AdvSimd.SignExtendWideningUpper(weights);
-        return DotWidened(sum, weightLow, weightHigh, values);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Vector128<int> DotWidened(Vector128<int> sum, Vector128<short> weightLow, Vector128<short> weightHigh, Vector128<sbyte> values)
-    {
-        var valueLow = AdvSimd.SignExtendWideningLower(values.GetLower());
-        var valueHigh = AdvSimd.SignExtendWideningUpper(values);
-        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, valueLow.GetLower(), weightLow.GetLower());
-        sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, valueLow, weightLow);
-        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, valueHigh.GetLower(), weightHigh.GetLower());
-        return AdvSimd.MultiplyWideningUpperAndAdd(sum, valueHigh, weightHigh);
+        var low = AdvSimd.MultiplyWideningLower(weights.GetLower(), values.GetLower());
+        var high = AdvSimd.MultiplyWideningUpper(weights, values);
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, low);
+        return AdvSimd.AddPairwiseWideningAndAdd(sum, high);
     }
 }
 
@@ -518,10 +508,8 @@ internal static unsafe class NeonGemv
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static void Dot2(Vector128<sbyte> weights, sbyte* x0, sbyte* x1, ref Vector128<int> sum0, ref Vector128<int> sum1)
     {
-        var weightLow = AdvSimd.SignExtendWideningLower(weights.GetLower());
-        var weightHigh = AdvSimd.SignExtendWideningUpper(weights);
-        sum0 = WideningNeonDot.DotWidened(sum0, weightLow, weightHigh, AdvSimd.LoadVector128(x0));
-        sum1 = WideningNeonDot.DotWidened(sum1, weightLow, weightHigh, AdvSimd.LoadVector128(x1));
+        sum0 = WideningNeonDot.Dot(sum0, weights, AdvSimd.LoadVector128(x0));
+        sum1 = WideningNeonDot.Dot(sum1, weights, AdvSimd.LoadVector128(x1));
     }
 
     // One row by four tokens: the odd row left over by the prefill pairs.
