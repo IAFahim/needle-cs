@@ -20,10 +20,10 @@ public sealed class GroundingGateTests
  {"name":"set_default_timer","parameters":{"type":"object","properties":{"label":{"type":"string","default":"Focus"},"minutes":{"type":"integer","minimum":1}},"required":["minutes"]}}]
 """;
 
-    static (string Json, RepairOutcome Outcome, string Ungrounded) Run(string query, string generated, string system = "", string? earlier = null)
+    static (string Json, RepairOutcome Outcome, string Ungrounded) Run(string query, string generated, string system = "", string? earlier = null, string tools = Tools)
     {
-        var set = new ToolSet(Tools);
-        var plan = new RepairPlan(set, Tools);
+        var set = new ToolSet(tools);
+        var plan = new RepairPlan(set, tools);
         var scratch = new RepairScratch(16, 64, 4096);
         var request = new RepairText(1024);
         var history = new RepairText(8192);
@@ -148,6 +148,41 @@ public sealed class GroundingGateTests
         var defaults = Run("start a timer for 25 minutes", Call("set_default_timer", """{"label":"Focus","minutes":25}"""));
         Assert.False(defaults.Outcome.HasFlag(RepairOutcome.Ungrounded));
         Assert.DoesNotContain("label", defaults.Json);
+    }
+
+    [Theory]
+    [InlineData("Copy from the user.")]
+    [InlineData("  Name for the report, COPIED FROM THE USER.  ")]
+    public void ExactCopyMarkerRequiresRecordedInputInsteadOfSystemWords(string description)
+    {
+        var tools = $$$"""[{"name":"write_report","parameters":{"type":"object","properties":{"name":{"type":"string","description":"{{{description}}}"}}, "required":["name"]}}]""";
+        var call = Call("write_report", """{"name":"Mango"}""");
+        const string system = "The profile default is Mango.";
+        Assert.Equal("write_report.name", Run("write the report", call, system, tools: tools).Ungrounded);
+        Assert.Equal("", Run("write the report called Mango", call, system, tools: tools).Ungrounded);
+    }
+
+    [Theory]
+    [InlineData("Color for the status notification. If caller says no color, use the system profile default.")]
+    [InlineData("The default need not be copied from the user. Use the system profile default.")]
+    [InlineData("When a color is provided, copy from the user; otherwise use the system profile default.")]
+    [InlineData("If caller specifies a color, copy from the user, otherwise use the system profile default.")]
+    [InlineData("Use the player’s color, copied from the user, when supplied. Otherwise use the system profile default.")]
+    [InlineData("Never, unless consent was given, copy from the user. Use the system profile default.")]
+    [InlineData("Never for the signal, copied from the user.")]
+    [InlineData("Not for the signal, copied from the user.")]
+    [InlineData("No for the signal, copied from the user.")]
+    public void TrustedSystemDefaultRemainsGroundedWithoutAnExplicitUserCopyRequirement(string description)
+    {
+        var tools = $$$"""[{"name":"set_status","parameters":{"type":"object","properties":{"color":{"type":"string","description":"{{{description}}}"}}, "required":["color"]}}]""";
+        const string system = "Output colors are Mango, Rose and Iris. Use Mango as the default color for a status signal.";
+        var grounded = Run("set status", Call("set_status", """{"color":"Mango"}"""), system, tools: tools);
+        Assert.Equal("", grounded.Ungrounded);
+        Assert.False(grounded.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Contains("\"color\":\"Mango\"", grounded.Json);
+        var unknown = Run("set status", Call("set_status", """{"color":"Indigo"}"""), system, tools: tools);
+        Assert.True(unknown.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Equal("set_status.color", unknown.Ungrounded);
     }
 
     [Fact]

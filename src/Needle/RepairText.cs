@@ -166,10 +166,10 @@ internal sealed class RepairText
         word.SequenceEqual("dr"u8) || word.SequenceEqual("mr"u8) || word.SequenceEqual("mrs"u8) || word.SequenceEqual("ms"u8) ||
         word.SequenceEqual("prof"u8) || word.SequenceEqual("st"u8) || word.SequenceEqual("mt"u8) || word.SequenceEqual("jr"u8) || word.SequenceEqual("sr"u8);
 
-    public bool HasTurnWordOrJoined(ReadOnlySpan<byte> word)
+    public bool HasWordOrJoined(ReadOnlySpan<byte> word, bool turnOnly)
     {
         var first = 0;
-        while (first < Words && Origin[WordStart[first]] < Preamble) first++;
+        if (turnOnly) while (first < Words && Origin[WordStart[first]] < Preamble) first++;
         for (var w = first; w < Words; w++)
         {
             var at = 0;
