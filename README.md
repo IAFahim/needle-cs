@@ -17,6 +17,8 @@ Reads `.cact` model files directly in place with AVX2, ARM64 NEON (SDOT with a w
 | Platforms | The [.NET CI matrix](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml) exercises Linux, Windows, and macOS. [Unity CI](https://github.com/IAFahim/needle-cs/actions/workflows/unity.yml) is a separate gate. |
 | Speech | Whistle supports transcription, streaming, and voice-to-tool calls. [Known beam-search variance](https://github.com/IAFahim/needle-cs/issues/85) remains open; text acceptance scores are not evidence of speech parity. |
 
+[Current Cactus reference](https://github.com/IAFahim/needle-cs/actions/workflows/cactus-current.yml) checks the latest stable Python release daily and records the native engine it actually ships. Run the workflow manually for the exact acceptance and interleaved game benchmarks on Linux x64 and ARM64. The checked-in lock still preserves a historical comparison. Neither path changes the model files used by the C# package.
+
 The roadmap lives in [plan.md](plan.md), and every work item is a GitHub issue. Start at the tracking issue [#31](https://github.com/IAFahim/needle-cs/issues/31).
 
 ## Try it in two minutes
