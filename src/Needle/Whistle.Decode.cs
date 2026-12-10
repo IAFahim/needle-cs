@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Needle;
 
@@ -677,7 +678,9 @@ public sealed class WhistleStream
     readonly Whistle whistle;
     readonly string? language;
     readonly IReadOnlyList<string>? keywords;
-    readonly List<float> buffer = new();
+    int busy;
+    float[] buffer = Array.Empty<float>();
+    int count;
     List<Word> previous = new();
     double bufferStart;
     double received;
@@ -694,36 +697,61 @@ public sealed class WhistleStream
 
     public StreamStep Process(ReadOnlySpan<float> chunk)
     {
+        Enter();
+        try { return ProcessChunk(chunk); }
+        finally { Volatile.Write(ref busy, 0); }
+    }
+
+    StreamStep ProcessChunk(ReadOnlySpan<float> chunk)
+    {
         received += chunk.Length / (double)Wav.SampleRate;
         const int windowSamples = Whistle.MaxSeconds * Wav.SampleRate;
         var skip = Math.Max(0, chunk.Length - windowSamples);
         chunk = chunk.Slice(skip);
-        var drop = Math.Max(0, buffer.Count - (windowSamples - chunk.Length));
+        var drop = Math.Max(0, count - (windowSamples - chunk.Length));
         var expired = new List<Word>();
         if (drop != 0 || skip != 0)
         {
-            buffer.RemoveRange(0, drop);
+            Drop(drop);
             bufferStart += ((long)drop + skip) / (double)Wav.SampleRate;
             var gone = 0;
             while (gone < previous.Count && previous[gone].End <= bufferStart) gone++;
             for (var i = 0; i < gone; i++) expired.Add(previous[i]);
             previous.RemoveRange(0, gone);
         }
-        var needed = buffer.Count + chunk.Length;
-        if (buffer.Capacity < needed)
-            buffer.Capacity = Math.Min(windowSamples, Math.Max(needed, buffer.Capacity * 2));
-        foreach (var sample in chunk) buffer.Add(sample);
+        var needed = count + chunk.Length;
+        if (buffer.Length < needed)
+            Array.Resize(ref buffer, Math.Min(windowSamples, Math.Max(needed, buffer.Length * 2)));
+        chunk.CopyTo(buffer.AsSpan(count));
+        count = needed;
         return Pass(final: false, expired);
     }
 
-    public StreamStep Stop() => Pass(final: true, new List<Word>());
+    public StreamStep Stop()
+    {
+        Enter();
+        try { return Pass(final: true, new List<Word>()); }
+        finally { Volatile.Write(ref busy, 0); }
+    }
 
-    internal int BufferedSamples => buffer.Count;
+    void Enter()
+    {
+        if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
+            throw new InvalidOperationException("a Whistle stream processes one chunk at a time");
+    }
+
+    void Drop(int length)
+    {
+        count -= length;
+        if (length != 0 && count != 0) Array.Copy(buffer, length, buffer, 0, count);
+    }
+
+    internal int BufferedSamples => count;
 
     StreamStep Pass(bool final, List<Word> committed)
     {
         var started = Stopwatch.GetTimestamp();
-        var result = whistle.Transcribe(buffer.ToArray(), language ?? detected, keywords, true);
+        var result = whistle.Transcribe(buffer.AsSpan(0, count), language ?? detected, keywords, true);
         detected ??= result.Language;
         var words = new List<Word>();
         foreach (var w in result.Words ?? Array.Empty<Word>()) words.Add(w with { Start = w.Start + bufferStart, End = w.End + bufferStart });
@@ -737,8 +765,8 @@ public sealed class WhistleStream
         if (settled.Count > 0 && !final)
         {
             var cutSeconds = pending.Count > 0 ? (settled[^1].End + pending[0].Start) / 2 : settled[^1].End;
-            var drop = (int)Math.Clamp((cutSeconds - bufferStart) * Wav.SampleRate, 0, buffer.Count);
-            buffer.RemoveRange(0, drop);
+            var drop = (int)Math.Clamp((cutSeconds - bufferStart) * Wav.SampleRate, 0, count);
+            Drop(drop);
             bufferStart += drop / (double)Wav.SampleRate;
             previous = pending;
         }
