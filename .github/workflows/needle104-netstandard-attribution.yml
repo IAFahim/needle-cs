@@ -1,0 +1,153 @@
+name: 'Needle #104 macOS netstandard allocation witness'
+on:
+  push:
+    branches: [100x/needle-104-netstandard-attribution]
+    paths: [.github/workflows/needle104-netstandard-attribution.yml, tools/diagnostics/needle104-netstandard.py]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: needle104-netstandard-attribution
+  cancel-in-progress: false
+jobs:
+  paired:
+    if: github.repository == 'IAFahim/needle-cs' && github.event_name == 'push' && github.ref == 'refs/heads/100x/needle-104-netstandard-attribution' && !github.event.deleted
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEEDLE_SOURCE: 739645607c5c2267c0f7fbf4ae7bb77ca6f94874
+      NEEDLE_TREE: 2d934941154369e0b3ebc464792c59ad4c29df1a
+      NEEDLE_BASE: 76309429ed308d1427236761c53f751711ac6829
+      NEEDLE_PR_HEAD: 90a41ba338e654ef86b467f2790e494404bcb3d2
+      FIXTURE_SHA256: 35c764aca97a6af9de741966672299760f4a958334585933956e9c9383e7f556
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      NEEDLE_LATENCY_GATES: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: diagnostic
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check diagnostic-only checkout, host and detector controls
+        working-directory: diagnostic
+        run: |
+          if [[ "$RUNNER_OS" != macOS || "$RUNNER_ARCH" != ARM64 || "$(uname -m)" != arm64 ||
+                "${ImageVersion:-missing}" != 20261130.0572.1 || "$(sw_vers -productVersion)" != 15.8.2 ]]; then
+            echo 'BLOCKED: exact historical macOS ARM64 image is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          expected=$'A\t.github/workflows/needle104-netstandard-attribution.yml\nA\ttools/diagnostics/needle104-netstandard.py'
+          [[ "$(git diff --name-status "$NEEDLE_BASE" HEAD)" == "$expected" ]]
+          git diff --quiet HEAD --
+          for knob in DOTNET_gcConcurrent COMPlus_gcConcurrent NEEDLE_SCALAR; do
+            if printenv "$knob" >/dev/null; then echo "BLOCKED: unexpected $knob override" >&2; exit 1; fi
+          done
+          out="$RUNNER_TEMP/needle104-netstandard"
+          mkdir -p "$out"
+          printf 'image=%s\nos=%s\narch=%s\ndiagnostic_commit=%s\n' "$ImageVersion" "$(sw_vers -productVersion)" "$(uname -m)" "$GITHUB_SHA" > "$out/host.txt"
+          python3 -I tools/diagnostics/needle104-netstandard.py --self-test | tee "$out/detector-controls.txt"
+      - id: exact
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.NEEDLE_SOURCE }}
+          path: needle
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Explain unavailable exact integrated checkout
+        if: failure() && steps.exact.outcome == 'failure'
+        run: |
+          echo 'BLOCKED: exact PR merge checkout is unavailable; no branch tip or source substitute was used.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/needle104-dotnet
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify integrated source, toolchain and original failed job fixtures
+        working-directory: needle
+        env:
+          FIXTURE_READ_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/needle104-netstandard"
+          [[ "$(git rev-parse HEAD)" == "$NEEDLE_SOURCE" && "$(git rev-parse 'HEAD^{tree}')" == "$NEEDLE_TREE" ]]
+          [[ "$(git show -s --format=%P HEAD)" == "$NEEDLE_BASE $NEEDLE_PR_HEAD" ]]
+          git diff --quiet HEAD --
+          [[ "$(dotnet --version)" == 10.0.405 ]]
+          dotnet --list-runtimes | tee "$out/runtimes.txt"
+          grep -Eq '^Microsoft\.NETCore\.App 10\.0\.16 \[' "$out/runtimes.txt"
+          dotnet --info > "$out/dotnet-info.txt"
+          zip="$RUNNER_TEMP/needle104-original-netstandard-fixtures.zip"
+          if ! curl --silent --show-error --fail --location --max-time 150 \
+            -H "Authorization: Bearer $FIXTURE_READ_TOKEN" -H 'Accept: application/vnd.github+json' \
+            -o "$zip" https://api.github.com/repos/IAFahim/needle-cs/actions/artifacts/16387121107/zip; then
+            echo 'BLOCKED: original CI job fixture archive unavailable; do not substitute another archive.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf '%s  %s\n' "$FIXTURE_SHA256" "$zip" | shasum -a 256 -c -
+          [[ ! -e ref && ! -L ref ]]
+          mkdir ref
+          unzip -q "$zip" -d ref
+          [[ -z "$(find ref -type l -print)" ]]
+          bash tools/fetch.sh --verify | tee "$out/model-verification.txt"
+          for f in golden/golden.json golden/case0/logits.bin golden/case0/confidence.txt golden/case0/pooled.bin; do
+            test -s "ref/$f"
+          done
+          printf 'source=%s\ntree=%s\nbase=%s\nhead=%s\noriginal_run=48511999588\noriginal_job=149032668266\nfixture_artifact=16387121107\nfixture_sha256=%s\nsdk=10.0.405\n' \
+            "$NEEDLE_SOURCE" "$NEEDLE_TREE" "$NEEDLE_BASE" "$NEEDLE_PR_HEAD" "$FIXTURE_SHA256" > "$out/provenance.txt"
+          shasum -a 256 ref/hf/needle3.cact ref/hf/whistle/whistle.cact > "$out/model-bytes.sha256"
+      - name: Build once and run one full unit shard and one isolated zero-byte check
+        working-directory: needle
+        run: |
+          out="$RUNNER_TEMP/needle104-netstandard"
+          filter="$(sed -n "s/^ *unit) echo 'FILTER=\([^']*\)'.*/\1/p" .github/workflows/ci.yml)"
+          [[ "$(printf '%s' "$filter" | shasum -a 256 | cut -d' ' -f1)" == 621b5d26fdab8e48ef8c3fa3fbcc17f9a3e88a66fdd59d64d7a9d50dc47d0a06 ]]
+          source=tests/Needle.Tests/TriggerTests.cs
+          line="$(awk '/^[[:space:]]*Assert[.]Equal[(]0L, allocated[)];[[:space:]]*$/ { print NR }' "$source")"
+          caller="$(awk '/AssertWarmMatchAllocatesNothing[(]CreateMatcher[(]Tools, context[)][)][;]/ { print NR }' "$source")"
+          [[ "$line" == 70 && "$caller" == 44 ]]
+          dotnet run -c Release --project src/Needle.Cli -- cpu | tee "$out/cpu.txt"
+          dotnet build tests/Needle.Tests -c Release | tee "$out/build.log"
+          bin=tests/Needle.Tests/bin/Release/net10.0
+          shasum -a 256 "$bin/Needle.Tests.dll" "$bin/Needle.Tests.runtimeconfig.json" \
+            "$bin/Needle.Inference.dll" "$bin/netstandard2.1/Needle.Inference.dll" > "$out/assemblies.sha256"
+          run_case() {
+            local lane="$1" selection="$2" rc=0
+            dotnet test tests/Needle.Tests -c Release --no-build --no-restore --filter "$selection" \
+              --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false \
+              > "$out/$lane.log" 2>&1 || rc=$?
+            printf '%s %s\n' "$lane" "$rc" >> "$out/exits.txt"
+          }
+          run_case shared "$filter"
+          run_case isolated 'FullyQualifiedName=Needle.Tests.TriggerTests.WarmNetstandardTriggerAllocatesNothing'
+          integrity=()
+          if ! shasum -a 256 -c "$out/assemblies.sha256" ||
+             ! shasum -a 256 -c "$out/model-bytes.sha256" ||
+             ! git diff --quiet HEAD -- ||
+             [[ "$(git rev-parse HEAD)" != "$NEEDLE_SOURCE" ]]; then
+            integrity=(--integrity-failed)
+          fi
+          audit=0
+          python3 -I "$GITHUB_WORKSPACE/diagnostic/tools/diagnostics/needle104-netstandard.py" \
+            --out "$out" --assert-line "$line" --caller-line "$caller" "${integrity[@]}" || audit=$?
+          if [[ -f "$out/pair.json" ]]; then
+            echo 'Diagnostic only; a non-reproduction does not clear the historical red gate.' >> "$GITHUB_STEP_SUMMARY"
+            printf '\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+            cat "$out/pair.json" >> "$GITHUB_STEP_SUMMARY"
+            printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Preserve a failing process exit even if the diagnostic itself failed.
+          while read -r lane rc; do if (( rc != 0 )); then exit "$rc"; fi; done < "$out/exits.txt"
+          exit "$audit"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: needle104-netstandard-${{ github.sha }}
+          path: ${{ runner.temp }}/needle104-netstandard
+          if-no-files-found: warn
+          retention-days: 5
