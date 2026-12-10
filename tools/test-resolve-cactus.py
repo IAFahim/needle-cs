@@ -77,6 +77,18 @@ class ResolveTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             job.fetch_constants('ENGINE_VERSION = lookup()')
 
+    def test_post_releases_count_as_stable(self):
+        d = fixture()
+        m = metadata(d)
+        m["releases"]["4.10.0.post1"] = [{**m["releases"]["4.10.0"][0],
+                                         "filename":"cactus_compute-4.10.0.post1-py3-none-any.whl"}]
+        self.assertEqual(job.resolve(m, lambda *_: d, LOCK)["version"], "4.10.0.post1")
+
+    def test_mutated_fetcher_metadata_cannot_be_accepted(self):
+        for change in ("MODEL_SHA256[3] = '6' * 64", "MODEL_SHA256.update({3:'6' * 64})", "alias = MODEL_SHA256"):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "pinned declaration"):
+                job.fetch_constants("MODEL_SHA256 = {}\n" + change)
+
     def test_host_fails_before_network(self):
         with self.assertRaisesRegex(ValueError, "Unexpected download host"):
             job.download("https://files.pythonhosted.org.evil.invalid/a", "files.pythonhosted.org")

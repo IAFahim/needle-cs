@@ -13,6 +13,10 @@ PYPI = "https://pypi.org/pypi/cactus-compute/json"
 ENGINE = "Cactus-Compute/cactus"
 NATIVE = "cactus/agent/fetch.py"
 LIMIT = 16 * 1024 * 1024
+STABLE = re.compile(r"(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+){0,5})(?:\.post([0-9]+))?")
+PRERELEASE = re.compile(r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+(?:\.post[0-9]+)?(?:\.dev[0-9]+)?|(?:\.post[0-9]+)?\.dev[0-9]+)")
+FIELDS = {"WHISTLE", "MIRAGE", "ENGINE_REPO", "ENGINE_VERSION", "ENGINE_REVISION",
+          "MANIFEST_SHA256", "MODEL_REPOS", "MODEL_SHA256", "MODEL_REVISIONS"}
 
 
 def require(ok, message):
@@ -41,8 +45,15 @@ def download(url, host):
 
 def select_release(metadata):
     require(metadata["info"]["name"].casefold() == "cactus-compute", "Unexpected PyPI project")
-    versions = [(tuple(map(int, v.split("."))), v, files) for v, files in metadata["releases"].items()
-                if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) and any(not f["yanked"] for f in files)]
+    versions = []
+    for version, files in metadata["releases"].items():
+        if not any(not f["yanked"] for f in files) or PRERELEASE.fullmatch(version):
+            continue
+        match = STABLE.fullmatch(version)
+        require(match, f"Unsupported stable version metadata {version!r}; refusing older fallback")
+        epoch, release, post = match.groups()
+        numbers = tuple(map(int, release.split(".")))
+        versions.append(((int(epoch or 0), numbers + (0,) * (6 - len(numbers)), -1 if post is None else int(post)), version, files))
     require(versions, "No stable cactus-compute release")
     _, version, files = max(versions)
     wheels = [f for f in files if not f["yanked"] and f["filename"] == f"cactus_compute-{version}-py3-none-any.whl"]
@@ -53,14 +64,30 @@ def select_release(metadata):
 
 
 def fetch_constants(body):
+    tree = ast.parse(body)
+    declarations = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in FIELDS:
+                require(name not in declarations, f"Duplicate upstream fetcher declaration: {name}")
+                declarations[name] = node
+    targets = {node.targets[0] for node in declarations.values()}
+
+    def protected(value):
+        while isinstance(value, (ast.Subscript, ast.Attribute)):
+            value = value.value
+        return isinstance(value, ast.Name) and value.id in FIELDS
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Subscript, ast.Attribute)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            require(not protected(node) or node in targets, "Upstream fetcher mutates a pinned declaration")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and protected(node.func.value):
+            require(node.func.attr in {"get", "items", "keys", "values", "copy"}, "Upstream fetcher mutates a pinned declaration")
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
+            require(node.value.id not in FIELDS, "Upstream fetcher aliases a pinned declaration")
     names = {}
-    for node in ast.parse(body).body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-            continue
-        name = node.targets[0].id
-        if name not in {"WHISTLE", "MIRAGE", "ENGINE_REPO", "ENGINE_VERSION", "ENGINE_REVISION",
-                        "MANIFEST_SHA256", "MODEL_REPOS", "MODEL_SHA256", "MODEL_REVISIONS"}:
-            continue
+    for name, node in declarations.items():
         require(name not in names, f"Duplicate upstream fetcher declaration: {name}")
         value = node.value
         if isinstance(value, ast.Dict):
