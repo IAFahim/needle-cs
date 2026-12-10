@@ -30,6 +30,14 @@ raise RuntimeError("Never execute release contents")
     return archive.getvalue()
 
 
+def source(data):
+    with ZipFile(io.BytesIO(data)) as archive:
+        return archive.read(job.NATIVE).decode()
+
+
+APPROVED_FIXTURE = job.fetch_shape(source(fixture()))
+
+
 def metadata(data):
     def wheel(v, yanked=False):
         return {"filename": f"cactus_compute-{v}-py3-none-any.whl",
@@ -47,7 +55,7 @@ class ResolveTest(unittest.TestCase):
         def read(url, host):
             seen.append((url, host))
             return d
-        result = job.resolve(metadata(d), read, LOCK)
+        result = job.resolve(metadata(d), read, LOCK, APPROVED_FIXTURE)
         self.assertEqual(seen, [("https://files.pythonhosted.org/4.10.0", "files.pythonhosted.org")])
         self.assertEqual(result["version"], "4.10.0")
         self.assertEqual(job.engine_lock(result), f"revision engine4 {'c' * 40}\nmanifest engine4 4.7.9 {'d' * 64}\n")
@@ -60,7 +68,7 @@ class ResolveTest(unittest.TestCase):
     def test_plant_weight_change(self):
         d = fixture(needle="6" * 64)
         with self.assertRaisesRegex(ValueError, "different needle3 weights"):
-            job.resolve(metadata(d), lambda *_: d, LOCK)
+            job.resolve(metadata(d), lambda *_: d, LOCK, APPROVED_FIXTURE)
 
     def test_no_silent_older_fallback(self):
         m = metadata(fixture())
@@ -82,12 +90,21 @@ class ResolveTest(unittest.TestCase):
         m = metadata(d)
         m["releases"]["4.10.0.post1"] = [{**m["releases"]["4.10.0"][0],
                                          "filename":"cactus_compute-4.10.0.post1-py3-none-any.whl"}]
-        self.assertEqual(job.resolve(m, lambda *_: d, LOCK)["version"], "4.10.0.post1")
+        self.assertEqual(job.resolve(m, lambda *_: d, LOCK, APPROVED_FIXTURE)["version"], "4.10.0.post1")
 
     def test_mutated_fetcher_metadata_cannot_be_accepted(self):
         for change in ("MODEL_SHA256[3] = '6' * 64", "MODEL_SHA256.update({3:'6' * 64})", "alias = MODEL_SHA256"):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "pinned declaration"):
                 job.fetch_constants("MODEL_SHA256 = {}\n" + change)
+
+    def test_latest_fetcher_values_rotate_but_new_runtime_recipe_fails(self):
+        body = source(fixture()).replace("4.7.9", "4.8.0") + "\n# packaging comment\n"
+        wheel = fixture(content=body)
+        self.assertEqual(job.resolve(metadata(wheel), lambda *_: wheel, LOCK, APPROVED_FIXTURE)["native"]["version"], "4.8.0")
+        change = "\ndef update_hashes(hashes):\n    hashes[3] = '6' * 64\nupdate_hashes(MODEL_SHA256)\n"
+        wheel = fixture(content=body + change)
+        with self.assertRaisesRegex(ValueError, "fetcher recipe changed"):
+            job.resolve(metadata(wheel), lambda *_: wheel, LOCK, APPROVED_FIXTURE)
 
     def test_host_fails_before_network(self):
         with self.assertRaisesRegex(ValueError, "Unexpected download host"):

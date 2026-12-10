@@ -13,6 +13,7 @@ PYPI = "https://pypi.org/pypi/cactus-compute/json"
 ENGINE = "Cactus-Compute/cactus"
 NATIVE = "cactus/agent/fetch.py"
 LIMIT = 16 * 1024 * 1024
+APPROVED_FETCH_SHAPE = "9c2c049562d21c2edbf866ce2b8791469a43399c168d326cb96f99b8840e7c14"
 STABLE = re.compile(r"(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+){0,5})(?:\.post([0-9]+))?")
 PRERELEASE = re.compile(r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+(?:\.post[0-9]+)?(?:\.dev[0-9]+)?|(?:\.post[0-9]+)?\.dev[0-9]+)")
 FIELDS = {"WHISTLE", "MIRAGE", "ENGINE_REPO", "ENGINE_VERSION", "ENGINE_REVISION",
@@ -99,7 +100,25 @@ def fetch_constants(body):
     return names
 
 
-def resolve(metadata, fetch, lock):
+def fetch_shape(body):
+    tree = ast.parse(body)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in FIELDS:
+            node.value = ast.Constant(None)
+    def normalized(node):
+        if isinstance(node, ast.AST):
+            return [type(node).__name__, {key: normalized(value) for key, value in ast.iter_fields(node)
+                                         if key != "type_params" or value != []}]
+        if isinstance(node, list):
+            return [normalized(value) for value in node]
+        if isinstance(node, (bytes, complex)) or node is Ellipsis:
+            return {"literal": repr(node)}
+        return node
+
+    return sha(json.dumps(normalized(tree), sort_keys=True, separators=(",", ":")).encode())
+
+
+def resolve(metadata, fetch, lock, approved_shape=None):
     version, wheel = select_release(metadata)
     data = fetch(wheel["url"], "files.pythonhosted.org")
     digest = wheel["digests"]["sha256"]
@@ -107,7 +126,11 @@ def resolve(metadata, fetch, lock):
     with ZipFile(io.BytesIO(data)) as archive:
         members = [m for m in archive.infolist() if m.filename == NATIVE]
         require(len(members) == 1 and members[0].file_size < 262144, "Unexpected Cactus fetcher format")
-        info = fetch_constants(archive.read(members[0]))
+        body = archive.read(members[0])
+        info = fetch_constants(body)
+        shape = fetch_shape(body)
+        require(shape == (APPROVED_FETCH_SHAPE if approved_shape is None else approved_shape),
+                f"Latest Cactus fetcher recipe changed ({shape}); review its behavior before adoption")
     require(info["ENGINE_REPO"] == ENGINE, "Upstream native asset repository changed")
     native = {"version": identifier(info["ENGINE_VERSION"], r"[0-9]+\.[0-9]+\.[0-9]+", "native version"),
               "revision": identifier(info["ENGINE_REVISION"], r"[0-9a-f]{40}", "native revision"),
@@ -123,7 +146,7 @@ def resolve(metadata, fetch, lock):
                          "sha256": weight}
     return {"package": "cactus-compute", "version": version,
             "wheel": {"name": wheel["filename"], "sha256": digest, "size": len(data), "url": wheel["url"]},
-            "native": native, "models": models}
+            "fetcher_shape_sha256": shape, "native": native, "models": models}
 
 
 def engine_lock(receipt):
