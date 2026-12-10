@@ -8,6 +8,7 @@ every case where the engines' scored calls differ, with a best-guess cause.
 usage: python3 tools/eval_compare.py needle-cs.json upstream.json [...] [--out report.md] [--suite name ...]
 """
 import argparse
+from decimal import Decimal
 import json
 import os
 import sys
@@ -18,17 +19,6 @@ import eval_rule  # noqa: E402
 
 def keys(calls):
     return sorted(eval_rule.call_key(c) for c in calls)
-
-
-def rescore(report):
-    mismatches = []
-    for suite in report["suites"]:
-        for case in suite["cases"]:
-            got = [] if case.get("gated") else case["raw_calls"]
-            ok = not case.get("engine_failed") and eval_rule.calls_equal(got, case["want"])
-            if ok != case["ok"]:
-                mismatches.append(f"{report['engine']} {suite['suite']}: \"{case['query']}\" scorer says {case['ok']}, Python rule says {ok}")
-    return mismatches
 
 
 def cause(a, b):
@@ -92,11 +82,56 @@ def require_rows(rows, key, expected, label):
     return index
 
 
-def index_cases(report, expected):
+def check_fields(label, reported, expected):
+    for key, value in expected.items():
+        actual = reported.get(key)
+        if key == "critical_failed" and isinstance(actual, list):
+            actual, value = sorted(actual), sorted(value)
+        if type(actual) is not type(value) or actual != value:
+            raise ValueError(f"{label}: {key}: reported {actual!r}, expected {value!r}")
+
+
+def scored_calls(case, report, label):
+    raw, gate = case["raw_calls"], case["gated"]
+    if not raw:
+        gates = (None,)
+    elif case["negation"] or case["ungrounded"]:
+        gates = ("validation",)
+    else:
+        threshold, confidence = report["min_confidence"], case["confidence"]
+        if (report["engine"] == "needle-cs" and confidence is not None and threshold > 0
+                and abs(Decimal(str(confidence)) - Decimal(str(threshold))) <= Decimal("0.00005")):
+            gates = (None, "confidence")
+        else:
+            gates = ("confidence" if (confidence or 0) < threshold else None,)
+    if gate not in gates:
+        raise ValueError(f"{label}: gated: reported {gate!r}, expected one of {gates!r}")
+    return [] if gate else raw
+
+
+def verified_report(report, expected):
     engine = report["engine"]
     suites = require_rows(report["suites"], "suite", expected.keys(), f"{engine}: suites")
-    return {name: require_rows(suite["cases"], "query", expected[name], f"{engine}: {name} cases")
-            for name, suite in suites.items()}
+    verified, indexed = [], {}
+    for name, suite in suites.items():
+        fixtures = expected[name]
+        cases = require_rows(suite["cases"], "query", fixtures.keys(), f"{engine}: {name} cases")
+        for query, case in cases.items():
+            label, fixture = f"{engine}: {name}: {query}", fixtures[query]
+            got = scored_calls(case, report, label)
+            for key, calls in (("want", fixture["calls"]), ("got", got)):
+                if not eval_rule.calls_equal(case[key], calls):
+                    raise ValueError(f"{label}: {key} calls differ")
+            ok = not case["engine_failed"] and eval_rule.calls_equal(got, fixture["calls"])
+            check_fields(label, case, {"critical": fixture["critical"], "ok": ok})
+        summary = eval_rule.summarize(name, list(cases.values()))
+        check_fields(f"{engine}: {name}", suite,
+                     {key: value for key, value in summary.items() if key not in ("suite", "cases")})
+        verified.append(summary)
+        indexed[name] = cases
+    overall = eval_rule.overall(verified)
+    check_fields(f"{engine}: overall", report["overall"], overall)
+    return {**report, "suites": verified, "overall": overall}, indexed
 
 
 def main():
@@ -106,17 +141,18 @@ def main():
     parser.add_argument("--suite", nargs="+", default=["all"], help="expected fixture suites (default: all)")
     options = parser.parse_args()
     fixtures = os.path.join(os.path.dirname(__file__), "..", "tests", "eval", "environments")
-    expected = {suite["suite"]: {case["query"] for case in suite["cases"]}
+    expected = {suite["suite"]: {case["query"]: case for case in suite["cases"]}
                 for suite in eval_rule.load_suites(fixtures, options.suite)}
     reports, indexed = [], []
     for path in options.reports:
         with open(path, encoding="utf-8") as handle:
             report = json.load(handle)
         try:
-            indexed.append(index_cases(report, expected))
-        except ValueError as error:
+            report, cases = verified_report(report, expected)
+        except (KeyError, TypeError, ValueError) as error:
             parser.error(f"{path}: {error}")
         reports.append(report)
+        indexed.append(cases)
 
     lines = ["### 4.x acceptance suites (rule: passed >= round(0.9 n), no failed critical case)", ""]
     lines.append(" · ".join(f"{r['engine']}: threads {r['threads']}, date fact `{r['date']}`, confidence gate {r['min_confidence']}" for r in reports))
@@ -124,9 +160,7 @@ def main():
     lines.append(eval_rule.render_table(reports))
     lines.append("")
 
-    mismatches = [m for r in reports for m in rescore(r)]
-    lines.append("Scorer cross-check (every report re-scored with tools/eval_rule.py): " + ("all agree" if not mismatches else f"{len(mismatches)} mismatches"))
-    lines.extend("- " + m for m in mismatches)
+    lines.append("Scorer cross-check (every report re-scored with tools/eval_rule.py): all agree")
     lines.append("")
 
     if len(reports) >= 2:
@@ -168,7 +202,7 @@ def main():
     if options.out:
         with open(options.out, "w", encoding="utf-8") as handle:
             handle.write(text + "\n")
-    return 1 if mismatches else 0
+    return 0
 
 
 if __name__ == "__main__":

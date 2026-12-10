@@ -56,6 +56,79 @@ def compare(a, b, fixtures=(SUITE,), options=()):
 
 
 class EvalCompareTests(unittest.TestCase):
+    def test_report_cannot_supply_its_own_answer_key(self):
+        for planted in ("want", "critical", "got", "ok"):
+            with self.subTest(planted=planted):
+                a = make_report("reference")
+                b = make_report("candidate", response_for=lambda _: [CALL])
+                case = b["suites"][0]["cases"][1]
+                if planted == "want":
+                    case.update(want=[CALL], ok=True)
+                elif planted == "critical":
+                    case["critical"] = False
+                elif planted == "got":
+                    case["got"] = []
+                else:
+                    case["ok"] = True
+                replace_cases(b, b["suites"][0]["cases"])
+                code, out, err = compare(a, b)
+                self.assertNotEqual(code, 0)
+                self.assertIn(planted, err)
+                self.assertNotIn("all agree", out)
+
+    def test_totals_and_critical_failure_names_are_verified(self):
+        a = make_report("reference")
+        for name, key, wrong in (
+                ("suite", "passed", 2), ("suite", "n", 12), ("suite", "need", 0),
+                ("suite", "pass", True), ("suite", "critical_failures", 0),
+                ("suite", "critical_failed", ["wrong case"]), ("overall", "passed", 2),
+                ("overall", "n", 12), ("overall", "suites_passed", 1),
+                ("overall", "suites", 6), ("overall", "all_passed", True)):
+            with self.subTest(name=name, key=key):
+                b = make_report("candidate", response_for=lambda _: [CALL])
+                summary = b["overall"] if name == "overall" else b["suites"][0]
+                summary[key] = wrong
+                code, out, err = compare(a, b)
+                self.assertNotEqual(code, 0)
+                self.assertIn(key, err)
+                self.assertNotIn("all agree", out)
+
+    def test_suite_and_overall_totals_do_not_replace_actual_rows(self):
+        a = make_report("reference", response_for=lambda _: [CALL])
+        self.assertIn("1/2 | 1 | FAIL", compare(a, a)[1])
+        suite = a["suites"][0]
+        suite.update(passed=2, critical_failed=[], critical_failures=0)
+        suite["pass"] = True
+        a["overall"] = eval_rule.overall([suite])
+        code, out, _ = compare(a, a)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("2/2 | 0 | PASS", out)
+
+    def test_gating_must_follow_reported_validation_and_confidence(self):
+        for engine, threshold, conf, negated, gate, valid in (
+                ("candidate", 0.5, 0.8, False, "validation", False),
+                ("candidate", 0.5, 0.8, True, None, False),
+                ("candidate", 0.5, 0.2, True, "confidence", False),
+                ("candidate", 0.5, 0.8, False, "confidence", False),
+                ("candidate", 0.5, 0.2, False, None, False),
+                ("candidate", 0.5, 0.8, True, "validation", True),
+                ("candidate", 0.5, None, False, "confidence", True),
+                ("candidate", 0.5, 0.5, False, "confidence", False),
+                ("needle-cs", 0.03125, 0.0312, False, None, True),
+                ("needle-cs", 0.0312500001, 0.0312, False, None, False),
+                ("needle-cs", 0.5, 0.4999, False, None, False),
+                ("needle-cs", 0.5, 0.5, False, "confidence", True),
+                ("needle-cs", 0.5, 0.5, False, None, True),
+                ("needle-cs", 0, 0.0, False, "confidence", False)):
+            with self.subTest(engine=engine, threshold=threshold, conf=conf, negated=negated, gate=gate):
+                a, b = make_report("reference"), make_report(engine)
+                b["min_confidence"] = threshold
+                case = b["suites"][0]["cases"][0]
+                case.update(confidence=conf, negation=negated, gated=gate, got=[] if gate else [CALL], ok=not gate)
+                replace_cases(b, b["suites"][0]["cases"])
+                code, _, err = compare(a, b)
+                self.assertEqual(code == 0, valid, err)
+
     def test_omitted_critical_case_rejected_even_if_both_reports_omit_it(self):
         a, b = make_report("reference"), make_report("candidate")
         replace_cases(b, b["suites"][0]["cases"][:1])
