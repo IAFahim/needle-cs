@@ -166,12 +166,11 @@ internal sealed class RepairText
         word.SequenceEqual("dr"u8) || word.SequenceEqual("mr"u8) || word.SequenceEqual("mrs"u8) || word.SequenceEqual("ms"u8) ||
         word.SequenceEqual("prof"u8) || word.SequenceEqual("st"u8) || word.SequenceEqual("mt"u8) || word.SequenceEqual("jr"u8) || word.SequenceEqual("sr"u8);
 
-    // A word of a value counts as present when the text holds it, or holds it split in two or three
-    // adjacent words ("6 pm" grounds "6pm").
-    public bool HasWordOrJoined(ReadOnlySpan<byte> word)
+    public bool HasTurnWordOrJoined(ReadOnlySpan<byte> word)
     {
-        if (HasWord(word)) return true;
-        for (var w = 0; w < Words; w++)
+        var first = 0;
+        while (first < Words && Origin[WordStart[first]] < Preamble) first++;
+        for (var w = first; w < Words; w++)
         {
             var at = 0;
             for (var k = w; k < Words && k < w + 3; k++)
@@ -179,7 +178,7 @@ internal sealed class RepairText
                 var piece = Word(k);
                 if (at + piece.Length > word.Length || !word.Slice(at, piece.Length).SequenceEqual(piece)) break;
                 at += piece.Length;
-                if (at == word.Length) return k > w;
+                if (at == word.Length) return true;
             }
         }
         return false;

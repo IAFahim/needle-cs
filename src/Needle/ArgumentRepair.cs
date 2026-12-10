@@ -1185,7 +1185,7 @@ internal static class ArgumentRepair
             while (digits < word.Length && RepairText.IsDigit(word[digits])) digits++;
             if (digits > 0 && RepairText.TryParseDecimal(word[..digits], out var stated) && request.HasNumber(stated) && !Stated(stated, request, history))
                 return false;
-            if (history.HasWordOrJoined(word)) continue;
+            if (history.HasTurnWordOrJoined(word)) continue;
             if (digits == 0)
             {
                 // A clock's am/pm restates the hour's half of the day; it adds no value of its own.
