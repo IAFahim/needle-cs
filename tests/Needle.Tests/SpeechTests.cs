@@ -242,6 +242,44 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Fact]
+    public void StreamingRejectsReentryBeforeChangingTheWindow()
+    {
+        var pcm = Clip("record.wav");
+        var stream = whistle.Stream("en");
+        var checkedReentry = false;
+        whistle.Observer = (_, _) =>
+        {
+            if (checkedReentry) return;
+            checkedReentry = true;
+            Assert.Throws<InvalidOperationException>(() => stream.Process(pcm.AsSpan(0, 1)));
+            Assert.Throws<InvalidOperationException>(() => stream.Stop());
+            Assert.Throws<InvalidOperationException>(() => whistle.Dispose());
+        };
+        var step = stream.Process(pcm);
+        Assert.True(checkedReentry);
+        Assert.Equal(pcm.Length / (double)Wav.SampleRate, step.Received);
+        Assert.Equal(step.Received, stream.Stop().Received);
+    }
+
+    [Fact]
+    public void WarmStreamingDoesNotCopyTheRetainedPcmOnProcessOrStop()
+    {
+        var silence = new float[Needle.Whistle.MaxSeconds * Wav.SampleRate];
+        var stream = whistle.Stream("en");
+        _ = stream.Process(silence);
+        _ = stream.Process(silence.AsSpan(0, 1));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var step = stream.Process(silence.AsSpan(0, 1));
+        var tail = stream.Stop();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(silence.Length, stream.BufferedSamples);
+        Assert.Equal(step.Received, tail.Received);
+        Assert.Empty(step.Pending);
+        Assert.Empty(tail.Text);
+        Assert.True(bytes < 16 * 1024, $"warm Process + Stop allocated {bytes} bytes");
+    }
+
+    [Fact]
     public void StreamingCommitsWordsThatLeaveTheWindow()
     {
         var pcm = Clip("test_long.wav");
