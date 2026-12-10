@@ -30,6 +30,8 @@ jobs:
           path: candidate
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/needle112-dotnet
         with:
           dotnet-version: "10.0.405"
       - uses: actions/download-artifact@v4
@@ -52,14 +54,18 @@ jobs:
             ln -s "$GITHUB_WORKSPACE/fixtures" "$checkout/ref"
             bash "$checkout/tools/fetch.sh" --verify
           done
-          test "$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10[.]0[.]/ {print $2}' | sort -V | tail -1)" = 10.0.16
-          test "$(dotnet --version)" = 10.0.405
-          test "$(uname -m)" = aarch64
           {
             printf 'image=%s version=%s fixture_run=48546811456 fixture_artifact=16406160382\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
             uname -a
+            command -v dotnet
             dotnet --info
-          } > "$out/runner.txt"
+            dotnet --list-runtimes
+          } | tee "$out/runner.txt"
+          test "$DOTNET_ROOT" = "$RUNNER_TEMP/needle112-dotnet"
+          test "$(command -v dotnet)" = "$DOTNET_ROOT/dotnet"
+          test "$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10[.]0[.]/ {print $2}' | sort -V | tail -1)" = 10.0.16
+          test "$(dotnet --version)" = 10.0.405
+          test "$(uname -m)" = aarch64
           filter=$(sed -n "s/.*unit) echo 'FILTER=\([^']*\)'.*/\1/p" stock/.github/workflows/ci.yml)
           [[ $filter == *'FullyQualifiedName~TriggerTests'* ]]
           exact=Needle.Tests.TriggerTests.WarmNetstandardTriggerAllocatesNothing
