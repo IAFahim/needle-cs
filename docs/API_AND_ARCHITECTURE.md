@@ -101,6 +101,14 @@ flowchart LR
 
 ---
 
+### Tokenizer scratch bound
+
+A tokenizer configured for up to `N` input bytes reserves `3N + 2` merge entries. At 65,536 input bytes this is 196,610 entries. This bounds the heap even when it contains stale candidates; it does not limit the vocabulary, the number of tokens returned, or the input length.
+
+Count initial symbol starts within one encoded segment. Of the input units, let `R` be nonspace bytes and `K` be spaces including the optional dummy prefix. Then `R + K ≤ N + 1`. A regular byte supplies at most one start. An escaped space (`E2 96 81`) supplies at most one unless only its two trailing bytes start symbols. This can happen at the start of a segment, or because a preceding symbol starts at a regular byte and consumes the leading `E2`. That regular byte can account for at most one split space. Therefore the number of extra starts is at most `min(K, R + 1) ≤ floor((N + 2) / 2)`. This accounts for malformed UTF-8 as well as markers splitting the escaped stream.
+
+For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs. Each accepted merge removes one symbol; at most `S − 1` merges can succeed. Each first pops one entry and then pushes at most two. A stale entry is popped without a push. Thus the heap contains at most `2S − 2 ≤ 3N + 2` entries at any point; empty segments need none.
+
 ## 2. Assemblies, Unity UPM & Environment Variables
 
 ### .NET Assemblies
