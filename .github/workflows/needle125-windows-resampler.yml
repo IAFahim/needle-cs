@@ -1,0 +1,104 @@
+name: Needle 125 same-host resampler diagnostic
+on:
+  push:
+    branches: [100x/needle125-windows-resampler]
+    paths: [.github/workflows/needle125-windows-resampler.yml, tools/needle125-trx-receipt.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-abba:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/100x/needle125-windows-resampler'
+    runs-on: windows-latest
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_INSTALL_DIR: ${{ runner.temp }}/needle125-dotnet
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      NEEDLE_LATENCY_GATES: '0'
+      FILTER: FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: db601c995a8a53056295950e17ebf5f728d54596
+          path: stock
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f7d34f7f082c65cfba98c09d5726c143dd5b60c1
+          path: merged
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify fixture provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $a = gh api repos/IAFahim/needle-cs/actions/artifacts/16410758730 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $a.expired -or $a.name -ne 'ref-fixtures' -or
+            $a.digest -ne 'sha256:79a7aeaf314fb13650bc3ecbd3a4cd8f69a294e4f66d2b7fb4925f067462e66a' -or
+            $a.workflow_run.id -ne 48557126100 -or $a.workflow_run.head_sha -ne 'f7d34f7f082c65cfba98c09d5726c143dd5b60c1') {
+            throw 'Exact failed-run fixture artifact is missing, expired, or different.'
+          }
+      - name: Download and verify the immutable fixture bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/IAFahim/needle-cs/actions/artifacts/16410758730/zip > exact-ref.zip
+          printf '%s  %s\n' 79a7aeaf314fb13650bc3ecbd3a4cd8f69a294e4f66d2b7fb4925f067462e66a exact-ref.zip | sha256sum -c -
+          mkdir exact-ref
+          python -m zipfile -e exact-ref.zip exact-ref
+      - name: Replay both committed heads on one host in ABBA order
+        run: |
+          test "$(git -C stock rev-parse HEAD)" = db601c995a8a53056295950e17ebf5f728d54596
+          test "$(git -C merged rev-parse HEAD)" = f7d34f7f082c65cfba98c09d5726c143dd5b60c1
+          test "$(dotnet --version)" = 10.0.405
+          test "$(dotnet --list-runtimes | awk '$1=="Microsoft.NETCore.App"{print $2}')" = 10.0.16
+          test -s exact-ref/hf/needle3.cact && test -s exact-ref/golden/golden.json
+          work=$(pwd)
+          mkdir -p "$work/receipt"
+          for ref in stock merged; do
+            test "$(git -C "$ref" rev-parse HEAD:src/Needle/Wav.cs)" = c7fa09a0f5df6c31b8d44722b5562c202836af98
+            test "$(git -C "$ref" rev-parse HEAD:tests/Needle.Tests/SpeechTests.cs)" = 9111d7f153c56dc38b06bce0bcaf28add3bd68f5
+            grep -Fq "heavy) echo 'FILTER=$FILTER'" "$ref/.github/workflows/ci.yml"
+            cp -a exact-ref "$ref/ref"
+            (cd "$ref"; dotnet run -c Release --project src/Needle.Cli -- cpu) | tee "$work/receipt/$ref-cpu.txt"
+          done
+          dotnet --info >"$work/receipt/dotnet-info.txt"
+          printf '%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" >"$work/receipt/runner-image.txt"
+          for run in 1-stock 2-merged 3-merged 4-stock; do
+            ref="${run#*-}"
+            if (cd "$ref"; dotnet test tests/Needle.Tests -c Release --filter "$FILTER" \
+                --logger "console;verbosity=normal" --logger "trx;LogFileName=$run.trx" \
+                --results-directory "$work/receipt" --blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type full \
+                -- xUnit.ParallelizeTestCollections=false) 2>&1 | tee "$work/receipt/$run.log"; then
+              status=0
+            else
+              statuses=("${PIPESTATUS[@]}")
+              status="${statuses[0]}"
+              if [[ "$status" == 0 ]]; then status="${statuses[1]}"; fi
+            fi
+            printf '%s\n' "$status" >"$work/receipt/$run.exit"
+          done
+          python tools/needle125-trx-receipt.py receipt | tee receipt/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: needle125-windows-receipt
+          path: |
+            receipt/*.trx
+            receipt/*.log
+            receipt/*.exit
+            receipt/*.txt
+            receipt/*.json
+          if-no-files-found: error
