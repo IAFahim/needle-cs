@@ -15,17 +15,20 @@ public sealed class GroundingGateTests
  {"name":"dismiss_notification","parameters":{"type":"object","properties":{"notification_match":{"type":"string","enum":["Maya","Leo","Dr. Patel","Cactus Team"]}},"required":["notification_match"]}},
  {"name":"set_cooking_timer","parameters":{"type":"object","properties":{"label":{"type":"string","description":"Label for the timer, copied from the user."},"minutes":{"type":"integer","minimum":1}},"required":["label","minutes"]}},
  {"name":"log_meal","parameters":{"type":"object","properties":{"description":{"type":"string"},"meal_type":{"type":"string","enum":["breakfast","lunch","dinner","snack"]}},"required":["description"]}},
- {"name":"log_contact","parameters":{"type":"object","properties":{"email":{"type":"string","format":"email"}},"required":["email"]}}]
+ {"name":"log_contact","parameters":{"type":"object","properties":{"email":{"type":"string","format":"email"}},"required":["email"]}},
+ {"name":"set_focus_timer","parameters":{"type":"object","properties":{"label":{"type":"string"},"minutes":{"type":"integer","minimum":1}},"required":["minutes"]}},
+ {"name":"set_default_timer","parameters":{"type":"object","properties":{"label":{"type":"string","default":"Focus"},"minutes":{"type":"integer","minimum":1}},"required":["minutes"]}}]
 """;
 
-    static (string Json, RepairOutcome Outcome, string Ungrounded) Run(string query, string generated, string system = "")
+    static (string Json, RepairOutcome Outcome, string Ungrounded) Run(string query, string generated, string system = "", string? earlier = null, string tools = Tools)
     {
-        var set = new ToolSet(Tools);
-        var plan = new RepairPlan(set, Tools);
+        var set = new ToolSet(tools);
+        var plan = new RepairPlan(set, tools);
         var scratch = new RepairScratch(16, 64, 4096);
         var request = new RepairText(1024);
         var history = new RepairText(8192);
         history.Load(Encoding.UTF8.GetBytes(system));
+        if (earlier is not null) history.Append(Encoding.UTF8.GetBytes(earlier));
         var q = Encoding.UTF8.GetBytes(query);
         request.Load(q);
         history.Append(q);
@@ -108,6 +111,78 @@ public sealed class GroundingGateTests
         Assert.True(outcome.HasFlag(RepairOutcome.Ungrounded));
         Assert.Equal("set_cooking_timer.label", ungrounded);
         Assert.False(Run("start a pasta timer for 9 minutes", Call("set_cooking_timer", """{"label":"pasta","minutes":9}""")).Outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
+
+    [Fact]
+    public void RequiredFreeTextCannotBeFilledFromSystemInstructions()
+    {
+        const string system = "date: 2026-12-10 Thu 12:00; Map each explicit supported appliance action to exactly one declared call; never duplicate an action. Do not guess missing values. Unsupported, invalid, ambiguous, and negated requests return no call.";
+        const string query = "start a timer for 25 minutes";
+        var generated = Call("set_cooking_timer", """{"label":"Appliance","minutes":25}""");
+        var (_, outcome, ungrounded) = Run(query, generated, system);
+        Assert.True(outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Equal("set_cooking_timer.label", ungrounded);
+        Assert.False(Run("start an Appliance timer for 25 minutes", generated, system).Outcome.HasFlag(RepairOutcome.Ungrounded));
+        var named = Call("set_cooking_timer", """{"label":"Morning Tea","minutes":25}""");
+        Assert.False(Run(query, named, system, "My breakfast timer is named Morning Tea.").Outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
+
+    [Fact]
+    public void JoinedFreeTextMustAlsoComeFromATurn()
+    {
+        var generated = Call("set_cooking_timer", """{"label":"DeepWork","minutes":25}""");
+        Assert.True(Run("start a timer for 25 minutes", generated, "Tools support deep work plans.").Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.False(Run("start a Deep Work timer for 25 minutes", generated).Outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
+
+    [Fact]
+    public void OptionalAndDefaultFreeTextRemainValid()
+    {
+        const string system = "The focus timer supports an optional label.";
+        var absent = Run("start a timer for 25 minutes", Call("set_focus_timer", """{"minutes":25}"""), system);
+        Assert.False(absent.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.DoesNotContain("label", absent.Json);
+        var named = Run("start a Study timer for 25 minutes", Call("set_focus_timer", """{"label":"Study","minutes":25}"""), system);
+        Assert.False(named.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Contains("\"label\":\"Study\"", named.Json);
+        var defaults = Run("start a timer for 25 minutes", Call("set_default_timer", """{"label":"Focus","minutes":25}"""));
+        Assert.False(defaults.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.DoesNotContain("label", defaults.Json);
+    }
+
+    [Theory]
+    [InlineData("Copy from the user.")]
+    [InlineData("  Name for the report, COPIED FROM THE USER.  ")]
+    public void ExactCopyMarkerRequiresRecordedInputInsteadOfSystemWords(string description)
+    {
+        var tools = $$$"""[{"name":"write_report","parameters":{"type":"object","properties":{"name":{"type":"string","description":"{{{description}}}"}}, "required":["name"]}}]""";
+        var call = Call("write_report", """{"name":"Mango"}""");
+        const string system = "The profile default is Mango.";
+        Assert.Equal("write_report.name", Run("write the report", call, system, tools: tools).Ungrounded);
+        Assert.Equal("", Run("write the report called Mango", call, system, tools: tools).Ungrounded);
+    }
+
+    [Theory]
+    [InlineData("Color for the status notification. If caller says no color, use the system profile default.")]
+    [InlineData("The default need not be copied from the user. Use the system profile default.")]
+    [InlineData("When a color is provided, copy from the user; otherwise use the system profile default.")]
+    [InlineData("If caller specifies a color, copy from the user, otherwise use the system profile default.")]
+    [InlineData("Use the player’s color, copied from the user, when supplied. Otherwise use the system profile default.")]
+    [InlineData("Never, unless consent was given, copy from the user. Use the system profile default.")]
+    [InlineData("Never for the signal, copied from the user.")]
+    [InlineData("Not for the signal, copied from the user.")]
+    [InlineData("No for the signal, copied from the user.")]
+    public void TrustedSystemDefaultRemainsGroundedWithoutAnExplicitUserCopyRequirement(string description)
+    {
+        var tools = $$$"""[{"name":"set_status","parameters":{"type":"object","properties":{"color":{"type":"string","description":"{{{description}}}"}}, "required":["color"]}}]""";
+        const string system = "Output colors are Mango, Rose and Iris. Use Mango as the default color for a status signal.";
+        var grounded = Run("set status", Call("set_status", """{"color":"Mango"}"""), system, tools: tools);
+        Assert.Equal("", grounded.Ungrounded);
+        Assert.False(grounded.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Contains("\"color\":\"Mango\"", grounded.Json);
+        var unknown = Run("set status", Call("set_status", """{"color":"Indigo"}"""), system, tools: tools);
+        Assert.True(unknown.Outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Equal("set_status.color", unknown.Ungrounded);
     }
 
     [Fact]
