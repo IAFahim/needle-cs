@@ -251,6 +251,46 @@ public sealed class BatchedHostTests
     }
 
     [Fact]
+    public void BatchedDrainKeepsCompactedInputsAndRepliesInTicketOrder()
+    {
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools), StatelessQueries = true, MaxBatchSize = 3,
+            Session = new NeedleOptions { Threads = 1, AutoDate = false, System = "", RetrievalTopK = 32 },
+        });
+        var paris = "what's it like in Paris right now?"u8;
+        var lagos = "what's it like in Lagos right now?"u8;
+        var expectedParis = RoundTrip(channel, paris, out _);
+        var expectedLagos = RoundTrip(channel, lagos, out _);
+        Assert.Equal(ReplyStatus.Called, expectedParis.Reply.Status);
+        Assert.Equal(ReplyStatus.Called, expectedLagos.Reply.Status);
+        Assert.NotEqual(CallsOf(expectedParis), CallsOf(expectedLagos));
+
+        WaitUntilParked(host);
+        var batch = Assert.IsType<BatchedSession>(HostField(host, "batch"));
+        var turn = Volatile.Read(ref batch.TurnGate);
+        var first = Enqueue(channel, paris);
+        var skip = Enqueue(channel, "stop everything"u8);
+        var last = Enqueue(channel, lagos);
+        channel.Cancel(skip);
+        channel.Wake();
+
+        Assert.True(YieldingWait(channel, out var actual, 120_000));
+        Assert.Equal(first, actual.Ticket);
+        AssertSameReply("Paris", expectedParis, actual);
+        Assert.True(YieldingWait(channel, out actual, 120_000));
+        Assert.Equal(skip, actual.Ticket);
+        Assert.Equal(ReplyStatus.Cancelled, actual.Reply.Status);
+        Assert.Equal(0, actual.Reply.PromptTokens);
+        Assert.Equal(0, actual.Reply.Utf8Length);
+        Assert.True(YieldingWait(channel, out actual, 120_000));
+        Assert.Equal(last, actual.Ticket);
+        AssertSameReply("Lagos", expectedLagos, actual);
+        Assert.NotEqual(turn, Volatile.Read(ref batch.TurnGate));
+    }
+
+    [Fact]
     public void BatchedFrameBudgetReportsTheLaneProgress()
     {
         using var host = new NeedleHost();

@@ -239,8 +239,18 @@ public sealed unsafe class BatchedSession : IDisposable
         return results;
     }
 
-    internal void RunHostBatch(byte[][] inputs, ReadOnlySpan<ulong> tickets, in NeedleChannel channel) =>
-        RunBatch(inputs, false, channel, tickets);
+    internal void RunHostBatch(scoped Span<ChannelRequest> requests, ReadOnlySpan<int> queryAt, ReadOnlySpan<ulong> tickets, in NeedleChannel channel)
+    {
+        var started = Stopwatch.GetTimestamp();
+        ResetCancellation(0, queryAt.Length);
+        for (var i = 0; i < queryAt.Length; i++)
+        {
+            ref var request = ref requests[queryAt[i]];
+            var input = Utf8.AsSpan(ref request.Utf8, Math.Min(request.Utf8Length, ChannelLimits.QueryCapacity));
+            PrefillLane(i, input, false, started, false, channel.IsCancelled(tickets[i]));
+        }
+        DecodePreparedBatch(0, queryAt.Length, channel, tickets);
+    }
 
     internal void ContinueHostLane(int lane, byte[] input, ulong ticket, in NeedleChannel channel) =>
         RunBatch(new[] { input }, true, channel, new ReadOnlySpan<ulong>(&ticket, 1), lane);
@@ -268,10 +278,21 @@ public sealed unsafe class BatchedSession : IDisposable
         var started = Stopwatch.GetTimestamp();
         var end = firstLane + inputs.Length;
         var hosted = hostChannel.block != null;
-        for (var i = firstLane; i < end; i++) Volatile.Write(ref lanes[i].CancelRequested, 0);
+        ResetCancellation(firstLane, end);
         for (var i = firstLane; i < end; i++)
             PrefillLane(i, inputs[i - firstLane], toolResult, started, hosted && toolResult,
                 hosted && hostChannel.IsCancelled(tickets[i - firstLane]));
+        DecodePreparedBatch(firstLane, end, hostChannel, tickets);
+    }
+
+    void ResetCancellation(int firstLane, int end)
+    {
+        for (var i = firstLane; i < end; i++) Volatile.Write(ref lanes[i].CancelRequested, 0);
+    }
+
+    void DecodePreparedBatch(int firstLane, int end, NeedleChannel hostChannel, ReadOnlySpan<ulong> tickets)
+    {
+        var hosted = hostChannel.block != null;
         Volatile.Write(ref TurnGate, Stopwatch.GetTimestamp());
         var tokens = stackalloc int[MaxLanes * MaxRunTokens];
         var slots = stackalloc int[MaxLanes * MaxRunTokens];
@@ -323,7 +344,7 @@ public sealed unsafe class BatchedSession : IDisposable
         }
     }
 
-    void PrefillLane(int index, byte[] input, bool toolResult, long started, bool preserveConversation, bool cancelled)
+    void PrefillLane(int index, scoped ReadOnlySpan<byte> input, bool toolResult, long started, bool preserveConversation, bool cancelled)
     {
         ref var lane = ref lanes[index];
         lane.Started = started;
@@ -616,13 +637,13 @@ public sealed unsafe class BatchedSession : IDisposable
         return 1.0 / (1.0 + Math.Exp(-logit));
     }
 
-    int EncodePrompt(ref Lane lane, byte[] input, bool toolResult)
+    int EncodePrompt(ref Lane lane, ReadOnlySpan<byte> input, bool toolResult)
     {
         var head = toolResult ? ToolResultHead : lane.TurnOne ? FirstQueryHead : LaterQueryHead;
         var tail = toolResult ? ToolResultTail : QueryTail;
         var text = new Span<byte>(inputBuffer);
         head.CopyTo(text);
-        new ReadOnlySpan<byte>(input).CopyTo(text[head.Length..]);
+        input.CopyTo(text[head.Length..]);
         tail.CopyTo(text[(head.Length + input.Length)..]);
         var count = tokenizer.Encode(text[..(head.Length + input.Length + tail.Length)], promptIds, false);
         promptIds[count] = ThinkStart;
