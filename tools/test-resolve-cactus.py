@@ -1,0 +1,86 @@
+import hashlib
+import importlib.util
+import io
+from pathlib import Path
+import unittest
+from zipfile import ZipFile
+
+spec = importlib.util.spec_from_file_location("resolve_cactus", Path(__file__).with_name("resolve-cactus.py"))
+job = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(job)
+NEEDLE, WHISTLE = "a" * 64, "b" * 64
+LOCK = f"file {NEEDLE} 100 needle3 needle3.cact hf/needle3.cact\nfile {WHISTLE} 200 whistle whistle.cact hf/whistle/whistle.cact"
+
+
+def fixture(needle=NEEDLE, content=None):
+    text = f'''
+WHISTLE = "whistle"
+ENGINE_REPO = "Cactus-Compute/cactus"
+ENGINE_VERSION = "4.7.9"
+ENGINE_REVISION = "{'c' * 40}"
+MANIFEST_SHA256 = "{'d' * 64}"
+MODEL_REPOS = {{3: "Cactus-Compute/needle3", WHISTLE: "Cactus-Compute/whistle"}}
+MODEL_SHA256 = {{3: "{needle}", WHISTLE: "{WHISTLE}"}}
+MODEL_REVISIONS = {{3: "{'e' * 40}", WHISTLE: "{'f' * 40}"}}
+raise RuntimeError("Never execute release contents")
+'''
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as z:
+        z.writestr(job.NATIVE, text if content is None else content)
+    return archive.getvalue()
+
+
+def metadata(data):
+    def wheel(v, yanked=False):
+        return {"filename": f"cactus_compute-{v}-py3-none-any.whl",
+                "size": len(data), "digests": {"sha256": hashlib.sha256(data).hexdigest()},
+                "url": f"https://files.pythonhosted.org/{v}", "yanked": yanked}
+    return {"info": {"name": "cactus-compute"}, "releases": {
+        "4.3.1": [wheel("4.3.1")], "4.10.0": [wheel("4.10.0")],
+        "99.0.0rc1": [wheel("99.0.0rc1")], "88.0.0": [wheel("88.0.0", True)]}}
+
+
+class ResolveTest(unittest.TestCase):
+    def test_numeric_latest_and_immutable_native_tuple(self):
+        d = fixture()
+        seen = []
+        def read(url, host):
+            seen.append((url, host))
+            return d
+        result = job.resolve(metadata(d), read, LOCK)
+        self.assertEqual(seen, [("https://files.pythonhosted.org/4.10.0", "files.pythonhosted.org")])
+        self.assertEqual(result["version"], "4.10.0")
+        self.assertEqual(job.engine_lock(result), f"revision engine4 {'c' * 40}\nmanifest engine4 4.7.9 {'d' * 64}\n")
+
+    def test_plant_wheel_drift(self):
+        d = fixture()
+        with self.assertRaisesRegex(ValueError, "bytes do not match"):
+            job.resolve(metadata(d), lambda *_: d[:-1] + bytes([d[-1] ^ 1]), LOCK)
+
+    def test_plant_weight_change(self):
+        d = fixture(needle="6" * 64)
+        with self.assertRaisesRegex(ValueError, "different needle3 weights"):
+            job.resolve(metadata(d), lambda *_: d, LOCK)
+
+    def test_no_silent_older_fallback(self):
+        m = metadata(fixture())
+        m["releases"]["4.10.0"][0]["filename"] = "different-4.10.0.tar.gz"
+        with self.assertRaisesRegex(ValueError, "4.10.0 has no unique supported"):
+            job.select_release(m)
+
+    def test_duplicate_version_metadata(self):
+        source = 'ENGINE_VERSION = "4.2.2"\nENGINE_VERSION = "4.3.3"'
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            job.fetch_constants(source)
+
+    def test_disallow_computed_artifact_url(self):
+        with self.assertRaises(ValueError):
+            job.fetch_constants('ENGINE_VERSION = lookup()')
+
+    def test_host_fails_before_network(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected download host"):
+            job.download("https://files.pythonhosted.org.evil.invalid/a", "files.pythonhosted.org")
+
+
+if __name__ == "__main__":
+    unittest.main()
