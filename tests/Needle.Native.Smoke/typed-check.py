@@ -3,8 +3,11 @@ from pathlib import Path
 import sys
 from collections.abc import Iterator
 
-old = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()[1:]]
-typed = iter(Path(sys.argv[2]).read_text().splitlines())
+if not __debug__:
+    raise RuntimeError("The typed ABI checker requires assertions.")
+
+old = [json.loads(line) for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()[1:]]
+typed = iter(Path(sys.argv[2]).read_text(encoding="utf-8").splitlines())
 fields = ("success error type function_calls suppressed_calls validation reasoning response "
           "confidence confidence_head confidence_decode prefill_tokens decode_tokens").split()
 timing = "time_to_first_token_ms prefill_tps decode_tps total_time_ms".split()
@@ -27,7 +30,7 @@ for i in range(4):
     observed = []
     end = 0
     for no, nl, ao, al in records:
-        assert no == end and ao == no + nl and ao + al <= len(arena)
+        assert no == end and nl >= 0 and al >= 0 and ao == no + nl and ao + al <= len(arena)
         name = arena[no : no + nl].decode()
         args_text = arena[ao : ao + al].decode()
         assert '"arguments":' + args_text in current_text, (i, args_text)
