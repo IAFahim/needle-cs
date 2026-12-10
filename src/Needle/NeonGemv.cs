@@ -27,6 +27,12 @@ internal readonly struct WideningNeonDot : INeonDot
     {
         var weightLow = AdvSimd.SignExtendWideningLower(weights.GetLower());
         var weightHigh = AdvSimd.SignExtendWideningUpper(weights);
+        return DotWidened(sum, weightLow, weightHigh, values);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<int> DotWidened(Vector128<int> sum, Vector128<short> weightLow, Vector128<short> weightHigh, Vector128<sbyte> values)
+    {
         var valueLow = AdvSimd.SignExtendWideningLower(values.GetLower());
         var valueHigh = AdvSimd.SignExtendWideningUpper(values);
         sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, valueLow.GetLower(), weightLow.GetLower());
@@ -266,6 +272,12 @@ internal static unsafe class NeonGemv
                 for (var token = 0; token < full; token += 4)
                     Tile<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t);
         }
+        if (typeof(TDot) == typeof(WideningNeonDot) && tokens - full >= 2)
+        {
+            for (var n = rowStart; n < rowEnd; n++)
+                Tile2<TBits>(w, n, a, full, rowFactors, scaled, y + (long)full * ldy + n, ldy, t);
+            full += 2;
+        }
         for (var token = full; token < tokens; token++)
         {
             var yToken = y + (long)token * ldy;
@@ -447,6 +459,69 @@ internal static unsafe class NeonGemv
         s11 = TDot.Dot(s11, w1, a1);
         s12 = TDot.Dot(s12, w1, a2);
         s13 = TDot.Dot(s13, w1, a3);
+    }
+
+    static void Tile2<TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* y, int ldy, in Tables t)
+        where TBits : struct, INeonBits
+    {
+        var groups = w.Groups;
+        var stride = a.Stride;
+        Neon.LoadFactors(w.Norms + (long)row * groups, groups, w.Book->ByteScale, rowFactors);
+        var scales = a.Scales + token * stride;
+        var offsets = a.Offsets + token * stride;
+        var scaled1 = scaled + stride;
+        var bias0 = Neon.ScaleFactors(rowFactors, scaled, scales, offsets, a.Groups);
+        var bias1 = Neon.ScaleFactors(rowFactors, scaled1, scales + stride, offsets + stride, a.Groups);
+        var packed = w.Indices + (long)row * w.RowBytes;
+        var groupBytes = w.RowBytes / groups;
+        var values0 = a.Values + (long)token * a.Cols;
+        var values1 = values0 + a.Cols;
+        var acc0 = 0f;
+        var acc1 = 0f;
+        for (var g = 0; g < groups; g++)
+        {
+            var sum0 = Vector128<int>.Zero;
+            var sum1 = Vector128<int>.Zero;
+            var source = packed + g * groupBytes;
+            var x0 = values0 + g * Cq.GroupSize;
+            var x1 = values1 + g * Cq.GroupSize;
+            if (TBits.Two)
+            {
+                for (var half = 0; half < 32; half += 16)
+                {
+                    var indices = AdvSimd.LoadVector128(source + half);
+                    var low = AdvSimd.And(indices, t.Nibble);
+                    var high = AdvSimd.ShiftRightLogical(indices, 4);
+                    Dot2(Look(t.First, low), x0 + half, x1 + half, ref sum0, ref sum1);
+                    Dot2(Look(t.Second, low), x0 + half + 32, x1 + half + 32, ref sum0, ref sum1);
+                    Dot2(Look(t.First, high), x0 + half + 64, x1 + half + 64, ref sum0, ref sum1);
+                    Dot2(Look(t.Second, high), x0 + half + 96, x1 + half + 96, ref sum0, ref sum1);
+                }
+            }
+            else
+            {
+                for (var q = 0; q < 4; q++)
+                {
+                    var indices = AdvSimd.LoadVector128(source + q * 16);
+                    var column = (q >> 1) * 64 + (q & 1) * 16;
+                    Dot2(Look(t.First, AdvSimd.And(indices, t.Nibble)), x0 + column, x1 + column, ref sum0, ref sum1);
+                    Dot2(Look(t.First, AdvSimd.ShiftRightLogical(indices, 4)), x0 + column + 32, x1 + column + 32, ref sum0, ref sum1);
+                }
+            }
+            acc0 += Total(sum0) * scaled[g];
+            acc1 += Total(sum1) * scaled1[g];
+        }
+        y[0] = acc0 - bias0;
+        y[ldy] = acc1 - bias1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Dot2(Vector128<sbyte> weights, sbyte* x0, sbyte* x1, ref Vector128<int> sum0, ref Vector128<int> sum1)
+    {
+        var weightLow = AdvSimd.SignExtendWideningLower(weights.GetLower());
+        var weightHigh = AdvSimd.SignExtendWideningUpper(weights);
+        sum0 = WideningNeonDot.DotWidened(sum0, weightLow, weightHigh, AdvSimd.LoadVector128(x0));
+        sum1 = WideningNeonDot.DotWidened(sum1, weightLow, weightHigh, AdvSimd.LoadVector128(x1));
     }
 
     // One row by four tokens: the odd row left over by the prefill pairs.
