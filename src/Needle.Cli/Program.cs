@@ -17,6 +17,8 @@ try
         ["bench-e2e", var model, var tools, .. var options] => BenchE2E.Run(model, tools, options),
         ["decode-hash", var hmodel, var htools, .. var hoptions] => DecodeHash.Run(hmodel, htools, hoptions),
         ["bench-contention", var cmodel, var ctools, .. var coptions] => BenchContention.Run(cmodel, ctools, coptions),
+        ["phone-bench", var phoneModel, var phoneTools, var gameTools, var whistleModel, var phoneAudio, .. var phoneOptions] =>
+            RunPhoneBench(phoneModel, phoneTools, gameTools, whistleModel, phoneAudio, phoneOptions),
         ["generate", var model, var text, .. var count] => Generate(model, text, count.Length > 0 ? int.Parse(count[0]) : 80),
         ["transcribe", var model, var wav, .. var options] => Transcribe(model, wav, options),
         ["stream", var model, var wav, .. var soptions] => StreamClip(model, wav, soptions),
@@ -51,6 +53,7 @@ static int Usage()
     Console.Error.WriteLine("needle bench-e2e <needle3.cact> <tools.json> [--threads 1,2,4] [--reps N] [--sets golden|game|all] [--api span|text] [--profile] [--json] [--system TEXT] [--auto-date] [--reasoning N] [--retrieval K] [--product] [--max-managed-bytes N] [--max-native-allocs N]");
     Console.Error.WriteLine("needle bench-contention <needle3.cact> <tools.json> [--threads 4] [--hogs 0,N] [--policies default,game] [--gap-us 0,300] [--asks 6] [--decode 40] [--paths session-default,host-game,agent-post-game,...] [--no-engine]");
     Console.Error.WriteLine("needle decode-hash <needle3.cact> <tools.json> [--threads 1,2,3,4,6,8] [--decode 48]");
+    Console.Error.WriteLine("needle phone-bench <needle3.cact> <tools.json> <game_tools.json> <whistle.cact> <clip.wav> [--reverse]");
     Console.Error.WriteLine(Eval.Usage);
     Console.Error.WriteLine(EvalSuites.Usage);
     Console.Error.WriteLine("needle serve <needle3.cact> <tools.json> [options] (stdin JSON lines -> stdout replies)");
@@ -62,6 +65,17 @@ static int Usage()
     Console.Error.WriteLine("needle embed <needle3.cact> <text>");
     Console.Error.WriteLine("needle generate <needle3.cact> <raw prompt> [tokens]");
     return 2;
+}
+
+static int RunPhoneBench(string model, string tools, string gameTools, string whistle, string audio, string[] options)
+{
+    if (options is not ([] or ["--reverse"])) throw new ArgumentException("phone-bench accepts only --reverse");
+    PhoneBench.Inference(model, tools, gameTools, reverse: options.Length != 0);
+    var start = Stopwatch.GetTimestamp();
+    var result = StreamClip(whistle, audio, ["--threads", "4"]);
+    Console.WriteLine(FormattableString.Invariant($"PHONE whistle_stream_ms={BenchTiming.Milliseconds(Stopwatch.GetTimestamp() - start):F3}"));
+    PhoneBench.Memory();
+    return result;
 }
 
 static int Run(string modelPath, string toolsPath, string query, string[] rest)
