@@ -8,8 +8,8 @@ every case where the engines' scored calls differ, with a best-guess cause.
 usage: python3 tools/eval_compare.py needle-cs.json upstream.json [...] [--out report.md] [--suite name ...]
 """
 import argparse
-from decimal import Decimal
 from math import isfinite
+from struct import pack, unpack
 import json
 import os
 import sys
@@ -96,7 +96,7 @@ def finite_number(value):
     return type(value) in (int, float) and isfinite(value)
 
 
-def check_case_shape(case, label):
+def check_case_shape(case, label, engine):
     for key in ("negation", "engine_failed"):
         if type(case[key]) is not bool:
             raise ValueError(f"{label}: {key} must be a Boolean")
@@ -108,6 +108,27 @@ def check_case_shape(case, label):
     confidence = case["confidence"]
     if confidence is not None and not finite_number(confidence):
         raise ValueError(f"{label}: confidence must be null or a finite number")
+    if engine == "needle-cs" and confidence is not None and not (
+            0 <= confidence <= 1 and round(confidence * 10000) / 10000 == confidence):
+        raise ValueError(f"{label}: confidence must be a probability rounded to four decimal places")
+
+
+def needle_confidence_gates(confidence, threshold):
+    if threshold <= 0:
+        return (None,)
+    if threshold > 1:
+        return ("confidence",)
+    def probability(bits):
+        return unpack(">f", bits.to_bytes(4, "big"))[0]
+    def reported(bits):
+        return round(probability(bits) * 10000) / 10000
+    nearest = int.from_bytes(pack(">f", threshold), "big")
+    first_passing = nearest + (probability(nearest) < threshold)
+    if confidence < reported(first_passing):
+        return ("confidence",)
+    if confidence > reported(first_passing - 1):
+        return (None,)
+    return (None, "confidence")
 
 
 def scored_calls(case, report, label):
@@ -118,9 +139,8 @@ def scored_calls(case, report, label):
         gates = ("validation",)
     else:
         threshold, confidence = report["min_confidence"], case["confidence"]
-        if (report["engine"] == "needle-cs" and confidence is not None and threshold > 0
-                and abs(Decimal(str(confidence)) - Decimal(str(threshold))) <= Decimal("0.00005")):
-            gates = (None, "confidence")
+        if report["engine"] == "needle-cs" and confidence is not None:
+            gates = needle_confidence_gates(confidence, threshold)
         else:
             gates = ("confidence" if (confidence or 0) < threshold else None,)
     if gate not in gates:
@@ -139,7 +159,7 @@ def verified_report(report, expected):
         cases = require_rows(suite["cases"], "query", fixtures.keys(), f"{engine}: {name} cases")
         for query, case in cases.items():
             label, fixture = f"{engine}: {name}: {query}", fixtures[query]
-            check_case_shape(case, label)
+            check_case_shape(case, label, engine)
             got = scored_calls(case, report, label)
             for key, calls in (("want", fixture["calls"]), ("got", got)):
                 if not eval_rule.calls_equal(case[key], calls):

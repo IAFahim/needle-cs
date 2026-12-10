@@ -149,7 +149,13 @@ class EvalCompareTests(unittest.TestCase):
                 ("needle-cs", 0.5, 0.4999, False, None, False),
                 ("needle-cs", 0.5, 0.5, False, "confidence", True),
                 ("needle-cs", 0.5, 0.5, False, None, True),
-                ("needle-cs", 0, 0.0, False, "confidence", False)):
+                ("needle-cs", 0, 0.0, False, "confidence", False),
+                ("needle-cs", 0.03125, 0.0312, False, "confidence", True),
+                ("needle-cs", 0.03125, 0.0313, False, None, True),
+                ("needle-cs", 0.50005, 0.5, False, None, False),
+                ("needle-cs", 0.00001, 0.0, False, None, True),
+                ("needle-cs", -0.03125, 0.0, False, "confidence", False),
+                ("needle-cs", 1.00001, 1.0, False, None, False)):
             with self.subTest(engine=engine, threshold=threshold, conf=conf, negated=negated, gate=gate):
                 a, b = make_report("reference"), make_report(engine)
                 b["min_confidence"] = threshold
@@ -158,6 +164,38 @@ class EvalCompareTests(unittest.TestCase):
                 replace_cases(b, b["suites"][0]["cases"])
                 code, _, err = compare(a, b)
                 self.assertEqual(code == 0, valid, err)
+
+    def test_needle_confidence_format_is_checked_even_when_it_does_not_choose_the_gate(self):
+        a = make_report("reference")
+        for raw, gate in (([], None), ([CALL], "validation")):
+            for value in (0.50001, -0.1, 1.1):
+                with self.subTest(gate=gate, value=value):
+                    b = make_report("needle-cs")
+                    case = b["suites"][0]["cases"][1]
+                    case.update(raw_calls=raw, negation=bool(raw), gated=gate, confidence=value)
+                    code, out, err = compare(a, b)
+                    self.assertEqual(code, 2)
+                    self.assertIn("confidence", err)
+                    self.assertEqual(out, "")
+                    b["engine"] = "upstream"
+                    self.assertEqual(compare(a, b)[0], 0)
+
+    def test_rounded_needle_confidence_cannot_hide_a_critical_call(self):
+        a, b = make_report("reference"), make_report("needle-cs")
+        b["min_confidence"] = 0.03125
+        cases = b["suites"][0]["cases"]
+        case = cases[1]
+        case.update(raw_calls=[CALL], confidence=0.0313, gated="confidence", got=[], ok=True)
+        replace_cases(b, cases)
+        code, out, err = compare(a, b)
+        self.assertEqual(code, 2)
+        self.assertIn("gated", err)
+        self.assertEqual(out, "")
+        case.update(gated=None, got=[CALL], ok=False)
+        replace_cases(b, cases)
+        code, out, _ = compare(a, b)
+        self.assertEqual(code, 0)
+        self.assertIn("1/2 | 1 | FAIL", out)
 
     def test_omitted_critical_case_rejected_even_if_both_reports_omit_it(self):
         a, b = make_report("reference"), make_report("candidate")
