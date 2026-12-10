@@ -2,7 +2,6 @@ name: 'Needle #104 macOS netstandard allocation witness'
 on:
   push:
     branches: [100x/needle-104-netstandard-attribution]
-    paths: [.github/workflows/needle104-netstandard-attribution.yml, tools/diagnostics/needle104-netstandard.py]
 permissions:
   contents: read
   actions: read
