@@ -2,9 +2,9 @@ name: Current Cactus reference
 on:
   pull_request:
     branches: [master]
-    paths: [tools/resolve-cactus.py, tools/test-resolve-cactus.py, tools/eval_compare.py, tools/test_eval_compare.py, tools/ref.lock, tools/fetch-engine4.sh, tools/native_bench.py, tools/bench_engines.py, tools/test_bench_engines.py, tools/game_tools.json, tests/eval/**, .github/workflows/cactus-current.yml]
+    paths: [tools/cactus-wrapper-smoke.py, tools/cactus-wrapper-deps.txt, tests/fixtures/voice/**, tools/resolve-cactus.py, tools/test-resolve-cactus.py, tools/eval_compare.py, tools/test_eval_compare.py, tools/ref.lock, tools/fetch.sh, tools/fetch-engine4.sh, tools/tools.json, tools/native_bench.py, tools/bench_engines.py, tools/test_bench_engines.py, tools/game_tools.json, tests/eval/**, .github/workflows/cactus-current.yml]
   push:
-    branches: [100x/needle-upstream-current]
+    branches: [100x/needle-upstream-current, 100x/needle-cactus-wrapper-preview]
   workflow_dispatch:
   schedule:
     - cron: '40 3 * * *'
@@ -21,6 +21,10 @@ jobs:
   resolve:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      smoke_run: ${{ steps.wrapper_plan.outputs.run }}
+      current_receipt: ${{ steps.wrapper_plan.outputs.current_receipt }}
+      current_candidate: ${{ steps.wrapper_plan.outputs.current_candidate }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,10 +46,91 @@ jobs:
             cat out/cactus-current/upstream.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare current receipt with the separate operational approval
+        id: wrapper_plan
+        env:
+          APPROVED: ${{ vars.CACTUS_WRAPPER_APPROVED_FINGERPRINT }}
+        run: |
+          python3 -I -B tools/cactus-wrapper-smoke.py plan --receipt out/cactus-current/upstream.json \
+            --event "$GITHUB_EVENT_NAME" --approved "$APPROVED" >out/cactus-current/wrapper-plan.json
+          jq -r '[("run="+(.run|tostring)), ("current_receipt="+.receipt), ("current_candidate="+.candidate)][]' out/cactus-current/wrapper-plan.json >>"$GITHUB_OUTPUT"
+          printf '\n### Wrapper smoke plan (approval is not written by CI)\n\n' >>"$GITHUB_STEP_SUMMARY"
+          cat out/cactus-current/wrapper-plan.json >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: cactus-current-reference
           path: out/cactus-current/
+          if-no-files-found: error
+  wrapper-smoke:
+    if: needs.resolve.outputs.smoke_run == 'true'
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_RECEIPT: ${{ needs.resolve.outputs.current_receipt }}
+      EXPECTED_CANDIDATE: ${{ needs.resolve.outputs.current_candidate }}
+      PROBE_IMAGE: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cactus-current-reference
+          path: out/cactus-current
+      - name: Stage and seal exact wrapper, native library and pinned weights
+        id: stage
+        run: |
+          export NEEDLE_REF_DIR="$RUNNER_TEMP/cactus-ref"
+          bash tools/fetch.sh
+          NEEDLE_REF_LOCK="$PWD/out/cactus-current/engine.lock" bash tools/fetch-engine4.sh manylinux2014_x86_64
+          seal="$(python3 -I -B tools/cactus-wrapper-smoke.py stage \
+            --receipt out/cactus-current/upstream.json --expected-receipt "$EXPECTED_RECEIPT" \
+            --expected-candidate "$EXPECTED_CANDIDATE" --ref-dir "$NEEDLE_REF_DIR" --out "$RUNNER_TEMP/cactus-probe")"
+          chmod -R a+rX "$RUNNER_TEMP/cactus-probe"
+          printf 'seal=%s\n' "$seal" >>"$GITHUB_OUTPUT"
+      - name: Prepare hashed Python dependencies, without importing Cactus
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/cactus-docker-config"
+          mkdir -p "$DOCKER_CONFIG" "$RUNNER_TEMP/cactus-deps"
+          docker pull --platform linux/amd64 "$PROBE_IMAGE"
+          docker run --rm --platform linux/amd64 --pull never --cap-drop ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,size=256m -e HOME=/tmp \
+            --mount "type=bind,src=$PWD/tools/cactus-wrapper-deps.txt,dst=/requirements.txt,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/cactus-deps,dst=/deps" "$PROBE_IMAGE" \
+            python -Im pip install --disable-pip-version-check --no-compile --no-cache-dir \
+            --only-binary=:all: --require-hashes --target /deps -r /requirements.txt
+      - name: Run official public APIs with no network or runner credentials
+        env:
+          SEAL: ${{ steps.stage.outputs.seal }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/cactus-docker-config"
+          run_probe() {
+            docker run --rm --pull never --platform linux/amd64 --network none \
+              --read-only --cap-drop ALL --security-opt=no-new-privileges --user 65534:65534 \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m -e HOME=/tmp \
+              --mount "type=bind,src=$RUNNER_TEMP/cactus-probe,dst=/probe,readonly" \
+              --mount "type=bind,src=$RUNNER_TEMP/cactus-deps,dst=/deps,readonly" "$PROBE_IMAGE" \
+              python -I -B /probe/cactus-wrapper-smoke.py probe --stage /probe --deps /deps \
+              --seal "$SEAL" --expected-candidate "$EXPECTED_CANDIDATE" "$@"
+          }
+          run_probe </dev/null > out/cactus-current/wrapper-smoke.json
+          if run_probe --plant-false-transcript </dev/null > out/cactus-current/wrapper-plant.log 2>&1; then
+            echo 'Planted false transcript unexpectedly passed'; exit 1
+          fi
+          grep -F 'unexpected transcript for open-window.wav' out/cactus-current/wrapper-plant.log
+          echo 'Offline public wrapper smoke passed. No approval value was modified.' >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cactus-wrapper-smoke
+          path: |
+            out/cactus-current/wrapper-plan.json
+            out/cactus-current/wrapper-smoke.json
+            out/cactus-current/wrapper-plant.log
           if-no-files-found: error
   compare:
     if: github.event_name != 'schedule'
