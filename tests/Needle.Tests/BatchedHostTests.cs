@@ -114,6 +114,68 @@ public sealed class BatchedHostTests
     }
 
     [Fact]
+    public void CompactedOrdersSurviveRingReuseBeforeReadingReplies()
+    {
+        Assets.Require();
+        var game = BenchPrompts.Game;
+        var first = new[] { game[0], game[2], game[7], game[9] };
+        var second = new[] { game[5], game[3], game[4], game[6] };
+        var expected = new ChannelReply[first.Length + second.Length];
+        using (var reference = new NeedleHost())
+        {
+            var channel = reference.Start(Options(threads: 1, maxBatch: 1));
+            for (var i = 0; i < expected.Length; i++)
+                if (i != 1)
+                    expected[i] = RoundTrip(channel, Encoding.UTF8.GetBytes(i < first.Length ? first[i] : second[i - first.Length]), out _);
+        }
+
+        using var host = new NeedleHost();
+        var batched = host.Start(Options(threads: 1, maxBatch: 4) with { RequestCapacity = 4, ReplyCapacity = 8 });
+        var batch = Assert.IsType<BatchedSession>(HostField(host, "batch"));
+        Assert.Equal(0, Volatile.Read(ref batch.TurnGate));
+        WaitUntilParked(host);
+        var tickets = new ulong[expected.Length];
+        for (var i = 0; i < first.Length; i++)
+            tickets[i] = Enqueue(batched, Encoding.UTF8.GetBytes(first[i]));
+        batched.Cancel(tickets[1]);
+        batched.Wake();
+        Assert.True(SpinWait.SpinUntil(() => !batched.HasPendingRequest, 10_000), "worker did not claim the first generation");
+
+        var deadline = Environment.TickCount64 + 10_000;
+        var spin = new SpinWait();
+        for (var i = 0; i < second.Length; i++)
+        {
+            var bytes = Encoding.UTF8.GetBytes(second[i]);
+            var request = new ChannelRequest { Kind = ChannelRequestKind.Query, Utf8Length = bytes.Length };
+            bytes.CopyTo(Utf8.AsSpan(ref request.Utf8, bytes.Length));
+            while (!batched.TryEnqueueSilent(in request, out tickets[first.Length + i]))
+            {
+                if (Environment.TickCount64 >= deadline)
+                    throw new TimeoutException($"request slot {i} was not released for reuse");
+                spin.SpinOnce();
+            }
+            Assert.Equal(tickets[i] + (ulong)first.Length, tickets[first.Length + i]);
+        }
+        batched.Wake();
+
+        for (var i = 0; i < tickets.Length; i++)
+        {
+            Assert.True(YieldingWait(batched, out var actual, 120_000), $"no reply for ticket {tickets[i]}");
+            Assert.Equal(tickets[i], actual.Ticket);
+            if (i == 1)
+            {
+                Assert.Equal(ReplyStatus.Cancelled, actual.Reply.Status);
+                Assert.Equal(0, actual.Reply.CallCount);
+                Assert.Equal(0, actual.Reply.Utf8Length);
+                continue;
+            }
+            Assert.Equal(CallsOf(expected[i]), CallsOf(actual));
+            AssertSameReply($"ticket {tickets[i]}", expected[i], actual);
+        }
+        Assert.NotEqual(0, Volatile.Read(ref batch.TurnGate));
+    }
+
+    [Fact]
     public void BatchedBurstsPublishInOrderAndBeatLegacySingles()
     {
         const int threads = 4;
