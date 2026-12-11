@@ -484,7 +484,7 @@ public sealed unsafe partial class Whistle : IDisposable
     void Pointwise(in Cq weights, float* source, int tokens, float* destination)
     {
         var s = audio->StemWidth;
-        Quant.Prepare(pool, source, tokens, s, 2, stemAct);
+        Quant.Prepare(pool, source, tokens, s, model.ProjectionBits, stemAct);
         var batch = new MatMulBatch(stemAct, tokens);
         batch.Add(weights, destination, s);
         MatMulBatch.Run(pool, &batch);
@@ -506,7 +506,7 @@ public sealed unsafe partial class Whistle : IDisposable
         RunStem(&ExecuteStageThirdDepthwise, 0, 0, l2, l3, 0, q0, r0, rows);
         Pointwise(audio->StemPointwise2, stageDepthwise, rows * 10, stagePointwise);
         RunStem(&ExecuteStageThirdTranspose, 0, 0, l2, l3, 0, q0, r0, rows);
-        Quant.Prepare(pool, stemFlat, rows, 10 * s, 2, flatAct);
+        Quant.Prepare(pool, stemFlat, rows, 10 * s, model.ProjectionBits, flatAct);
         var batch = new MatMulBatch(flatAct, rows);
         batch.Add(audio->StemOut, stemOut + (long)r0 * dim, dim);
         MatMulBatch.Run(pool, &batch);
@@ -514,6 +514,7 @@ public sealed unsafe partial class Whistle : IDisposable
 
     struct FrameJob
     {
+        public int ProjectionBits;
         public AudioWeights* Audio;
         public EncoderLayer* Encoder;
         public CrossMemory* Memory;
@@ -530,6 +531,7 @@ public sealed unsafe partial class Whistle : IDisposable
     FrameJob CreateFrameJob(int count) => new()
     {
         Audio = audio,
+        ProjectionBits = model.ProjectionBits,
         StreamAct = streamAct,
         DimAct = dimAct,
         MemoryAct = memoryAct,
@@ -674,7 +676,7 @@ public sealed unsafe partial class Whistle : IDisposable
         {
             var r = j->QuantizedRows + (long)t * dim;
             Ops.ZeroCenteredRms(j->Residual + (long)t * dim, norm, dim, r);
-            Quant.Prepare(r, 1, dim, 2, j->DimAct.Slice(t));
+            Quant.Prepare(r, 1, dim, j->ProjectionBits, j->DimAct.Slice(t));
         }
     }
 
@@ -716,7 +718,7 @@ public sealed unsafe partial class Whistle : IDisposable
         {
             var o = j->AttnOut + (long)t * width;
             Ops.MultiplyBySigmoid(o, j->GateOut + (long)t * width, width);
-            Quant.Prepare(o, 1, width, 2, j->DimAct.Slice(t));
+            Quant.Prepare(o, 1, width, j->ProjectionBits, j->DimAct.Slice(t));
         }
     }
 
@@ -740,7 +742,7 @@ public sealed unsafe partial class Whistle : IDisposable
         {
             var r = j->QuantizedRows + (long)t * dim;
             Ops.ZeroCenteredRms(j->Residual + (long)t * dim, norm, dim, r);
-            Quant.Prepare(r, 1, dim, 2, j->DimAct.Slice(t));
+            Quant.Prepare(r, 1, dim, j->ProjectionBits, j->DimAct.Slice(t));
         }
     }
 
@@ -778,7 +780,7 @@ public sealed unsafe partial class Whistle : IDisposable
             var r = j->QuantizedRows + (long)t * dim;
             Ops.ZeroCenteredRms(o, w->ConvOutNorm, dim, r);
             Ops.Silu(r, dim);
-            Quant.Prepare(r, 1, dim, 2, j->DimAct.Slice(t));
+            Quant.Prepare(r, 1, dim, j->ProjectionBits, j->DimAct.Slice(t));
         }
     }
 
@@ -805,7 +807,7 @@ public sealed unsafe partial class Whistle : IDisposable
             Ops.AddScaled(row, j->CrossPosSin + (long)t * half, mix, half);
             Ops.AddScaled(row + half, j->CrossPosCos + (long)t * half, mix, half);
             Quant.FakeA8(row, dim);
-            Quant.Prepare(row, 1, dim, 2, j->MemoryAct.Slice(t));
+            Quant.Prepare(row, 1, dim, j->ProjectionBits, j->MemoryAct.Slice(t));
         }
     }
 

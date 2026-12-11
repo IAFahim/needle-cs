@@ -644,6 +644,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     unsafe struct LayerJob
     {
         public TeamBarrier* Barrier;
+        public int ProjectionBits;
         public TClock Clock;
         public int Members, Layer, Lane, Count, Position, Capacity, HasEngram;
         public Geometry Geometry;
@@ -705,6 +706,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     internal struct DecodeJob
     {
         public TeamBarrier* Barrier;
+        public int ProjectionBits;
         public TClock Clock;
         public int Members, Count, Position, Capacity, HistoryPerLayer, WantLogits;
         public Geometry Geometry;
@@ -780,6 +782,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     {
         Barrier = barrier,
         Clock = clock,
+        ProjectionBits = model.ProjectionBits,
         Members = members,
         Count = count,
         Position = position,
@@ -906,6 +909,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         {
             Barrier = job.Barrier,
             Clock = job.Clock,
+            ProjectionBits = job.ProjectionBits,
             Members = members,
             Count = job.Count,
             Position = job.Position,
@@ -1137,7 +1141,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                     var alpha = Ops.Sigmoid(Ops.Dot(unitA, unitB, dim) * (1f / MathF.Sqrt(dim)));
                     Ops.AddScaled(job.Residual, o, alpha, dim);
                     job.Clock.Lap(Stage.Engram);
-                    Quant.PrepareCenteredRmsFakeA8(job.Residual, w->NormIn, job.Quantized, dim, 2, job.DimAct.Slice(0));
+                    Quant.PrepareCenteredRmsFakeA8(job.Residual, w->NormIn, job.Quantized, dim, job.ProjectionBits, job.DimAct.Slice(0));
                     for (var kv = 0; kv < g.KvHeads; kv++) job.AttnArrivals[kv] = 0;
                     job.Clock.Lap(Stage.AttentionPrep);
                 }
@@ -1196,14 +1200,14 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 var peak = 0f;
                 for (var h = 0; h < g.Heads; h++) peak = MathF.Max(peak, job.GatePeaks[h * 16]);
                 Shard(job.DimAct.Groups, member, members, out var firstGroup, out var groupCount);
-                Quant.PrepareFakeGroupsRange(job.AttnOut, peak, 1f, 2, job.DimAct.Slice(0), firstGroup, firstGroup + groupCount);
+                Quant.PrepareFakeGroupsRange(job.AttnOut, peak, 1f, job.ProjectionBits, job.DimAct.Slice(0), firstGroup, firstGroup + groupCount);
                 if (member == lead) job.Clock.Lap(Stage.AttentionGate);
             }
             else
 #endif
             if (member == lead)
             {
-                Quant.PrepareGateFakeA8(job.AttnOut, job.GateOut, g.OutputWidth, 2, job.DimAct.Slice(0));
+                Quant.PrepareGateFakeA8(job.AttnOut, job.GateOut, g.OutputWidth, job.ProjectionBits, job.DimAct.Slice(0));
                 job.Clock.Lap(Stage.AttentionGate);
             }
             Pool.Barrier(job.Barrier);
@@ -1222,7 +1226,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 {
                     Ops.PostNormAdd(job.Residual, job.AttnProj, w->PostNorm, w->AttnGate, dim);
                     job.Clock.Lap(Stage.AttentionPostNorm);
-                    Quant.PrepareCenteredRmsFakeA8(job.Residual, c->Norm, job.Quantized, dim, 2, job.DimAct.Slice(0));
+                    Quant.PrepareCenteredRmsFakeA8(job.Residual, c->Norm, job.Quantized, dim, job.ProjectionBits, job.DimAct.Slice(0));
                 }
                 Pool.Barrier(job.Barrier);
                 var crossQGate = new MatMulBatch(job.DimAct, 1);
@@ -1282,12 +1286,12 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                     {
                         var peak = 0f;
                         for (var h = 0; h < g.Heads; h++) peak = MathF.Max(peak, job.GatePeaks[h * 16]);
-                        Quant.PrepareFakeGroupsRange(job.AttnOut, peak, 1f, 2, job.DimAct.Slice(0), 0, job.DimAct.Groups);
+                        Quant.PrepareFakeGroupsRange(job.AttnOut, peak, 1f, job.ProjectionBits, job.DimAct.Slice(0), 0, job.DimAct.Groups);
                     }
                     else
 #endif
                     {
-                        Quant.PrepareGateFakeA8(job.AttnOut, job.GateOut, g.OutputWidth, 2, job.DimAct.Slice(0));
+                        Quant.PrepareGateFakeA8(job.AttnOut, job.GateOut, g.OutputWidth, job.ProjectionBits, job.DimAct.Slice(0));
                     }
                 }
                 Pool.Barrier(job.Barrier);
@@ -1423,12 +1427,12 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Buffer.MemoryCopy(job.EngramBase + (long)site * EngramHistory * dim, job.EngramValueBuffer, EngramHistory * dim * 4, EngramHistory * dim * 4);
             Quant.FakeA8(e, dim);
-            Quant.Prepare(e, 1, dim, 2, job.DimAct.Slice(0));
+            Quant.Prepare(e, 1, dim, job.ProjectionBits, job.DimAct.Slice(0));
         }
         else
         {
             job.Clock.Lap(Stage.Engram);
-            Quant.PrepareCenteredRmsFakeA8(job.Residual, w->NormIn, job.Quantized, dim, 2, job.DimAct.Slice(0));
+            Quant.PrepareCenteredRmsFakeA8(job.Residual, w->NormIn, job.Quantized, dim, job.ProjectionBits, job.DimAct.Slice(0));
             for (var kv = 0; kv < g.KvHeads; kv++) job.AttnArrivals[kv] = 0;
             job.Clock.Lap(Stage.AttentionPrep);
         }
@@ -1535,6 +1539,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         {
             Barrier = barrier,
             Clock = clock,
+            ProjectionBits = model.ProjectionBits,
             Members = members,
             Layer = l,
             Lane = l % Lanes,
@@ -1730,7 +1735,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Pool.Barrier(job.Barrier);
             if (member == 0) Quant.FakeA8(e, dim);
-            ParallelPrepare(job.Barrier, e, job.DimAct.Groups, 2, job.DimAct.Slice(0), member, members);
+            ParallelPrepare(job.Barrier, e, job.DimAct.Groups, job.ProjectionBits, job.DimAct.Slice(0), member, members);
             return;
         }
         Shard(job.Count, member, members, out var first, out var count);
@@ -1745,7 +1750,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Quant.FakeA8(e, dim);
             var slice = job.DimAct.Slice(t);
-            Quant.Prepare(e, 1, dim, 2, slice);
+            Quant.Prepare(e, 1, dim, job.ProjectionBits, slice);
         }
         if (member == 0) Buffer.MemoryCopy(job.EngramBase, job.EngramValueBuffer, EngramHistory * dim * 4, EngramHistory * dim * 4);
     }
@@ -1793,14 +1798,14 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 Ops.CenteredRmsFakeA8(job.Residual, job.Weights.NormIn, dim, job.Quantized);
                 for (var g = 0; g < kvHeads; g++) job.AttnArrivals[g] = 0;
             }
-            ParallelPrepare(job.Barrier, job.Quantized, job.DimAct.Groups, 2, job.DimAct.Slice(0), member, members);
+            ParallelPrepare(job.Barrier, job.Quantized, job.DimAct.Groups, job.ProjectionBits, job.DimAct.Slice(0), member, members);
         }
         else
         {
             Shard(job.Count, member, members, out var first, out var count);
             for (var t = first; t < first + count; t++)
             {
-                Quant.PrepareCenteredRmsFakeA8(job.Residual + (long)t * dim, job.Weights.NormIn, job.Quantized + (long)t * dim, dim, 2, job.DimAct.Slice(t));
+                Quant.PrepareCenteredRmsFakeA8(job.Residual + (long)t * dim, job.Weights.NormIn, job.Quantized + (long)t * dim, dim, job.ProjectionBits, job.DimAct.Slice(t));
                 for (var g = 0; g < kvHeads; g++) job.AttnArrivals[t * kvHeads + g] = 0;
             }
         }
@@ -1969,13 +1974,13 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         if (job.Count == 1 && members > 1)
         {
             if (member == 0) Ops.GateFakeA8(job.AttnOut, job.GateOut, outWidth);
-            ParallelPrepare(job.Barrier, job.AttnOut, outWidth / Cq.GroupSize, 2, job.DimAct.Slice(0), member, members);
+            ParallelPrepare(job.Barrier, job.AttnOut, outWidth / Cq.GroupSize, job.ProjectionBits, job.DimAct.Slice(0), member, members);
         }
         else
         {
             Shard(job.Count, member, members, out var first, out var count);
             for (var t = first; t < first + count; t++)
-                Quant.PrepareGateFakeA8(job.AttnOut + (long)t * outWidth, job.GateOut + (long)t * outWidth, outWidth, 2, job.DimAct.Slice(t));
+                Quant.PrepareGateFakeA8(job.AttnOut + (long)t * outWidth, job.GateOut + (long)t * outWidth, outWidth, job.ProjectionBits, job.DimAct.Slice(t));
         }
         if (member == 0) job.Clock.Lap(Stage.AttentionGate);
     }
@@ -2119,7 +2124,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Quant.FakeA8(e, dim);
         }
-        Quant.Prepare(engramInput, count, dim, 2, dimAct);
+        Quant.Prepare(engramInput, count, dim, model.ProjectionBits, dimAct);
         var history = engramHistory + (long)site * EngramHistory * dim;
         Buffer.MemoryCopy(HistoryRead(history), engramValueBuffer, EngramHistory * dim * 4, EngramHistory * dim * 4);
         var batch = new MatMulBatch(dimAct, count);
@@ -2159,7 +2164,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             Ops.ZeroCenteredRms(residual + (long)t * dim, w.NormIn, dim, r);
             Quant.FakeA8(r, dim);
         }
-        Quant.Prepare(quantizedInput, count, dim, 2, dimAct);
+        Quant.Prepare(quantizedInput, count, dim, model.ProjectionBits, dimAct);
         clock.Lap(Stage.AttentionPrep);
 
         var history = qkvHistory + (long)l * historyPerLayer;
@@ -2221,7 +2226,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         clock.Lap(Stage.AttentionCore);
 
         for (var t = 0; t < count; t++)
-            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, 2, dimAct.Slice(t));
+            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, model.ProjectionBits, dimAct.Slice(t));
         clock.Lap(Stage.AttentionGate);
         var output = new MatMulBatch(dimAct, count);
         output.Add(w.Out, attnProj, dim);
@@ -2239,7 +2244,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         var heads = g.Heads;
         var frames = cross.Frames;
         for (var t = 0; t < count; t++)
-            Quant.PrepareCenteredRmsFakeA8(residual + (long)t * dim, c->Norm, quantizedInput + (long)t * dim, dim, 2, dimAct.Slice(t));
+            Quant.PrepareCenteredRmsFakeA8(residual + (long)t * dim, c->Norm, quantizedInput + (long)t * dim, dim, model.ProjectionBits, dimAct.Slice(t));
         var projections = new MatMulBatch(dimAct, count);
         projections.Add(c->Q, qConv, heads * g.QkDim);
         projections.Add(c->Gate, gateOut, g.OutputWidth);
@@ -2276,7 +2281,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                     Ops.AddScaled(Alignment + (long)(position + t) * frames, captureBuffer + ((long)t * heads + h) * frames, share, frames);
         }
         for (var t = 0; t < count; t++)
-            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, 2, dimAct.Slice(t));
+            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, model.ProjectionBits, dimAct.Slice(t));
         var output = new MatMulBatch(dimAct, count);
         output.Add(c->Out, attnProj, dim);
         clock.PoolRun();
@@ -2560,7 +2565,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             }
             Quant.FakeA8(e, dim);
         }
-        Quant.Prepare(engramInput, count, dim, 2, dimAct);
+        Quant.Prepare(engramInput, count, dim, model.ProjectionBits, dimAct);
         var stage = batchEngramStage;
         var stride = EngramHistory + 1;
         for (var rs = 0; rs < count;)
@@ -2623,7 +2628,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     void RunAttentionBatch(int l, in LayerWeights w, int* rowSlots, int count)
     {
         for (var t = 0; t < count; t++)
-            Quant.PrepareCenteredRmsFakeA8(residual + (long)t * dim, w.NormIn, quantizedInput + (long)t * dim, dim, 2, dimAct.Slice(t));
+            Quant.PrepareCenteredRmsFakeA8(residual + (long)t * dim, w.NormIn, quantizedInput + (long)t * dim, dim, model.ProjectionBits, dimAct.Slice(t));
         clock.Lap(Stage.AttentionPrep);
 
         for (var rs = 0; rs < count;)
@@ -2726,7 +2731,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         }
 
         for (var t = 0; t < count; t++)
-            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, 2, dimAct.Slice(t));
+            Quant.PrepareGateFakeA8(attnOut + (long)t * g.OutputWidth, gateOut + (long)t * g.OutputWidth, g.OutputWidth, model.ProjectionBits, dimAct.Slice(t));
         clock.Lap(Stage.AttentionGate);
         var output = new MatMulBatch(dimAct, count);
         output.Add(w.Out, attnProj, dim);

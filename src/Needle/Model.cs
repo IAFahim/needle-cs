@@ -311,6 +311,7 @@ public sealed unsafe class Model : IDisposable
     internal readonly ProbeHead* Confidence;
     internal readonly ProbeHead* EmbeddingHead;
     internal readonly AudioWeights* Audio;
+    internal readonly int ProjectionBits;
     internal readonly byte* TokenizerBlob;
     internal readonly nuint TokenizerLength;
 
@@ -405,6 +406,7 @@ public sealed unsafe class Model : IDisposable
                 }
             }
 
+            ProjectionBits = SharedProjectionBits();
             var tokenizer = records + count - 1;
             TokenizerBlob = map + tokenizer->Offset;
             TokenizerLength = (nuint)tokenizer->Bytes;
@@ -419,6 +421,38 @@ public sealed unsafe class Model : IDisposable
     }
 
     public ModelInfo Info { get; }
+
+    int SharedProjectionBits()
+    {
+        var bits = Blocks[0].Q.Bits;
+        for (var l = 0; l < Geometry.Layers; l++)
+        {
+            var block = Blocks + l;
+            RequireProjectionBits(bits, block->Q, block->K, block->V, block->Gate, block->Out);
+        }
+        for (var s = 0; s < Geometry.SiteCount; s++) RequireProjectionBits(bits, Sites[s].Key, Sites[s].Value);
+        if (Audio == null) return bits;
+        for (var l = 0; l < Geometry.Layers; l++)
+        {
+            var cross = Audio->Cross + l;
+            RequireProjectionBits(bits, cross->Q, cross->K, cross->V, cross->Gate, cross->Out);
+        }
+        for (var l = 0; l < Audio->EncoderLayers; l++)
+        {
+            var encoder = Audio->Encoder + l;
+            RequireProjectionBits(bits, encoder->Q, encoder->K, encoder->V, encoder->Gate, encoder->Out);
+            RequireProjectionBits(bits, encoder->Pw1, encoder->Pw2);
+        }
+        RequireProjectionBits(bits, Audio->StemPointwise1, Audio->StemPointwise2, Audio->StemOut);
+        return bits;
+    }
+
+    static void RequireProjectionBits(int bits, params ReadOnlySpan<Cq> projections)
+    {
+        foreach (ref readonly var projection in projections)
+            if (projection.Bits != bits)
+                throw new NotSupportedException($"mixed projection widths: found {bits}-bit and {projection.Bits}-bit projection matrices in one archive; this build needs every projection matrix at one width");
+    }
 
     static void RequireWellFormed(byte* map, nuint length)
     {
