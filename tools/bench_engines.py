@@ -78,7 +78,9 @@ def best_of(values, metric):
     return max(values) if metric in HIGHER_IS_BETTER else min(values)
 
 
-def median_of(values):
+def median_of(values, rounds=None):
+    if rounds is not None and (len(values) != rounds or any(type(v) not in (int, float) or not 0 < v < float("inf") for v in values)):
+        return None
     return statistics.median(values) if values else None
 
 
@@ -268,6 +270,9 @@ def main():
     lines.append(f"Median of {options.rounds} interleaved rounds per prompt; means over the prompts that every engine present on the row completed "
                  "(column `prompts`). Ratios use those means, not fastest rounds. `n/a`: the engine has no such thread row "
                  "(needle-cs has no automatic thread count yet; `lib default` is an engine run without set_threads).")
+    if options.strict:
+        lines.append("For strict comparisons, `n/a` may also mean a prompt lacks a valid metric in one or more rounds. "
+                     "The `prompts` count describes completed runs, not metric coverage.")
     lines.append("")
 
     matched_rows = []
@@ -278,7 +283,7 @@ def main():
             common = [q for q in queries[(label, set_name)] if all(completed(n, label, set_name, q) for n in engines_here)]
             values = []
             for n in names:
-                per_prompt = [median_of(entry(n, label, set_name, q)["metrics"][metric]) for q in common] if n in engines_here else []
+                per_prompt = [median_of(entry(n, label, set_name, q)["metrics"][metric], options.rounds if options.strict else None) for q in common] if n in engines_here else []
                 values.append(statistics.fmean(per_prompt) if common and per_prompt and None not in per_prompt else None)
             lines.append(f"| {label} | {set_name} | {len(common)}/{len(queries[(label, set_name)])} | " + " | ".join(fmt(v) for v in values)
                          + " | " + " | ".join(ratio(values[0], v, metric) for v in values[1:]) + " |")
