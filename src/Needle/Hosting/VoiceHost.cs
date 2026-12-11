@@ -328,14 +328,12 @@ public sealed unsafe class VoiceHost : IDisposable
         }
         channel.FreeSlot(job.Slot);
         var transcript = new ReadOnlySpan<byte>(textScratch!, 0, speech.Utf8Length);
-        var length = Utf8Boundary(transcript, ChannelLimits.QueryCapacity);
-        var ticket = 0ul;
 #if NETSTANDARD2_1
         var spin = new Spinner();
 #else
         var spin = new SpinWait();
 #endif
-        while (!hubChannel.TrySubmitQuery(new ReadOnlySpan<byte>(textScratch!, 0, length), out ticket))
+        while (!TryAdmitTranscript(job.Utterance, transcript))
         {
             if (Volatile.Read(ref stopping) != 0) return;
 #if NETSTANDARD2_1
@@ -344,18 +342,25 @@ public sealed unsafe class VoiceHost : IDisposable
             spin.SpinOnce(-1);
 #endif
         }
+        DrainReplies();
+    }
+
+    internal bool TryAdmitTranscript(ulong utterance, ReadOnlySpan<byte> transcript)
+    {
+        var length = Utf8Boundary(transcript, ChannelLimits.QueryCapacity);
+        if (!hubChannel.TrySubmitQuery(transcript.Slice(0, length), out var ticket)) return false;
         var stored = Utf8Boundary(transcript, 2048);
         var slot = (pendingHead + pendingCount) % PendingCapacity;
         if (pendingCount < PendingCapacity)
         {
-            pendingUtterance![slot] = job.Utterance;
+            pendingUtterance![slot] = utterance;
             pendingTicket![slot] = ticket;
-            new ReadOnlySpan<byte>(textScratch!, 0, stored).CopyTo(pendingText!.AsSpan(slot * 2048));
+            transcript.Slice(0, stored).CopyTo(pendingText!.AsSpan(slot * 2048));
             pendingLength![slot] = stored;
-            pendingTotal![slot] = speech.Utf8Length;
+            pendingTotal![slot] = transcript.Length;
             pendingCount++;
         }
-        DrainReplies();
+        return true;
     }
 
     void DrainReplies()
