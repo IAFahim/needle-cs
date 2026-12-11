@@ -44,85 +44,89 @@ public sealed class ProjectionWidthTests
     static float CodebookLevel(byte[] archive, int entry) =>
         BinaryPrimitives.ReadSingleLittleEndian(archive.AsSpan(HeaderBytes + entry * 4));
 
-    static int[] NearestFourBitCodeForEachTwoBitCode(byte[] archive)
+    static float[] CodebookLevels(byte[] archive, int bits)
     {
-        const int twoBitFirst = 0;
-        const int fourBitFirst = 12;
-        var nearest = new int[4];
-        for (var twoBitCode = 0; twoBitCode < 4; twoBitCode++)
-        {
-            var target = CodebookLevel(archive, twoBitFirst + twoBitCode);
-            var best = 0;
-            for (var fourBitCode = 1; fourBitCode < 16; fourBitCode++)
-                if (MathF.Abs(CodebookLevel(archive, fourBitFirst + fourBitCode) - target) < MathF.Abs(CodebookLevel(archive, fourBitFirst + best) - target))
-                    best = fourBitCode;
-            nearest[twoBitCode] = best;
-        }
-        return nearest;
+        var first = bits == 2 ? 0 : 12;
+        var levels = new float[1 << bits];
+        for (var code = 0; code < levels.Length; code++) levels[code] = CodebookLevel(archive, first + code);
+        return levels;
     }
 
-    static void ReencodeTwoBitMatrixAtFourBits(byte[] archive, TensorRecord record, int[] nearest, Span<byte> destination)
+    static int NearestCode(float[] levels, float target)
     {
-        var twoBitLevels = new float[4];
-        var fourBitLevels = new float[16];
-        for (var code = 0; code < 4; code++) twoBitLevels[code] = CodebookLevel(archive, code);
-        for (var code = 0; code < 16; code++) fourBitLevels[code] = CodebookLevel(archive, 12 + code);
+        var best = 0;
+        for (var code = 1; code < levels.Length; code++)
+            if (MathF.Abs(levels[code] - target) < MathF.Abs(levels[best] - target)) best = code;
+        return best;
+    }
+
+    static int OtherWidth(int bits) => bits == 2 ? 4 : 2;
+
+    static int CqPayloadBytes(TensorRecord record, int bits) => record.Rows * (record.Cols / 8 * bits + record.Cols / GroupSize * 2);
+
+    static void ReencodeMatrix(byte[] archive, TensorRecord record, int targetBits, Span<byte> destination)
+    {
+        var sourceLevels = CodebookLevels(archive, record.Bits);
+        var targetLevels = CodebookLevels(archive, targetBits);
         var groups = record.Cols / GroupSize;
         var source = archive.AsSpan((int)record.Offset);
-        var sourceNorms = source[(record.Rows * record.Cols / 4)..];
-        var destinationNorms = destination[(record.Rows * record.Cols / 2)..];
+        var sourceNorms = source[(record.Rows * record.Cols * record.Bits / 8)..];
+        var destinationNorms = destination[(record.Rows * record.Cols * targetBits / 8)..];
+        var sourceMask = (1 << record.Bits) - 1;
+        var nearestTargetCode = new int[sourceLevels.Length];
+        for (var code = 0; code < sourceLevels.Length; code++) nearestTargetCode[code] = NearestCode(targetLevels, sourceLevels[code]);
         for (var row = 0; row < record.Rows; row++)
             for (var group = 0; group < groups; group++)
             {
                 var agreement = 0f;
-                var fourBitEnergy = 0f;
+                var targetEnergy = 0f;
                 for (var i = 0; i < GroupSize; i++)
                 {
-                    var column = group * GroupSize + i;
-                    var twoBitCode = source[(row * record.Cols + column) / 4] >> (column % 4 * 2) & 3;
-                    var fourBitCode = nearest[twoBitCode];
-                    var packedAt = (row * record.Cols + column) / 2;
-                    destination[packedAt] |= (byte)(fourBitCode << (column % 2 * 4));
-                    agreement += twoBitLevels[twoBitCode] * fourBitLevels[fourBitCode];
-                    fourBitEnergy += fourBitLevels[fourBitCode] * fourBitLevels[fourBitCode];
+                    var element = row * record.Cols + group * GroupSize + i;
+                    var sourceCode = source[element * record.Bits / 8] >> (element * record.Bits % 8) & sourceMask;
+                    var targetCode = nearestTargetCode[sourceCode];
+                    destination[element * targetBits / 8] |= (byte)(targetCode << (element * targetBits % 8));
+                    agreement += sourceLevels[sourceCode] * targetLevels[targetCode];
+                    targetEnergy += targetLevels[targetCode] * targetLevels[targetCode];
                 }
                 var normAt = (row * groups + group) * 2;
-                var twoBitNorm = (float)BinaryPrimitives.ReadHalfLittleEndian(sourceNorms[normAt..]);
-                BinaryPrimitives.WriteHalfLittleEndian(destinationNorms[normAt..], (Half)(twoBitNorm * agreement / fourBitEnergy));
+                var sourceNorm = (float)BinaryPrimitives.ReadHalfLittleEndian(sourceNorms[normAt..]);
+                BinaryPrimitives.WriteHalfLittleEndian(destinationNorms[normAt..], (Half)(sourceNorm * agreement / targetEnergy));
             }
     }
 
-    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits() => ShippedModelWithTwoBitMatricesAtFourBits(_ => true);
+    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits() => ShippedModelWithMatricesAtTheOtherWidth((_, record) => record.Bits == 2);
 
-    static byte[] ShippedModelWithTwoBitMatricesAtFourBits(Func<int, bool> widenRecord)
+    static byte[] ShippedModelWithMatricesAtTheOtherWidth(Func<int, TensorRecord, bool> flipRecord)
     {
         var shipped = ShippedModelBytes();
         var count = TensorCount(shipped);
-        var nearest = NearestFourBitCodeForEachTwoBitCode(shipped);
         var firstData = ReadRecord(shipped, 0).Offset;
         long size = firstData;
         for (var i = 0; i < count; i++)
         {
             var record = ReadRecord(shipped, i);
-            size += (record.Dtype == CqDtype && record.Bits == 2 && widenRecord(i) ? record.Bytes + record.Rows * record.Cols / 4 : record.Bytes) + 63 & ~63L;
+            var flip = record.Dtype == CqDtype && flipRecord(i, record);
+            size += (flip ? CqPayloadBytes(record, OtherWidth(record.Bits)) : record.Bytes) + 63 & ~63L;
         }
-        var widened = new byte[size];
-        shipped.AsSpan(0, (int)firstData).CopyTo(widened);
+        var rewritten = new byte[size];
+        shipped.AsSpan(0, (int)firstData).CopyTo(rewritten);
         var cursor = firstData;
         for (var i = 0; i < count; i++)
         {
             var record = ReadRecord(shipped, i);
-            var reencode = record.Dtype == CqDtype && record.Bits == 2 && widenRecord(i);
-            var bytes = reencode ? record.Bytes + record.Rows * record.Cols / 4 : record.Bytes;
-            var destination = widened.AsSpan((int)cursor, (int)bytes);
-            if (reencode) ReencodeTwoBitMatrixAtFourBits(shipped, record, nearest, destination);
+            var flip = record.Dtype == CqDtype && flipRecord(i, record);
+            var targetBits = OtherWidth(record.Bits);
+            var bytes = flip ? CqPayloadBytes(record, targetBits) : record.Bytes;
+            var destination = rewritten.AsSpan((int)cursor, (int)bytes);
+            if (flip) ReencodeMatrix(shipped, record, targetBits, destination);
             else shipped.AsSpan((int)record.Offset, (int)record.Bytes).CopyTo(destination);
-            BinaryPrimitives.WriteUInt64LittleEndian(widened.AsSpan(record.At + 20), (ulong)cursor);
-            BinaryPrimitives.WriteUInt64LittleEndian(widened.AsSpan(record.At + 28), (ulong)bytes);
-            if (reencode) BinaryPrimitives.WriteUInt32LittleEndian(widened.AsSpan(record.At + 40), 4);
+            BinaryPrimitives.WriteUInt64LittleEndian(rewritten.AsSpan(record.At + 20), (ulong)cursor);
+            BinaryPrimitives.WriteUInt64LittleEndian(rewritten.AsSpan(record.At + 28), (ulong)bytes);
+            if (flip) BinaryPrimitives.WriteUInt32LittleEndian(rewritten.AsSpan(record.At + 40), (uint)targetBits);
             cursor += bytes + 63 & ~63L;
         }
-        return widened;
+        return rewritten;
     }
 
     static FunctionCall OnlyCall(Model model, string query)
@@ -147,7 +151,7 @@ public sealed class ProjectionWidthTests
     [Fact]
     public void MixedProjectionWidthsAreRejectedWithBothWidthsNamed()
     {
-        var archive = ShippedModelWithTwoBitMatricesAtFourBits(record => record == FirstQueryProjection);
+        var archive = ShippedModelWithMatricesAtTheOtherWidth((index, _) => index == FirstQueryProjection);
         Assert.Equal(4, ReadRecord(archive, FirstQueryProjection).Bits);
         Assert.Equal(2, ReadRecord(archive, FirstQueryProjection + 1).Bits);
         var error = Assert.Throws<NotSupportedException>(() => Model.FromBytes(archive));
@@ -168,12 +172,23 @@ public sealed class ProjectionWidthTests
     }
 
     [Fact]
+    public void AFourBitPayloadStillTaggedTwoBitIsRejectedAsCorrupt()
+    {
+        var archive = ShippedModelWithMatricesAtTheOtherWidth((index, _) => index == FirstQueryProjection);
+        var queryProjection = ReadRecord(archive, FirstQueryProjection);
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(queryProjection.At + 40), 2);
+        var error = Assert.Throws<InvalidDataException>(() => Model.FromBytes(archive));
+        Assert.Contains($"tensor {FirstQueryProjection} declares {queryProjection.Bytes} bytes", error.Message);
+    }
+
+    [Fact]
     public void ATwoBitHyperConnectionMatrixIsRejectedByName()
     {
-        var archive = ShippedModelBytes();
+        var shipped = ShippedModelBytes();
         var hyperPre = 1;
-        while (ReadRecord(archive, hyperPre).Dtype != CqDtype || ReadRecord(archive, hyperPre).Bits != 4) hyperPre++;
-        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(ReadRecord(archive, hyperPre).At + 40), 2);
+        while (ReadRecord(shipped, hyperPre).Dtype != CqDtype || ReadRecord(shipped, hyperPre).Bits != 4) hyperPre++;
+        var archive = ShippedModelWithMatricesAtTheOtherWidth((index, _) => index == hyperPre);
+        Assert.Equal(2, ReadRecord(archive, hyperPre).Bits);
         var error = Assert.Throws<NotSupportedException>(() => Model.FromBytes(archive));
         Assert.Contains("unsupported mHC pre width: found 2-bit", error.Message);
     }

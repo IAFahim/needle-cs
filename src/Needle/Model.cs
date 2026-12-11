@@ -276,8 +276,8 @@ internal unsafe struct Reader
         if (cols % Needle.Cq.GroupSize != 0 || record->Group != Needle.Cq.GroupSize) throw new InvalidDataException("CQ group of 128 expected");
         var payload = (ulong)rows * ((ulong)cols / 8 * record->Bits + (ulong)cols / Needle.Cq.GroupSize * 2);
         Require(record, payload, 1);
-        if (record->Bytes < payload)
-            throw Model.Malformed($"corrupt .cact archive: tensor {record - first} declares {record->Bytes} bytes, fewer than the {payload} its {rows}x{cols} {record->Bits}-bit CQ payload needs");
+        if (record->Bytes != payload)
+            throw Model.Malformed($"corrupt .cact archive: tensor {record - first} declares {record->Bytes} bytes, but a {rows}x{cols} {record->Bits}-bit CQ payload is {payload} bytes");
         var indices = map + record->Offset;
         var norms = (ushort*)(indices + (long)rows * cols * record->Bits / 8);
         return new Needle.Cq(indices, norms, record->Bits == 2 ? book2 : book4, rows, cols, (int)record->Bits);
