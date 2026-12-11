@@ -117,7 +117,7 @@ public sealed class BatchedHostTests
     public void BatchedBurstsPublishInOrderAndBeatLegacySingles()
     {
         const int threads = 4;
-        var queries = BenchPrompts.Game;
+        var queries = Array.ConvertAll(BenchPrompts.Game, query => query == "give Lyra 3 potions" ? "move to 300, 80" : query);
         double batchedMs, legacyMs;
         using (var batched = new NeedleHost())
         {

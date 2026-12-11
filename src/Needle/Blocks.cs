@@ -1387,7 +1387,7 @@ internal static unsafe class HadamardMlp
                 Avx.Multiply(Avx.LoadVector256(d2 + i), condition),
                 Gather(source, permutation + i),
                 Avx.LoadVector256(b2 + i));
-            Avx.Store(destination + i, Avx.Multiply(v, Ops.FastSigmoid(v)));
+            Avx.Store(destination + i, Avx.Multiply(v, Ops.Sigmoid(v)));
         }
 #endif
     }
