@@ -533,6 +533,74 @@ public sealed unsafe class NeonTests
     }
 
     [Theory]
+    [InlineData(2, 127)]
+    [InlineData(2, 0)]
+    [InlineData(4, 127)]
+    [InlineData(4, 0)]
+    public void PrefillTilesHoldExtremeCodebookBytesAndActivations(int bits, int codebookByte)
+    {
+        if (!Simd.UseNeon) return;
+        const int rows = 9;
+        const int cols = 768;
+        const int tokens = 71;
+        var tokenValues = new[] { -128, 127, -127, 126, 0 };
+        var w = MakeWeights(rows, cols, bits, 90 + bits + codebookByte);
+        for (var i = 0; i < 32; i++) w.Book->Bytes[i] = (byte)codebookByte;
+        var groups = cols / Cq.GroupSize;
+        var stride = (groups + 7) & ~7;
+        var values = (sbyte*)Marshal.AllocHGlobal(tokens * cols);
+        var scales = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var offsets = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        for (var t = 0; t < tokens; t++)
+        {
+            var value = tokenValues[t % tokenValues.Length];
+            for (var i = 0; i < cols; i++) values[t * cols + i] = (sbyte)value;
+            for (var g = 0; g < stride; g++)
+            {
+                scales[t * stride + g] = g < groups ? 0.01f : 0f;
+                offsets[t * stride + g] = g < groups ? Codebook.Bias * value * Cq.GroupSize : 0f;
+            }
+        }
+        var activations = new Activations(values, scales, offsets, cols);
+        var expected = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        var actual = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        Scalar.MatMulRows(w, activations, tokens, expected, rows, 0, rows);
+        Neon.MatMulRows(w, activations, tokens, actual, rows, 0, rows);
+        for (var t = 0; t < tokens; t++)
+            AssertMatMulClose(actual + t * rows, expected + t * rows, rows, $"PrefillExtreme{bits} byte {codebookByte} token {t}");
+        foreach (var pointer in new[] { (nint)values, (nint)scales, (nint)offsets, (nint)expected, (nint)actual }) Marshal.FreeHGlobal(pointer);
+        FreeWeights(w);
+    }
+
+    [Theory]
+    [InlineData(2, 9, 768, 64)]
+    [InlineData(2, 6, 384, 71)]
+    [InlineData(4, 5, 768, 66)]
+    [InlineData(4, 11, 256, 133)]
+    public void ManyTokenMatMulMatchesScalar(int bits, int rows, int cols, int tokens)
+    {
+        if (!Simd.UseNeon) return;
+        var w = MakeWeights(rows, cols, bits, rows * 29 + cols + bits + tokens);
+        var groups = cols / Cq.GroupSize;
+        var stride = (groups + 7) & ~7;
+        var x = (float*)Marshal.AllocHGlobal(tokens * cols * 4);
+        Fill(x, tokens * cols, rows * 4000 + tokens * 13 + bits);
+        var values = (sbyte*)Marshal.AllocHGlobal(tokens * cols);
+        var scales = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var offsets = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var activations = new Activations(values, scales, offsets, cols);
+        Quant.Prepare(x, tokens, cols, bits, activations);
+        var expected = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        var actual = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        Scalar.MatMulRows(w, activations, tokens, expected, rows, 0, rows);
+        Neon.MatMulRows(w, activations, tokens, actual, rows, 0, rows);
+        for (var t = 0; t < tokens; t++)
+            AssertMatMulClose(actual + t * rows, expected + t * rows, rows, $"ManyTokens{bits} {rows}x{cols}x{tokens} token {t}");
+        foreach (var pointer in new[] { (nint)x, (nint)values, (nint)scales, (nint)offsets, (nint)expected, (nint)actual }) Marshal.FreeHGlobal(pointer);
+        FreeWeights(w);
+    }
+
+    [Theory]
     [InlineData(2, 9, 768, 1, 0, 9)]
     [InlineData(2, 9, 768, 1, 2, 6)]
     [InlineData(2, 9, 768, 4, 1, 8)]

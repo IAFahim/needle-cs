@@ -57,6 +57,7 @@ internal readonly struct NeonFourBits : INeonBits
 internal static unsafe class NeonGemv
 {
     static readonly bool UseDotProduct = Dp.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NODP") == null;
+    const int BiasTokens = 64;
 
     public static void MatMulRows(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd)
     {
@@ -104,14 +105,14 @@ internal static unsafe class NeonGemv
         return centered;
     }
 
-    static void BiasDots(sbyte* values, int groups, int* biasDots)
+    static void BiasDots(sbyte* values, int groups, int* biasDots, int step)
     {
         for (var g = 0; g < groups; g++)
         {
             var x = values + g * Cq.GroupSize;
             var sums = AdvSimd.AddPairwiseWidening(AdvSimd.LoadVector128(x));
             for (var k = 16; k < Cq.GroupSize; k += 16) sums = AdvSimd.AddPairwiseWideningAndAdd(sums, AdvSimd.LoadVector128(x + k));
-            biasDots[g] = Codebook.Bias * AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar();
+            biasDots[g * step] = Codebook.Bias * AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar();
         }
     }
 
@@ -126,6 +127,20 @@ internal static unsafe class NeonGemv
         sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, first.GetLower(), firstValues.GetLower());
         sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, second, secondValues);
         return AdvSimd.MultiplyWideningLowerAndAdd(sum, second.GetLower(), secondValues.GetLower());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<int> ShortAdd(Vector128<int> sum, Vector128<sbyte> first, Vector128<sbyte> second, sbyte* x) =>
+        AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(first, AdvSimd.LoadVector128(x), second, AdvSimd.LoadVector128(x + 32)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ShortPair(Vector128<sbyte> first0, Vector128<sbyte> second0, Vector128<sbyte> first1, Vector128<sbyte> second1, sbyte* x,
+        ref Vector128<int> sum0, ref Vector128<int> sum1)
+    {
+        var firstValues = AdvSimd.LoadVector128(x);
+        var secondValues = AdvSimd.LoadVector128(x + 32);
+        sum0 = AdvSimd.AddPairwiseWideningAndAdd(sum0, ShortDot(first0, firstValues, second0, secondValues));
+        sum1 = AdvSimd.AddPairwiseWideningAndAdd(sum1, ShortDot(first1, firstValues, second1, secondValues));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -221,13 +236,15 @@ internal static unsafe class NeonGemv
     static Vector128<int> Sums(Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3) =>
         AdvSimd.Arm64.AddPairwise(AdvSimd.Arm64.AddPairwise(s0, s1), AdvSimd.Arm64.AddPairwise(s2, s3));
 
-    // Lane i of the result is the total of lane-vector si: four exact integer sums, one per input.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Vector128<float> Totals(Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3) =>
-        AdvSimd.ConvertToSingle(Sums(s0, s1, s2, s3));
+    static Vector128<float> Totals<TDot>(Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3, int* biasQuads)
+        where TDot : struct, INeonDot =>
+        AdvSimd.ConvertToSingle(typeof(TDot) == typeof(WideningNeonDot)
+            ? AdvSimd.Add(Sums(s0, s1, s2, s3), AdvSimd.LoadVector128(biasQuads))
+            : Sums(s0, s1, s2, s3));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static float Total(Vector128<int> s) => AdvSimd.Arm64.AddAcross(s).ToScalar();
+    static int Total(Vector128<int> s) => AdvSimd.Arm64.AddAcross(s).ToScalar();
 
     // Transposes four rows of per-group factors (row r at source + r * stride) into group-major quads.
     static void Interleave4(float* source, int stride, float* destination)
@@ -322,34 +339,58 @@ internal static unsafe class NeonGemv
         var quads = stackalloc float[stride * 8];
         new Span<float>(rowFactors, stride * 4).Clear();
         var t = MakeTables(w);
+        var rowTables = typeof(TDot) == typeof(WideningNeonDot) ? Center(t) : t;
+        var biasDots = stackalloc int[stride * 2];
         var full = tokens & ~3;
-        if (full > 0)
+        if (typeof(TDot) == typeof(WideningNeonDot)) CenteredTiles<TBits>(w, a, full, y, ldy, rowStart, rowEnd, rowFactors, scaled, quads, rowTables);
+        else if (full > 0)
         {
             var n = rowStart;
             for (; n + 2 <= rowEnd; n += 2)
                 for (var token = 0; token < full; token += 4)
-                    Pair<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t);
+                    Pair<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t, null);
             for (; n < rowEnd; n++)
                 for (var token = 0; token < full; token += 4)
-                    Tile<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t);
+                    Tile<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t, null);
         }
         if (typeof(TDot) == typeof(WideningNeonDot) && tokens - full >= 2)
         {
+            BiasDots(a.Values + (long)full * a.Cols, w.Groups, biasDots, 1);
+            BiasDots(a.Values + (long)(full + 1) * a.Cols, w.Groups, biasDots + stride, 1);
             for (var n = rowStart; n < rowEnd; n++)
-                Tile2<TBits>(w, n, a, full, rowFactors, scaled, y + (long)full * ldy + n, ldy, t);
+                Tile2<TBits>(w, n, a, full, rowFactors, scaled, y + (long)full * ldy + n, ldy, rowTables, biasDots);
             full += 2;
         }
-        var rowTables = typeof(TDot) == typeof(WideningNeonDot) ? Center(t) : t;
-        var biasDots = stackalloc int[stride];
         for (var token = full; token < tokens; token++)
         {
             var yToken = y + (long)token * ldy;
-            if (typeof(TDot) == typeof(WideningNeonDot)) BiasDots(a.Values + (long)token * a.Cols, w.Groups, biasDots);
+            if (typeof(TDot) == typeof(WideningNeonDot)) BiasDots(a.Values + (long)token * a.Cols, w.Groups, biasDots, 1);
             var n = rowStart;
             for (; n + 4 <= rowEnd; n += 4)
                 Block<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, yToken + n, rowTables, biasDots);
             for (; n < rowEnd; n++)
                 yToken[n] = Single<TDot, TBits>(w, n, a, token, rowFactors, scaled, rowTables, biasDots);
+        }
+    }
+
+    static void CenteredTiles<TBits>(in Cq w, in Activations a, int full, float* y, int ldy, int rowStart, int rowEnd,
+        float* rowFactors, float* scaled, float* quads, in Tables centered)
+        where TBits : struct, INeonBits
+    {
+        var stride = a.Stride;
+        var tileBias = stackalloc int[stride * Math.Min(full, BiasTokens)];
+        for (var first = 0; first < full; first += BiasTokens)
+        {
+            var last = Math.Min(full, first + BiasTokens);
+            for (var token = first; token < last; token++)
+                BiasDots(a.Values + (long)token * a.Cols, w.Groups, tileBias + ((token - first) & ~3) * stride + ((token - first) & 3), 4);
+            var n = rowStart;
+            for (; n + 2 <= rowEnd; n += 2)
+                for (var token = first; token < last; token += 4)
+                    Pair<WideningNeonDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, centered, tileBias + (token - first) * stride);
+            for (; n < rowEnd; n++)
+                for (var token = first; token < last; token += 4)
+                    Tile<WideningNeonDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, centered, tileBias + (token - first) * stride);
         }
     }
 
@@ -423,7 +464,7 @@ internal static unsafe class NeonGemv
     }
 
     // Two rows by four tokens: the prefill tile. Each decoded weight vector feeds four tokens.
-    static void Pair<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, int ldy, in Tables t)
+    static void Pair<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, int ldy, in Tables t, int* biasQuads)
         where TDot : struct, INeonDot
         where TBits : struct, INeonBits
     {
@@ -477,10 +518,18 @@ internal static unsafe class NeonGemv
                     var hi0 = AdvSimd.ShiftRightLogical(a0, 4);
                     var hi1 = AdvSimd.ShiftRightLogical(a1, 4);
                     var c = col + half * 16;
-                    Quad<TDot>(Look(t.First, lo0), Look(t.First, lo1), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
-                    Quad<TDot>(Look(t.Second, lo0), Look(t.Second, lo1), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
-                    Quad<TDot>(Look(t.First, hi0), Look(t.First, hi1), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
-                    Quad<TDot>(Look(t.Second, hi0), Look(t.Second, hi1), v0 + c + 96, v1 + c + 96, v2 + c + 96, v3 + c + 96, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    if (typeof(TDot) == typeof(WideningNeonDot))
+                    {
+                        ShortQuad(Look(t.First, lo0), Look(t.Second, lo0), Look(t.First, lo1), Look(t.Second, lo1), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        ShortQuad(Look(t.First, hi0), Look(t.Second, hi0), Look(t.First, hi1), Look(t.Second, hi1), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    }
+                    else
+                    {
+                        Quad<TDot>(Look(t.First, lo0), Look(t.First, lo1), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        Quad<TDot>(Look(t.Second, lo0), Look(t.Second, lo1), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        Quad<TDot>(Look(t.First, hi0), Look(t.First, hi1), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        Quad<TDot>(Look(t.Second, hi0), Look(t.Second, hi1), v0 + c + 96, v1 + c + 96, v2 + c + 96, v3 + c + 96, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    }
                 }
             }
             else
@@ -490,12 +539,21 @@ internal static unsafe class NeonGemv
                     var a0 = AdvSimd.LoadVector128(r0 + offset + q * 16);
                     var a1 = AdvSimd.LoadVector128(r1 + offset + q * 16);
                     var c = col + (q >> 1) * 64 + (q & 1) * 16;
-                    Quad<TDot>(Look(t.First, AdvSimd.And(a0, t.Nibble)), Look(t.First, AdvSimd.And(a1, t.Nibble)), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
-                    Quad<TDot>(Look(t.First, AdvSimd.ShiftRightLogical(a0, 4)), Look(t.First, AdvSimd.ShiftRightLogical(a1, 4)), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    if (typeof(TDot) == typeof(WideningNeonDot))
+                    {
+                        ShortQuad(Look(t.First, AdvSimd.And(a0, t.Nibble)), Look(t.First, AdvSimd.ShiftRightLogical(a0, 4)),
+                            Look(t.First, AdvSimd.And(a1, t.Nibble)), Look(t.First, AdvSimd.ShiftRightLogical(a1, 4)),
+                            v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    }
+                    else
+                    {
+                        Quad<TDot>(Look(t.First, AdvSimd.And(a0, t.Nibble)), Look(t.First, AdvSimd.And(a1, t.Nibble)), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        Quad<TDot>(Look(t.First, AdvSimd.ShiftRightLogical(a0, 4)), Look(t.First, AdvSimd.ShiftRightLogical(a1, 4)), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                    }
                 }
             }
-            acc0 = AdvSimd.Add(acc0, AdvSimd.Multiply(Totals(s00, s01, s02, s03), AdvSimd.LoadVector128(quads + g * 4)));
-            acc1 = AdvSimd.Add(acc1, AdvSimd.Multiply(Totals(s10, s11, s12, s13), AdvSimd.LoadVector128(quads + 4 * stride + g * 4)));
+            acc0 = AdvSimd.Add(acc0, AdvSimd.Multiply(Totals<TDot>(s00, s01, s02, s03, biasQuads + g * 4), AdvSimd.LoadVector128(quads + g * 4)));
+            acc1 = AdvSimd.Add(acc1, AdvSimd.Multiply(Totals<TDot>(s10, s11, s12, s13, biasQuads + g * 4), AdvSimd.LoadVector128(quads + 4 * stride + g * 4)));
         }
         var out0 = AdvSimd.Subtract(acc0, bias0);
         var out1 = AdvSimd.Subtract(acc1, bias1);
@@ -529,7 +587,19 @@ internal static unsafe class NeonGemv
         s13 = TDot.Dot(s13, w1, a3);
     }
 
-    static void Tile2<TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* y, int ldy, in Tables t)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ShortQuad(Vector128<sbyte> first0, Vector128<sbyte> second0, Vector128<sbyte> first1, Vector128<sbyte> second1,
+        sbyte* x0, sbyte* x1, sbyte* x2, sbyte* x3,
+        ref Vector128<int> s00, ref Vector128<int> s01, ref Vector128<int> s02, ref Vector128<int> s03,
+        ref Vector128<int> s10, ref Vector128<int> s11, ref Vector128<int> s12, ref Vector128<int> s13)
+    {
+        ShortPair(first0, second0, first1, second1, x0, ref s00, ref s10);
+        ShortPair(first0, second0, first1, second1, x1, ref s01, ref s11);
+        ShortPair(first0, second0, first1, second1, x2, ref s02, ref s12);
+        ShortPair(first0, second0, first1, second1, x3, ref s03, ref s13);
+    }
+
+    static void Tile2<TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* y, int ldy, in Tables centered, int* biasDots)
         where TBits : struct, INeonBits
     {
         var groups = w.Groups;
@@ -558,12 +628,16 @@ internal static unsafe class NeonGemv
                 for (var half = 0; half < 32; half += 16)
                 {
                     var indices = AdvSimd.LoadVector128(source + half);
-                    var low = AdvSimd.And(indices, t.Nibble);
+                    var low = AdvSimd.And(indices, centered.Nibble);
                     var high = AdvSimd.ShiftRightLogical(indices, 4);
-                    Dot2(Look(t.First, low), x0 + half, x1 + half, ref sum0, ref sum1);
-                    Dot2(Look(t.Second, low), x0 + half + 32, x1 + half + 32, ref sum0, ref sum1);
-                    Dot2(Look(t.First, high), x0 + half + 64, x1 + half + 64, ref sum0, ref sum1);
-                    Dot2(Look(t.Second, high), x0 + half + 96, x1 + half + 96, ref sum0, ref sum1);
+                    var first = Look(centered.First, low);
+                    var second = Look(centered.Second, low);
+                    sum0 = ShortAdd(sum0, first, second, x0 + half);
+                    sum1 = ShortAdd(sum1, first, second, x1 + half);
+                    first = Look(centered.First, high);
+                    second = Look(centered.Second, high);
+                    sum0 = ShortAdd(sum0, first, second, x0 + half + 64);
+                    sum1 = ShortAdd(sum1, first, second, x1 + half + 64);
                 }
             }
             else
@@ -572,26 +646,21 @@ internal static unsafe class NeonGemv
                 {
                     var indices = AdvSimd.LoadVector128(source + q * 16);
                     var column = (q >> 1) * 64 + (q & 1) * 16;
-                    Dot2(Look(t.First, AdvSimd.And(indices, t.Nibble)), x0 + column, x1 + column, ref sum0, ref sum1);
-                    Dot2(Look(t.First, AdvSimd.ShiftRightLogical(indices, 4)), x0 + column + 32, x1 + column + 32, ref sum0, ref sum1);
+                    var first = Look(centered.First, AdvSimd.And(indices, centered.Nibble));
+                    var second = Look(centered.First, AdvSimd.ShiftRightLogical(indices, 4));
+                    sum0 = ShortAdd(sum0, first, second, x0 + column);
+                    sum1 = ShortAdd(sum1, first, second, x1 + column);
                 }
             }
-            acc0 += Total(sum0) * scaled[g];
-            acc1 += Total(sum1) * scaled1[g];
+            acc0 += (Total(sum0) + biasDots[g]) * scaled[g];
+            acc1 += (Total(sum1) + biasDots[stride + g]) * scaled1[g];
         }
         y[0] = acc0 - bias0;
         y[ldy] = acc1 - bias1;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void Dot2(Vector128<sbyte> weights, sbyte* x0, sbyte* x1, ref Vector128<int> sum0, ref Vector128<int> sum1)
-    {
-        sum0 = WideningNeonDot.Dot(sum0, weights, AdvSimd.LoadVector128(x0));
-        sum1 = WideningNeonDot.Dot(sum1, weights, AdvSimd.LoadVector128(x1));
-    }
-
     // One row by four tokens: the odd row left over by the prefill pairs.
-    static void Tile<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, int ldy, in Tables t)
+    static void Tile<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, int ldy, in Tables t, int* biasQuads)
         where TDot : struct, INeonDot
         where TBits : struct, INeonBits
     {
@@ -629,10 +698,18 @@ internal static unsafe class NeonGemv
                     var lo = AdvSimd.And(source, t.Nibble);
                     var hi = AdvSimd.ShiftRightLogical(source, 4);
                     var c = col + half * 16;
-                    Four<TDot>(Look(t.First, lo), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
-                    Four<TDot>(Look(t.Second, lo), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s0, ref s1, ref s2, ref s3);
-                    Four<TDot>(Look(t.First, hi), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s0, ref s1, ref s2, ref s3);
-                    Four<TDot>(Look(t.Second, hi), v0 + c + 96, v1 + c + 96, v2 + c + 96, v3 + c + 96, ref s0, ref s1, ref s2, ref s3);
+                    if (typeof(TDot) == typeof(WideningNeonDot))
+                    {
+                        ShortFour(Look(t.First, lo), Look(t.Second, lo), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
+                        ShortFour(Look(t.First, hi), Look(t.Second, hi), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s0, ref s1, ref s2, ref s3);
+                    }
+                    else
+                    {
+                        Four<TDot>(Look(t.First, lo), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
+                        Four<TDot>(Look(t.Second, lo), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s0, ref s1, ref s2, ref s3);
+                        Four<TDot>(Look(t.First, hi), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s0, ref s1, ref s2, ref s3);
+                        Four<TDot>(Look(t.Second, hi), v0 + c + 96, v1 + c + 96, v2 + c + 96, v3 + c + 96, ref s0, ref s1, ref s2, ref s3);
+                    }
                 }
             }
             else
@@ -641,11 +718,18 @@ internal static unsafe class NeonGemv
                 {
                     var source = AdvSimd.LoadVector128(packed + offset + q * 16);
                     var c = col + (q >> 1) * 64 + (q & 1) * 16;
-                    Four<TDot>(Look(t.First, AdvSimd.And(source, t.Nibble)), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
-                    Four<TDot>(Look(t.First, AdvSimd.ShiftRightLogical(source, 4)), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s0, ref s1, ref s2, ref s3);
+                    if (typeof(TDot) == typeof(WideningNeonDot))
+                    {
+                        ShortFour(Look(t.First, AdvSimd.And(source, t.Nibble)), Look(t.First, AdvSimd.ShiftRightLogical(source, 4)), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
+                    }
+                    else
+                    {
+                        Four<TDot>(Look(t.First, AdvSimd.And(source, t.Nibble)), v0 + c, v1 + c, v2 + c, v3 + c, ref s0, ref s1, ref s2, ref s3);
+                        Four<TDot>(Look(t.First, AdvSimd.ShiftRightLogical(source, 4)), v0 + c + 32, v1 + c + 32, v2 + c + 32, v3 + c + 32, ref s0, ref s1, ref s2, ref s3);
+                    }
                 }
             }
-            acc = AdvSimd.Add(acc, AdvSimd.Multiply(Totals(s0, s1, s2, s3), AdvSimd.LoadVector128(quads + g * 4)));
+            acc = AdvSimd.Add(acc, AdvSimd.Multiply(Totals<TDot>(s0, s1, s2, s3, biasQuads + g * 4), AdvSimd.LoadVector128(quads + g * 4)));
         }
         var result = AdvSimd.Subtract(acc, bias);
         y[0] = result.GetElement(0);
@@ -663,6 +747,16 @@ internal static unsafe class NeonGemv
         s1 = TDot.Dot(s1, weights, AdvSimd.LoadVector128(x1));
         s2 = TDot.Dot(s2, weights, AdvSimd.LoadVector128(x2));
         s3 = TDot.Dot(s3, weights, AdvSimd.LoadVector128(x3));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ShortFour(Vector128<sbyte> first, Vector128<sbyte> second, sbyte* x0, sbyte* x1, sbyte* x2, sbyte* x3,
+        ref Vector128<int> s0, ref Vector128<int> s1, ref Vector128<int> s2, ref Vector128<int> s3)
+    {
+        s0 = ShortAdd(s0, first, second, x0);
+        s1 = ShortAdd(s1, first, second, x1);
+        s2 = ShortAdd(s2, first, second, x2);
+        s3 = ShortAdd(s3, first, second, x3);
     }
 }
 #endif
