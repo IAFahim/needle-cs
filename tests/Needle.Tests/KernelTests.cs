@@ -140,6 +140,62 @@ public sealed unsafe class AttentionTileTests
             Check(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, capture, expectedOutput, expectedProbabilities, actualScores, actualOutput, actualProbabilities, 2);
     }
 
+    [Theory]
+    [InlineData(2, 6, 0, 45, true, false)]
+    [InlineData(2, 6, 13, 32, false, true)]
+    [InlineData(2, 3, 5, 40, true, true)]
+    [InlineData(2, 5, 41, 4, false, false)]
+    [InlineData(2, 2, 0, 17, true, false)]
+    [InlineData(8, 1, 20, 25, false, true)]
+    [InlineData(1, 6, 0, 1, true, false)]
+    public void VnniTileMatchesAvx2BitForBit(int kvHeads, int heads, int first, int count, bool capture, bool partial)
+    {
+        if (!System.Runtime.Intrinsics.X86.AvxVnni.IsSupported) return;
+        var random = new Random(kvHeads * 1000 + heads * 100 + first + count);
+        var queries = stackalloc sbyte[heads * 48];
+        var queryScales = stackalloc float[heads];
+        var keys = stackalloc sbyte[Positions * kvHeads * 48];
+        var values = stackalloc sbyte[Positions * kvHeads * 64];
+        var keyScales = stackalloc float[Positions * kvHeads];
+        var valueScales = stackalloc float[Positions * kvHeads];
+        for (var i = 0; i < heads * 48; i++) queries[i] = (sbyte)random.Next(-128, 128);
+        for (var i = 0; i < Positions * kvHeads * 48; i++) keys[i] = (sbyte)random.Next(-128, 128);
+        for (var i = 0; i < Positions * kvHeads * 64; i++) values[i] = (sbyte)random.Next(-128, 128);
+        for (var i = 0; i < heads; i++) queryScales[i] = 0.4f + 0.1f * i;
+        for (var i = 0; i < Positions * kvHeads; i++)
+        {
+            keyScales[i] = 0.0004f * (1 + random.Next(4));
+            valueScales[i] = 0.003f * (1 + random.Next(4));
+        }
+        var kv = kvHeads - 1;
+        var avx2Scores = stackalloc float[Attention.ScoreFloats(count)];
+        var avx2Output = stackalloc float[Attention.PartialFloats];
+        var avx2Probabilities = stackalloc float[heads * Positions];
+        var avx2 = Tile(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, avx2Scores, avx2Output, capture ? avx2Probabilities : null);
+        var vnniScores = stackalloc float[Attention.ScoreFloats(count)];
+        var vnniOutput = stackalloc float[Attention.PartialFloats];
+        var vnniProbabilities = stackalloc float[heads * Positions];
+        var vnni = Tile(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, vnniScores, vnniOutput, capture ? vnniProbabilities : null);
+        if (partial)
+        {
+            avx2.Peaks = avx2Output + Attention.MaxTileHeads * 64;
+            avx2.Sums = avx2.Peaks + 8;
+            vnni.Peaks = vnniOutput + Attention.MaxTileHeads * 64;
+            vnni.Sums = vnni.Peaks + 8;
+        }
+        Attention.GroupAvx2(avx2);
+        Attention.GroupVnni(vnni);
+        for (var i = 0; i < heads * 64; i++)
+            Assert.True(BitConverter.SingleToInt32Bits(avx2Output[i]) == BitConverter.SingleToInt32Bits(vnniOutput[i]), $"output {i}: GroupVnni {vnniOutput[i]} vs GroupAvx2 {avx2Output[i]}");
+        for (var h = 0; partial && h < heads; h++)
+        {
+            Assert.Equal(BitConverter.SingleToInt32Bits(avx2.Peaks[h]), BitConverter.SingleToInt32Bits(vnni.Peaks[h]));
+            Assert.Equal(BitConverter.SingleToInt32Bits(avx2.Sums[h]), BitConverter.SingleToInt32Bits(vnni.Sums[h]));
+        }
+        for (var i = 0; capture && i < heads * Positions; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(avx2Probabilities[i]), BitConverter.SingleToInt32Bits(vnniProbabilities[i]));
+    }
+
 #if NEEDLE_SIMD
     [Theory]
     [InlineData(1)]
@@ -188,7 +244,7 @@ public sealed unsafe class AttentionTileTests
         else Attention.GroupVnni(tile);
         var peak = 0f;
         for (var i = 0; i < heads * 64; i++) peak = MathF.Max(peak, MathF.Abs(expectedOutput[i]));
-        var tolerance = variant != 1 && System.Runtime.Intrinsics.X86.AvxVnni.IsSupported ? 5e-4f : 2e-5f;
+        var tolerance = 2e-5f;
         for (var i = 0; i < heads * 64; i++) Assert.InRange(output[i] - expectedOutput[i], -tolerance * peak, tolerance * peak);
         if (!capture) return;
         for (var i = 0; i < heads * Positions; i++) Assert.InRange(probabilities[i] - expectedProbabilities[i], -1e-5f, 1e-5f);
@@ -257,7 +313,7 @@ public sealed unsafe class AttentionBatchTests
             };
             AttentionBatch.Run(pool, &batch, tokens);
         }
-        var tolerance = kvHeads < heads && System.Runtime.Intrinsics.X86.AvxVnni.IsSupported && Simd.Enabled ? 5e-4f : 3e-5f;
+        var tolerance = 3e-5f;
         for (var unit = 0; unit < tokens * heads; unit++)
         {
             var peak = 0f;
@@ -357,7 +413,7 @@ public sealed unsafe class AttentionBatchTests
         Attention.MergePartials(partials, pieces, heads, merged);
         var peak = 0f;
         for (var i = 0; i < heads * 64; i++) peak = MathF.Max(peak, MathF.Abs(whole[i]));
-        var tolerance = variant == 2 ? 5e-4f : 3e-5f;
+        var tolerance = 3e-5f;
         for (var i = 0; i < heads * 64; i++) Assert.InRange(merged[i] - whole[i], -tolerance * peak, tolerance * peak);
     }
 
