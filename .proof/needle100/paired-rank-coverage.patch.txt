@@ -1,0 +1,42 @@
+diff --git a/tools/diagnostics/whistle-beam-repeatability.sh b/tools/diagnostics/whistle-beam-repeatability.sh
+--- a/tools/diagnostics/whistle-beam-repeatability.sh
++++ b/tools/diagnostics/whistle-beam-repeatability.sh
+@@ -130,7 +130,7 @@
+     if [[ "$policy" != default ]]; then tail_reuse=(--no-build --no-restore); fi
+     tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 NEEDLE_BEAM_TAIL_CASE="$tail_case" dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
+     tail_cases="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$tail_log" | LC_ALL=C sort)"
+-    tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64}))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
++    tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64} [1-9][0-9]*))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
+       awk '$1=="cross" { print "0000 0", $0; next }
+            $1=="end" { print "9999 0", $0; next }
+            { print "1"$1, ($2=="logits"?1:$2=="top"?2:$2=="rank"?3:4), $0 }' |
+@@ -141,7 +141,7 @@
+         $3=="end" { end++; last=$4; next }
+         $4=="logits" { k=$3 FS $5; if (++logits[k] != 1) bad=1; l[$3]++; next }
+         $4=="top" { k=$3 FS $5; if (++top[k] != 1) bad=1; t[$3]++; next }
+-        $4=="rank" { r[$3]++; next }
++        $4=="rank" { r[$3]++; n[$3]=$6; next }
+         $4=="prune" { p[$3]++; next }
+         END {
+           if (cross!=1 || end!=1 || last<1 || last>128 || bad) exit 1
+@@ -149,7 +149,7 @@
+           for (k in top) if (logits[k]!=1) exit 1
+           for (i=0; i<last; i++) {
+             s=sprintf("%03d",i)
+-            if (l[s]<1 || l[s]>width || l[s]!=t[s] || r[s]!=1 || p[s]!=1) exit 1
++            if (l[s]<1 || l[s]>width || l[s]!=t[s] || r[s]!=1 || n[s]!=width*l[s] || p[s]!=1) exit 1
+           }
+           for (s in p) if (s+0>=last) exit 1
+           for (s in l) if (s+0>=last) exit 1
+diff --git a/tests/Needle.Tests/BeamTailReceipt.cs b/tests/Needle.Tests/BeamTailReceipt.cs
+--- a/tests/Needle.Tests/BeamTailReceipt.cs
++++ b/tests/Needle.Tests/BeamTailReceipt.cs
+@@ -53,7 +53,7 @@
+             bits[i * 3 + 1] = rows[i].Token;
+             bits[i * 3 + 2] = BitConverter.SingleToInt32Bits(rows[i].Score);
+         }
+-        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} rank {Hash<int>(bits)}");
++        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} rank {Hash<int>(bits)} {rows.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+     }
+ 
+     void Prune(int step, int kept, int finished, float bestFinished, float bestLive, ReadOnlySpan<int> winner, int stop)
