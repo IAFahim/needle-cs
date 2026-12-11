@@ -488,7 +488,7 @@ public readonly struct HostOptions
     public int RequestCapacity { get; init; }
     public int ReplyCapacity { get; init; }
     public bool StatelessQueries { get; init; }
-    public int MaxBatchSize { get; init; }          // Enables BatchedSession if >= 2 and Stateless
+    public int MaxBatchSize { get; init; }          // Untyped stateless host: 0 defaults to 16; 1 skips batching; 2–16 cap each drain
 }
 
 public sealed unsafe class NeedleHost : IDisposable
