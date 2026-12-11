@@ -1,0 +1,46 @@
+from pathlib import Path
+import hashlib,re,subprocess,sys
+d=Path(sys.argv[1])
+def make(rows, width,last,terminal, candidate):
+    h=hashlib.sha256(b'trace').hexdigest()
+    out=['NEEDLE_BEAM_TAIL cross '+ ' '.join([h]*4)]
+    for i,(parents,kept,stop) in enumerate(rows):
+        for j in range(parents):
+            k=hashlib.sha256(f'{i}/{j}'.encode()).hexdigest()
+            for kind in ('logits','top'): out.append(f'NEEDLE_BEAM_TAIL {i:03} {kind} {k} {h}')
+        out.append(f'NEEDLE_BEAM_TAIL {i:03} rank {h} {width*parents}')
+        out.append(f'NEEDLE_BEAM_TAIL {i:03} prune {h} {h}'+(f' {kept} {stop}' if candidate else ''))
+    out.append(f'NEEDLE_BEAM_TAIL end {last} {terminal}')
+    return '\n'.join(out)
+def gated(data,width,variant):
+    s=(d/(variant+'.sh')).read_text()
+    a=s.index('    tail_rows="$(sed')
+    b=s.index('    if [[ -z "$tail_rows"',a)
+    c=s.index('awk -v width=',b)
+    e=s.index(' ||\n',c)
+    script='set -eo pipefail\ntail_width=$1\ntail_log=$(cat)\n'+s[a:b]+s[c:e]+'\n'
+    return subprocess.run(['bash','-c',script,'replay',str(width)],input=data,text=True,check=False).returncode==0
+cases=(
+('eos',5,[(1,0,1)],1,1,True),
+('score-stop',6,[(1,6,0),(6,2,0),(2,1,2)],3,2,True),
+('legitimate-cutoff',5,[(1,1,0)]*128,128,0,True),
+('eos-at-cutoff',6,[(1,1,0)]*127+[(1,0,1)],128,1,True),
+('whole-tail-lost-and-end-early',6,[(1,6,0),(6,2,0)],2,2,False),
+('declared-cutoff-at-1',5,[(1,1,0)],1,0,False),
+('end-reason-conflicts-with-prune',5,[(1,0,1)],1,2,False),
+('intermediate-terminal-ignored',5,[(1,2,2),(2,0,1)],2,1,False),
+('last-score-stop-but-no-survivor',5,[(1,0,2)],1,2,False),
+('last-eos-with-survivor',5,[(1,1,1)],1,1,False),
+('lost-parent-pair-and-rank-count-rebased',6,[(1,6,0),(5,0,1)],2,1,False),
+('bogus-two-parents-on-first-step',5,[(2,0,1)],1,1,False),
+('kept-over-width',5,[(1,6,2)],1,2,False),
+('original-missing-step',5,[(1,0,1)],2,1,False),
+)
+score=[0,0]
+for label,width,rows,last,stop,expected in cases:
+    got=[gated(make(rows,width,last,stop,v=='candidate'),width,v) for v in ('baseline','candidate')]
+    for j,result in enumerate(got): score[j]+=result==expected
+    print(label,'baseline='+str(got[0]),'candidate='+str(got[1]),'valid='+str(expected))
+    assert got[1]==expected
+print(f'checks baseline {score[0]}/{len(cases)} candidate {score[1]}/{len(cases)}')
+assert score==[5,14]
