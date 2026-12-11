@@ -1,0 +1,34 @@
+w5 clean 1->1 
+w5 clean-red 1->1 
+w5 padded 1->1 
+w5 lookalikes 1->1 
+w5 bare 1->0 malformed_tail_row
+w5 crlf-extra 1->0 malformed_tail_row
+w5 tab-delimited 1->0 malformed_tail_row
+w5 truncated-cross 1->0 malformed_tail_row
+w5 bad-hex 1->0 malformed_tail_row
+w5 extra-token 1->0 malformed_tail_row
+w5 old-prune 1->0 malformed_tail_row
+w5 wrong-stop 1->0 malformed_tail_row
+w5 paired wrong initial key 1->0 incomplete_trace
+w5 one-sided wrong initial key 0->0 incomplete_trace
+w5 duplicate legitimate row 0->0 incomplete_trace
+w5 no trace 0->0 incomplete_trace
+w5 only malformed 0->0 malformed_tail_row
+w6 clean 1->1 
+w6 clean-red 1->1 
+w6 padded 1->1 
+w6 lookalikes 1->1 
+w6 bare 1->0 malformed_tail_row
+w6 crlf-extra 1->0 malformed_tail_row
+w6 tab-delimited 1->0 malformed_tail_row
+w6 truncated-cross 1->0 malformed_tail_row
+w6 bad-hex 1->0 malformed_tail_row
+w6 extra-token 1->0 malformed_tail_row
+w6 old-prune 1->0 malformed_tail_row
+w6 wrong-stop 1->0 malformed_tail_row
+w6 paired wrong initial key 1->0 incomplete_trace
+w6 one-sided wrong initial key 0->0 incomplete_trace
+w6 duplicate legitimate row 0->0 incomplete_trace
+w6 no trace 0->0 incomplete_trace
+w6 only malformed 0->0 malformed_tail_row

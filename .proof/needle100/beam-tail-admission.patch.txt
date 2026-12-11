@@ -1,0 +1,33 @@
+--- a/tools/diagnostics/whistle-beam-repeatability.sh
++++ b/tools/diagnostics/whistle-beam-repeatability.sh
+@@ -124,21 +124,28 @@
+     cp ref/audio/{record.wav,test_long.wav} "$trace_checkout/ref/audio/"
+   }
+   tail_trace() {
+-    local policy="$1" expected_status="$2" expected_receipt="$3" expected_stages="$4" tail_status=0 tail_log tail_cases
++    local policy="$1" expected_status="$2" expected_receipt="$3" expected_stages="$4" tail_status=0 tail_log tail_cases raw_tail_count parsed_tail_count
+     local tail_reuse=()
+     shift 4
+     if [[ "$policy" != default ]]; then tail_reuse=(--no-build --no-restore); fi
+     tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 NEEDLE_BEAM_TAIL_CASE="$tail_case" dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
+     tail_cases="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$tail_log" | LC_ALL=C sort)"
+-    tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top)( [0-9a-f]{64}){2}|prune( [0-9a-f]{64}){2} [0-9] [012]|rank [0-9a-f]{64} [1-9][0-9]*))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
++    tail_rows="$(LC_ALL=C sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top)( [0-9a-f]{64}){2}|prune( [0-9a-f]{64}){2} [0-9] [012]|rank [0-9a-f]{64} [1-9][0-9]*))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
+       awk '$1=="cross" { print "0000 0", $0; next }
+            $1=="end" { print "9999 0", $0; next }
+            { print "1"$1, ($2=="logits"?1:$2=="top"?2:$2=="rank"?3:4), $0 }' |
+       LC_ALL=C sort)"
++    raw_tail_count="$(LC_ALL=C awk '/^[[:space:]]*NEEDLE_BEAM_TAIL([[:space:]]|$)/ { n++ } END { print n+0 }' <<< "$tail_log")" || return 1
++    parsed_tail_count="$(LC_ALL=C awk 'NF { n++ } END { print n+0 }' <<< "$tail_rows")" || return 1
++    if [[ "$raw_tail_count" != "$parsed_tail_count" ]]; then
++      printf 'NEEDLE_BEAM_TAIL_CHECK policy=%s exit=%s malformed_tail_row\n' "$policy" "$tail_status"
++      return 1
++    fi
+     if [[ -z "$tail_rows" ]] ||
+        ! awk -v width="$tail_width" '
+         $3=="cross" { cross++; next }
+         $3=="end" { end++; last=$4; terminal=$5; next }
++        $3=="000" && ($4=="logits" || $4=="top") && $5!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" { bad=1; next }
+         $4=="logits" { k=$3 FS $5; if (++logits[k] != 1) bad=1; l[$3]++; next }
+         $4=="top" { k=$3 FS $5; if (++top[k] != 1) bad=1; t[$3]++; next }
+         $4=="rank" { r[$3]++; n[$3]=$6; next }
