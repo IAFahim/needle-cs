@@ -178,6 +178,8 @@ public sealed class ProjectionWidthTests
         Assert.Contains("unsupported mHC pre width: found 2-bit", error.Message);
     }
 
+    static int PrefixVersionOf(byte[] prefix) => MemoryMarshal.Cast<byte, int>(prefix.AsSpan())[1];
+
     static byte[] PrefixMarkedAsVersion(byte[] prefix, int version)
     {
         var marked = (byte[])prefix.Clone();
@@ -186,18 +188,20 @@ public sealed class ProjectionWidthTests
     }
 
     [Fact]
-    public void VersionTwoPrefixesStillLoadForTwoBitModelsAndAreRefusedForFourBitModels()
+    public void TwoBitModelsKeepVersionTwoPrefixesAndFourBitModelsRefuseThem()
     {
         var tools = File.ReadAllText(Assets.Tools);
         using var shipped = Model.FromBytes(ShippedModelBytes());
         byte[] shippedPrefix;
         using (var baking = new NeedleSession(shipped, tools)) shippedPrefix = baking.ExportPrimedPrefix();
-        using (var restored = new NeedleSession(shipped, tools, PrefixMarkedAsVersion(shippedPrefix, 2)))
+        Assert.Equal(2, PrefixVersionOf(shippedPrefix));
+        using (var restored = new NeedleSession(shipped, tools, shippedPrefix))
             Assert.Equal("set_timer", Assert.Single(restored.Complete("set a timer for 10 minutes").FunctionCalls).Name);
 
         using var fourBit = Model.FromBytes(ShippedModelWithEveryTwoBitMatrixAtFourBits());
         byte[] fourBitPrefix;
         using (var baking = new NeedleSession(fourBit, tools)) fourBitPrefix = baking.ExportPrimedPrefix();
+        Assert.Equal(3, PrefixVersionOf(fourBitPrefix));
         using (var restored = new NeedleSession(fourBit, tools, fourBitPrefix))
             Assert.Equal("set_timer", Assert.Single(restored.Complete("set a timer for 10 minutes").FunctionCalls).Name);
         var error = Assert.Throws<ArgumentException>(() => new NeedleSession(fourBit, tools, PrefixMarkedAsVersion(fourBitPrefix, 2)));

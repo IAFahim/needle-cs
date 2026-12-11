@@ -437,7 +437,7 @@ public sealed unsafe class Model : IDisposable
             RequireFourBit("encoder mHC post", Audio->EncoderHyper.PhiPost);
             RequireFourBit("encoder mHC residual", Audio->EncoderHyper.PhiRes);
         }
-        var bits = Blocks[0].Q.Bits;
+        var bits = FirstProjectionBits();
         for (var l = 0; l < Geometry.Layers; l++)
         {
             var block = Blocks + l;
@@ -458,6 +458,14 @@ public sealed unsafe class Model : IDisposable
         }
         RequireProjectionBits(bits, Audio->StemPointwise1, Audio->StemPointwise2, Audio->StemOut);
         return bits;
+    }
+
+    int FirstProjectionBits()
+    {
+        if (Geometry.Layers > 0) return Blocks[0].Q.Bits;
+        if (Geometry.SiteCount > 0) return Sites[0].Key.Bits;
+        if (Audio != null && Audio->EncoderLayers > 0) return Audio->Encoder[0].Q.Bits;
+        return Audio != null ? Audio->StemOut.Bits : 2;
     }
 
     static void RequireFourBit(string matrix, in Cq weights)
