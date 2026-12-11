@@ -94,6 +94,8 @@ public sealed class TierSelectionTests
 public sealed unsafe class AttentionTileTests
 {
     const int Positions = 45;
+    const int Avx2GuardBits = 0x7FC0A2A2;
+    const int VnniGuardBits = 0x7FC0B3B3;
 
     readonly ITestOutputHelper output;
 
@@ -175,31 +177,54 @@ public sealed unsafe class AttentionTileTests
         var avx2Scores = stackalloc float[Attention.ScoreFloats(count)];
         var avx2Output = stackalloc float[Attention.PartialFloats];
         var avx2Probabilities = stackalloc float[heads * Positions];
+        FillWithGuard(avx2Output, Attention.PartialFloats, Avx2GuardBits);
+        FillWithGuard(avx2Probabilities, heads * Positions, Avx2GuardBits);
         var avx2 = Tile(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, avx2Scores, avx2Output, capture ? avx2Probabilities : null);
         var vnniScores = stackalloc float[Attention.ScoreFloats(count)];
         var vnniOutput = stackalloc float[Attention.PartialFloats];
         var vnniProbabilities = stackalloc float[heads * Positions];
+        FillWithGuard(vnniOutput, Attention.PartialFloats, VnniGuardBits);
+        FillWithGuard(vnniProbabilities, heads * Positions, VnniGuardBits);
         var vnni = Tile(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, vnniScores, vnniOutput, capture ? vnniProbabilities : null);
+        var peaksAt = Attention.MaxTileHeads * 64;
         if (partial)
         {
-            avx2.Peaks = avx2Output + Attention.MaxTileHeads * 64;
+            avx2.Peaks = avx2Output + peaksAt;
             avx2.Sums = avx2.Peaks + 8;
-            vnni.Peaks = vnniOutput + Attention.MaxTileHeads * 64;
+            vnni.Peaks = vnniOutput + peaksAt;
             vnni.Sums = vnni.Peaks + 8;
         }
         Attention.GroupAvx2(avx2);
         Attention.GroupVnni(vnni);
-        for (var i = 0; i < heads * 64; i++)
-            Assert.True(BitConverter.SingleToInt32Bits(avx2Output[i]) == BitConverter.SingleToInt32Bits(vnniOutput[i]), $"output {i}: GroupVnni {vnniOutput[i]} vs GroupAvx2 {avx2Output[i]}");
-        for (var h = 0; partial && h < heads; h++)
+
+        var writtenOutputs = heads * 64;
+        var comparedOutputs = AssertSameBits("output", avx2Output, vnniOutput, 0, writtenOutputs);
+        var untouchedGuards = AssertGuardKept("GroupAvx2 output", avx2Output, Avx2GuardBits, writtenOutputs, peaksAt)
+            + AssertGuardKept("GroupVnni output", vnniOutput, VnniGuardBits, writtenOutputs, peaksAt);
+        var comparedPeaksAndSums = 0;
+        if (partial)
+            comparedPeaksAndSums = AssertSameBits("peak", avx2.Peaks, vnni.Peaks, 0, heads) + AssertSameBits("sum", avx2.Sums, vnni.Sums, 0, heads);
+        else
+            untouchedGuards += AssertGuardKept("GroupAvx2 peaks and sums", avx2Output, Avx2GuardBits, peaksAt, Attention.PartialFloats)
+                + AssertGuardKept("GroupVnni peaks and sums", vnniOutput, VnniGuardBits, peaksAt, Attention.PartialFloats);
+
+        var writtenPerHead = capture ? count : 0;
+        var comparedProbabilities = 0;
+        for (var h = 0; h < heads; h++)
         {
-            Assert.Equal(BitConverter.SingleToInt32Bits(avx2.Peaks[h]), BitConverter.SingleToInt32Bits(vnni.Peaks[h]));
-            Assert.Equal(BitConverter.SingleToInt32Bits(avx2.Sums[h]), BitConverter.SingleToInt32Bits(vnni.Sums[h]));
+            var rowStart = h * Positions;
+            var writtenStart = rowStart + first;
+            var writtenEnd = writtenStart + writtenPerHead;
+            var rowEnd = rowStart + Positions;
+            comparedProbabilities += AssertSameBits("probability", avx2Probabilities, vnniProbabilities, writtenStart, writtenEnd);
+            untouchedGuards += AssertGuardKept("GroupAvx2 probability", avx2Probabilities, Avx2GuardBits, rowStart, writtenStart)
+                + AssertGuardKept("GroupAvx2 probability", avx2Probabilities, Avx2GuardBits, writtenEnd, rowEnd)
+                + AssertGuardKept("GroupVnni probability", vnniProbabilities, VnniGuardBits, rowStart, writtenStart)
+                + AssertGuardKept("GroupVnni probability", vnniProbabilities, VnniGuardBits, writtenEnd, rowEnd);
         }
-        for (var i = 0; capture && i < heads * Positions; i++)
-            Assert.Equal(BitConverter.SingleToInt32Bits(avx2Probabilities[i]), BitConverter.SingleToInt32Bits(vnniProbabilities[i]));
         output.WriteLine($"AvxVnni {System.Runtime.Intrinsics.X86.AvxVnni.IsSupported}: GroupVnni matched GroupAvx2 bit for bit on " +
-            $"{heads * 64} outputs, {(partial ? heads : 0)} peaks, {(partial ? heads : 0)} sums and {(capture ? heads * Positions : 0)} probabilities");
+            $"{comparedOutputs} outputs, {comparedPeaksAndSums} peaks and sums and {comparedProbabilities} probabilities; " +
+            $"{untouchedGuards} guard slots outside them were left untouched");
     }
 
 #if NEEDLE_SIMD
@@ -236,6 +261,32 @@ public sealed unsafe class AttentionTileTests
         KeyStride = kvHeads * 48, ValueStride = kvHeads * 64, ScaleStride = kvHeads, First = first, Count = count,
         Scores = scores, Output = output, Probabilities = probabilities, ProbabilityStride = Positions,
     };
+
+    static void FillWithGuard(float* slots, int length, int guardBits)
+    {
+        for (var i = 0; i < length; i++) ((int*)slots)[i] = guardBits;
+    }
+
+    static int AssertSameBits(string slot, float* avx2Slots, float* vnniSlots, int start, int end)
+    {
+        for (var i = start; i < end; i++)
+        {
+            var avx2Bits = ((int*)avx2Slots)[i];
+            var vnniBits = ((int*)vnniSlots)[i];
+            Assert.True(avx2Bits == vnniBits, $"{slot} {i}: GroupVnni {vnniSlots[i]} ({vnniBits:X8}) vs GroupAvx2 {avx2Slots[i]} ({avx2Bits:X8})");
+        }
+        return end - start;
+    }
+
+    static int AssertGuardKept(string slot, float* slots, int guardBits, int start, int end)
+    {
+        for (var i = start; i < end; i++)
+        {
+            var bits = ((int*)slots)[i];
+            Assert.True(bits == guardBits, $"{slot} {i} lies outside the written slice but changed from {guardBits:X8} to {bits:X8}");
+        }
+        return end - start;
+    }
 
     static void Check(
         sbyte* queries, float* queryScales, int heads, sbyte* keys, float* keyScales, sbyte* values, float* valueScales,
