@@ -935,6 +935,7 @@ public sealed unsafe partial class Whistle : IDisposable
         try
         {
             var count = EncodeCore(pcm);
+            if (count == 0) return Array.Empty<float>();
             var result = new float[count * dim];
             new ReadOnlySpan<float>(encoderOutput, result.Length).CopyTo(result);
             return result;
