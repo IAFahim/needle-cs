@@ -139,8 +139,39 @@ internal static unsafe class NeonGemv
     {
         var firstValues = AdvSimd.LoadVector128(x);
         var secondValues = AdvSimd.LoadVector128(x + 32);
-        sum0 = AdvSimd.AddPairwiseWideningAndAdd(sum0, ShortDot(first0, firstValues, second0, secondValues));
-        sum1 = AdvSimd.AddPairwiseWideningAndAdd(sum1, ShortDot(first1, firstValues, second1, secondValues));
+        var dot0 = AdvSimd.MultiplyWideningUpper(first0, firstValues);
+        var dot1 = AdvSimd.MultiplyWideningUpper(first1, firstValues);
+        var firstLow = firstValues.GetLower();
+        dot0 = AdvSimd.MultiplyWideningLowerAndAdd(dot0, first0.GetLower(), firstLow);
+        dot1 = AdvSimd.MultiplyWideningLowerAndAdd(dot1, first1.GetLower(), firstLow);
+        dot0 = AdvSimd.MultiplyWideningUpperAndAdd(dot0, second0, secondValues);
+        dot1 = AdvSimd.MultiplyWideningUpperAndAdd(dot1, second1, secondValues);
+        var secondLow = secondValues.GetLower();
+        dot0 = AdvSimd.MultiplyWideningLowerAndAdd(dot0, second0.GetLower(), secondLow);
+        dot1 = AdvSimd.MultiplyWideningLowerAndAdd(dot1, second1.GetLower(), secondLow);
+        sum0 = AdvSimd.AddPairwiseWideningAndAdd(sum0, dot0);
+        sum1 = AdvSimd.AddPairwiseWideningAndAdd(sum1, dot1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ShortTwo(Vector128<sbyte> first, Vector128<sbyte> second, sbyte* x0, sbyte* x1, ref Vector128<int> sum0, ref Vector128<int> sum1)
+    {
+        var firstValues0 = AdvSimd.LoadVector128(x0);
+        var firstValues1 = AdvSimd.LoadVector128(x1);
+        var dot0 = AdvSimd.MultiplyWideningUpper(first, firstValues0);
+        var dot1 = AdvSimd.MultiplyWideningUpper(first, firstValues1);
+        var firstLow = first.GetLower();
+        dot0 = AdvSimd.MultiplyWideningLowerAndAdd(dot0, firstLow, firstValues0.GetLower());
+        dot1 = AdvSimd.MultiplyWideningLowerAndAdd(dot1, firstLow, firstValues1.GetLower());
+        var secondValues0 = AdvSimd.LoadVector128(x0 + 32);
+        var secondValues1 = AdvSimd.LoadVector128(x1 + 32);
+        dot0 = AdvSimd.MultiplyWideningUpperAndAdd(dot0, second, secondValues0);
+        dot1 = AdvSimd.MultiplyWideningUpperAndAdd(dot1, second, secondValues1);
+        var secondLow = second.GetLower();
+        dot0 = AdvSimd.MultiplyWideningLowerAndAdd(dot0, secondLow, secondValues0.GetLower());
+        dot1 = AdvSimd.MultiplyWideningLowerAndAdd(dot1, secondLow, secondValues1.GetLower());
+        sum0 = AdvSimd.AddPairwiseWideningAndAdd(sum0, dot0);
+        sum1 = AdvSimd.AddPairwiseWideningAndAdd(sum1, dot1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -520,8 +551,12 @@ internal static unsafe class NeonGemv
                     var c = col + half * 16;
                     if (typeof(TDot) == typeof(WideningNeonDot))
                     {
-                        ShortQuad(Look(t.First, lo0), Look(t.Second, lo0), Look(t.First, lo1), Look(t.Second, lo1), v0 + c, v1 + c, v2 + c, v3 + c, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
-                        ShortQuad(Look(t.First, hi0), Look(t.Second, hi0), Look(t.First, hi1), Look(t.Second, hi1), v0 + c + 64, v1 + c + 64, v2 + c + 64, v3 + c + 64, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        var x0 = v0 + c;
+                        var x1 = v1 + c;
+                        var x2 = v2 + c;
+                        var x3 = v3 + c;
+                        ShortQuad(Look(t.First, lo0), Look(t.Second, lo0), Look(t.First, lo1), Look(t.Second, lo1), x0, x1, x2, x3, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
+                        ShortQuad(Look(t.First, hi0), Look(t.Second, hi0), Look(t.First, hi1), Look(t.Second, hi1), x0 + 64, x1 + 64, x2 + 64, x3 + 64, ref s00, ref s01, ref s02, ref s03, ref s10, ref s11, ref s12, ref s13);
                     }
                     else
                     {
@@ -630,14 +665,8 @@ internal static unsafe class NeonGemv
                     var indices = AdvSimd.LoadVector128(source + half);
                     var low = AdvSimd.And(indices, centered.Nibble);
                     var high = AdvSimd.ShiftRightLogical(indices, 4);
-                    var first = Look(centered.First, low);
-                    var second = Look(centered.Second, low);
-                    sum0 = ShortAdd(sum0, first, second, x0 + half);
-                    sum1 = ShortAdd(sum1, first, second, x1 + half);
-                    first = Look(centered.First, high);
-                    second = Look(centered.Second, high);
-                    sum0 = ShortAdd(sum0, first, second, x0 + half + 64);
-                    sum1 = ShortAdd(sum1, first, second, x1 + half + 64);
+                    ShortTwo(Look(centered.First, low), Look(centered.Second, low), x0 + half, x1 + half, ref sum0, ref sum1);
+                    ShortTwo(Look(centered.First, high), Look(centered.Second, high), x0 + half + 64, x1 + half + 64, ref sum0, ref sum1);
                 }
             }
             else
@@ -646,10 +675,8 @@ internal static unsafe class NeonGemv
                 {
                     var indices = AdvSimd.LoadVector128(source + q * 16);
                     var column = (q >> 1) * 64 + (q & 1) * 16;
-                    var first = Look(centered.First, AdvSimd.And(indices, centered.Nibble));
-                    var second = Look(centered.First, AdvSimd.ShiftRightLogical(indices, 4));
-                    sum0 = ShortAdd(sum0, first, second, x0 + column);
-                    sum1 = ShortAdd(sum1, first, second, x1 + column);
+                    ShortTwo(Look(centered.First, AdvSimd.And(indices, centered.Nibble)), Look(centered.First, AdvSimd.ShiftRightLogical(indices, 4)),
+                        x0 + column, x1 + column, ref sum0, ref sum1);
                 }
             }
             acc0 += (Total(sum0) + biasDots[g]) * scaled[g];
