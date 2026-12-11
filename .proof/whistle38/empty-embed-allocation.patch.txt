@@ -1,0 +1,11 @@
+diff --git a/src/Needle/Whistle.cs b/src/Needle/Whistle.cs
+--- a/src/Needle/Whistle.cs
++++ b/src/Needle/Whistle.cs
+@@ -935,6 +935,7 @@
+         try
+         {
+             var count = EncodeCore(pcm);
++            if (count == 0) return Array.Empty<float>();
+             var result = new float[count * dim];
+             new ReadOnlySpan<float>(encoderOutput, result.Length).CopyTo(result);
+             return result;
