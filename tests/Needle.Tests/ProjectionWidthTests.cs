@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Xunit;
 
@@ -201,5 +202,20 @@ public sealed class ProjectionWidthTests
             Assert.Equal("set_timer", Assert.Single(restored.Complete("set a timer for 10 minutes").FunctionCalls).Name);
         var error = Assert.Throws<ArgumentException>(() => new NeedleSession(fourBit, tools, PrefixMarkedAsVersion(fourBitPrefix, 2)));
         Assert.Contains("rebake the prefix", error.Message);
+    }
+
+    [Fact]
+    public unsafe void TheCoarseTeamExportFillsOnlyForItsOwnAbiAndJobSize()
+    {
+        var decodeJobBytes = Unsafe.SizeOf<EngineCore<NoClock>.DecodeJob>();
+        var slots = stackalloc nint[2];
+        Net10KernelExports.FillTeamAbi((nint)slots, decodeJobBytes, Kernels.CoarseTeamAbi - 1);
+        Assert.Equal(0, slots[0]);
+        Net10KernelExports.FillTeamAbi((nint)slots, decodeJobBytes + 8, Kernels.CoarseTeamAbi);
+        Assert.Equal(0, slots[0]);
+        Net10KernelExports.FillTeamAbi((nint)slots, decodeJobBytes, Kernels.CoarseTeamAbi);
+        Assert.NotEqual(0, slots[0]);
+        Assert.NotEqual(0, slots[1]);
+        Assert.Null(typeof(Net10KernelExports).GetMethod("FillTeam"));
     }
 }

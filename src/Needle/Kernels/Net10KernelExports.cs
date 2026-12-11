@@ -157,9 +157,9 @@ public static unsafe class Net10KernelExports
     static void ExecutePrefillTeam(void* context, int member) =>
         EngineCore<NoClock>.ExecutePrefillTeam(context, member);
 
-    public static void FillTeam(nint tablePtr, int decodeJobBytes)
+    public static void FillTeamAbi(nint tablePtr, int decodeJobBytes, int teamAbi)
     {
-        if (tablePtr == 0 || decodeJobBytes != sizeof(EngineCore<NoClock>.DecodeJob)) return;
+        if (tablePtr == 0 || teamAbi != Kernels.CoarseTeamAbi || decodeJobBytes != sizeof(EngineCore<NoClock>.DecodeJob)) return;
         var p = (nint*)(void*)tablePtr;
         p[0] = (nint)(delegate* unmanaged[Cdecl]<void*, int, void>)&ExecuteDecodeTeam;
         p[1] = (nint)(delegate* unmanaged[Cdecl]<void*, int, void>)&ExecutePrefillTeam;

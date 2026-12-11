@@ -7,6 +7,8 @@ namespace Needle;
 
 public static class Kernels
 {
+    internal const int CoarseTeamAbi = 2;
+
 #if !NEEDLE_SIMD
     static readonly object InitGate = new();
     static volatile bool defaultResolved;
@@ -126,13 +128,13 @@ public static class Kernels
             Install(table, "net10-unmanaged");
             if (Environment.GetEnvironmentVariable("NEEDLE_NO_COARSE_SIDECAR") == null)
             {
-                var fillTeam = exports?.GetMethod("FillTeam", BindingFlags.Public | BindingFlags.Static);
+                var fillTeam = exports?.GetMethod("FillTeamAbi", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(nint), typeof(int), typeof(int) }, null);
                 if (fillTeam != null)
                 {
                     var slots = stackalloc nint[2];
                     slots[0] = 0;
                     slots[1] = 0;
-                    fillTeam.Invoke(null, new object[] { (nint)slots, Unsafe.SizeOf<EngineCore<NoClock>.DecodeJob>() });
+                    fillTeam.Invoke(null, new object[] { (nint)slots, Unsafe.SizeOf<EngineCore<NoClock>.DecodeJob>(), CoarseTeamAbi });
                     SidecarDecodeTeam = slots[0];
                     SidecarPrefillTeam = slots[1];
                 }
