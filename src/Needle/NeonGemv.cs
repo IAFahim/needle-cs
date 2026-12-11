@@ -122,10 +122,10 @@ internal static unsafe class NeonGemv
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Vector128<short> ShortDot(Vector128<sbyte> first, Vector128<sbyte> firstValues, Vector128<sbyte> second, Vector128<sbyte> secondValues)
     {
-        var sum = AdvSimd.MultiplyWideningLower(first.GetLower(), firstValues.GetLower());
-        sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, first, firstValues);
-        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, second.GetLower(), secondValues.GetLower());
-        return AdvSimd.MultiplyWideningUpperAndAdd(sum, second, secondValues);
+        var sum = AdvSimd.MultiplyWideningUpper(first, firstValues);
+        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, first.GetLower(), firstValues.GetLower());
+        sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, second, secondValues);
+        return AdvSimd.MultiplyWideningLowerAndAdd(sum, second.GetLower(), secondValues.GetLower());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
