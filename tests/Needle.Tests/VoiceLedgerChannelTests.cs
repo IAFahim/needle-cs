@@ -39,10 +39,8 @@ public sealed class VoiceLedgerChannelTests
                 Assert.Equal(Text(index), Utf8.AsSpan(ref request.Utf8, request.Utf8Length).ToArray());
                 return ticket;
             }
-            void Deliver(int index, ulong ticket)
+            void CheckReply(int index, ulong ticket)
             {
-                Assert.True(hub.TryPublishReply(new ChannelReply { Ticket = ticket }));
-                drain();
                 var hasVoice = voice.TryReceive(out var reply);
                 var hasDirect = voice.TryReceiveDirect(out var direct);
                 Assert.True(hasVoice, $"No voice reply for request {index}, ticket {ticket}; direct ticket: {(hasDirect ? direct.Ticket : 0)}.");
@@ -55,14 +53,27 @@ public sealed class VoiceLedgerChannelTests
                 Assert.False(voice.TryReceive(out _));
             }
 
+            void Deliver(int index, ulong ticket)
+            {
+                Assert.True(hub.TryPublishReply(new ChannelReply { Ticket = ticket }));
+                drain();
+                CheckReply(index, ticket);
+            }
+
             Assert.True(host.TryAdmitTranscript(Utterance(1), Text(1)));
             var held = Claim(1);
             for (var index = 2; index <= capacity; ++index)
                 Assert.True(host.TryAdmitTranscript(Utterance(index), Text(index)));
             var acceptedWithoutCredit = total > capacity && host.TryAdmitTranscript(Utterance(total), Text(total));
-            Deliver(1, held);
             if (total > capacity && !acceptedWithoutCredit)
+            {
+                Assert.True(hub.TryPublishReply(new ChannelReply { Ticket = held }));
+                Assert.False(host.TryAdmitTranscript(Utterance(total), Text(total)));
+                CheckReply(1, held);
                 Assert.True(host.TryAdmitTranscript(Utterance(total), Text(total)));
+            }
+            else
+                Deliver(1, held);
             for (var index = 2; index <= total; ++index)
                 Deliver(index, Claim(index));
             Assert.False(acceptedWithoutCredit);
