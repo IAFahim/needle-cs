@@ -1,0 +1,52 @@
+diff --git a/tests/Needle.Tests/BeamTailReceipt.cs b/tests/Needle.Tests/BeamTailReceipt.cs
+--- a/tests/Needle.Tests/BeamTailReceipt.cs
++++ b/tests/Needle.Tests/BeamTailReceipt.cs
+@@ -60,7 +60,7 @@
+     {
+         if (step >= Limit) return;
+         Span<int> bits = stackalloc int[] { kept, finished, BitConverter.SingleToInt32Bits(bestFinished), BitConverter.SingleToInt32Bits(bestLive), stop };
+-        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} prune {Hash(winner)} {Hash<int>(bits)}");
++        output.WriteLine($"NEEDLE_BEAM_TAIL {step:D3} prune {Hash(winner)} {Hash<int>(bits)} {kept} {stop}");
+         if (stop != 0 || step == Limit - 1)
+             output.WriteLine($"NEEDLE_BEAM_TAIL end {step + 1} {stop}");
+     }
+diff --git a/tools/diagnostics/whistle-beam-repeatability.sh b/tools/diagnostics/whistle-beam-repeatability.sh
+--- a/tools/diagnostics/whistle-beam-repeatability.sh
++++ b/tools/diagnostics/whistle-beam-repeatability.sh
+@@ -130,7 +130,7 @@
+     if [[ "$policy" != default ]]; then tail_reuse=(--no-build --no-restore); fi
+     tail_log="$(cd "$trace_checkout" && env "$@" NEEDLE_BEAM_STAGE_RECEIPT=1 NEEDLE_BEAM_TAIL_CASE="$tail_case" dotnet test tests/Needle.Tests -c BeamTrace --filter "$filter" --logger 'console;verbosity=detailed' "${tail_reuse[@]}" --blame-hang --blame-hang-timeout 90s --blame-hang-dump-type none -- xUnit.ParallelizeTestCollections=false 2>&1)" || tail_status=$?
+     tail_cases="$(sed -nE "s/^[[:space:]]*($pattern)[[:space:]]*$/\1/p" <<< "$tail_log" | LC_ALL=C sort)"
+-    tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top|prune)( [0-9a-f]{64}){2}|rank [0-9a-f]{64} [1-9][0-9]*))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
++    tail_rows="$(sed -nE 's/^[[:space:]]*NEEDLE_BEAM_TAIL ((cross( [0-9a-f]{64}){4})|([0-9]{3} ((logits|top)( [0-9a-f]{64}){2}|prune( [0-9a-f]{64}){2} [0-9] [012]|rank [0-9a-f]{64} [1-9][0-9]*))|(end [1-9][0-9]* [012]))[[:space:]]*$/\1/p' <<< "$tail_log" |
+       awk '$1=="cross" { print "0000 0", $0; next }
+            $1=="end" { print "9999 0", $0; next }
+            { print "1"$1, ($2=="logits"?1:$2=="top"?2:$2=="rank"?3:4), $0 }' |
+@@ -138,19 +138,24 @@
+     if [[ -z "$tail_rows" ]] ||
+        ! awk -v width="$tail_width" '
+         $3=="cross" { cross++; next }
+-        $3=="end" { end++; last=$4; next }
++        $3=="end" { end++; last=$4; terminal=$5; next }
+         $4=="logits" { k=$3 FS $5; if (++logits[k] != 1) bad=1; l[$3]++; next }
+         $4=="top" { k=$3 FS $5; if (++top[k] != 1) bad=1; t[$3]++; next }
+         $4=="rank" { r[$3]++; n[$3]=$6; next }
+-        $4=="prune" { p[$3]++; next }
++        $4=="prune" { p[$3]++; kept[$3]=$7; stop[$3]=$8; next }
+         END {
+           if (cross!=1 || end!=1 || last<1 || last>128 || bad) exit 1
+           for (k in logits) if (top[k]!=1) exit 1
+           for (k in top) if (logits[k]!=1) exit 1
++          live=1
+           for (i=0; i<last; i++) {
+             s=sprintf("%03d",i)
+-            if (l[s]<1 || l[s]>width || l[s]!=t[s] || r[s]!=1 || n[s]!=width*l[s] || p[s]!=1) exit 1
++            if (live<1 || l[s]!=live || l[s]!=t[s] || r[s]!=1 || n[s]!=width*live || p[s]!=1) exit 1
++            if (kept[s]>width || (stop[s]==1)!=(kept[s]==0)) exit 1
++            if (i+1<last && stop[s]!=0) exit 1
++            live=kept[s]
+           }
++          if (stop[s]!=terminal || (terminal==0 && last!=128)) exit 1
+           for (s in p) if (s+0>=last) exit 1
+           for (s in l) if (s+0>=last) exit 1
+           for (s in r) if (s+0>=last) exit 1
