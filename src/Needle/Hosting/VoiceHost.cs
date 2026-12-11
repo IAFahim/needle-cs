@@ -327,7 +327,11 @@ public sealed unsafe class VoiceHost : IDisposable
             return;
         }
         channel.FreeSlot(job.Slot);
-        var transcript = new ReadOnlySpan<byte>(textScratch!, 0, speech.Utf8Length);
+        AdmitTranscript(job.Utterance, new ReadOnlySpan<byte>(textScratch!, 0, speech.Utf8Length));
+    }
+
+    internal void AdmitTranscript(ulong utterance, ReadOnlySpan<byte> transcript)
+    {
 #if NETSTANDARD2_1
         var spin = new Spinner();
 #else
@@ -336,7 +340,7 @@ public sealed unsafe class VoiceHost : IDisposable
         while (true)
         {
             if (Volatile.Read(ref stopping) != 0) return;
-            if (TryAdmitTranscript(job.Utterance, transcript)) break;
+            if (TryAdmitTranscript(utterance, transcript)) break;
 #if NETSTANDARD2_1
             spin.SpinOnce();
 #else
