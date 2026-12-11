@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using Xunit;
 using Xunit.Abstractions;
@@ -160,6 +161,44 @@ public sealed class BatchedHostTests
         }
         output.WriteLine($"burst-10 batched {batchedMs:0} ms vs legacy singles {legacyMs:0} ms (x{legacyMs / batchedMs:0.0})");
         Assert.True(batchedMs < legacyMs, $"batched ({batchedMs:0} ms) should beat legacy singles ({legacyMs:0} ms)");
+    }
+
+    [PotionRequestFact]
+    public void PotionRequestCallsGiveItemOrIsRefusedButNeverAnotherAction()
+    {
+        Assets.Require();
+        const string potionRequest = "give Lyra 3 potions";
+        var queries = BenchPrompts.Game;
+        var potion = Array.IndexOf(queries, potionRequest);
+        Assert.True(potion >= 0, $"the game burst no longer asks \"{potionRequest}\"");
+        ChannelReply reply;
+        using (var batched = new NeedleHost())
+        {
+            var channel = batched.Start(Options(threads: 4, maxBatch: 16));
+            var tickets = SubmitAll(channel, queries);
+            reply = ReceiveAll(channel, tickets)[tickets[potion]];
+        }
+        var calls = CallsOf(reply);
+        var givesLyraThreePotions = reply.Reply.Status == ReplyStatus.Called && IsGiveLyraThreePotions(calls);
+        var refused = reply.Reply.Status == ReplyStatus.Refused;
+        var outcome = givesLyraThreePotions ? "correct call" : refused ? "refused" : "wrong action";
+        output.WriteLine($"{potionRequest} -> {outcome}: status {reply.Reply.Status}, head {reply.Reply.HeadConfidence:0.###}, " +
+            $"confidence {reply.Reply.Confidence:0.###}, calls {calls}");
+        Assert.True(givesLyraThreePotions || refused,
+            $"\"{potionRequest}\" must call give_item with potion, 3 and Lyra or be refused, but the host answered {reply.Reply.Status} {calls}");
+    }
+
+    static bool IsGiveLyraThreePotions(string calls)
+    {
+        using var json = JsonDocument.Parse(calls);
+        if (json.RootElement.ValueKind != JsonValueKind.Array || json.RootElement.GetArrayLength() != 1) return false;
+        var call = json.RootElement[0];
+        return call.ValueKind == JsonValueKind.Object
+            && call.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals("give_item")
+            && call.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.String && item.ValueEquals("potion")
+            && arguments.TryGetProperty("count", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var howMany) && howMany == 3
+            && arguments.TryGetProperty("to", out var to) && to.ValueKind == JsonValueKind.String && to.ValueEquals("Lyra");
     }
 
     static ChannelReply RoundTrip(NeedleChannel channel, ReadOnlySpan<byte> query, out long ticks, bool injectSlowdown = false)
