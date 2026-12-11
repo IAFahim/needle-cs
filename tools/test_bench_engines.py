@@ -130,6 +130,16 @@ class StrictBenchTests(unittest.TestCase):
                 self.assertIn(f"| 1 | game | 1/1 | 500.0 | {expected} |", rates_table)
                 self.assertIn("| 1 | game | 1/1 | 2.0 | 2.0 | 1.00x |", matched(text))
 
+    def test_strict_malformed_rate_slot_preserves_matched_total(self):
+        for value in (123, [500], "500", True):
+            with self.subTest(value=value):
+                bad = report()
+                bad["runs"][0]["sets"][0]["prompts"][0]["prefill_tps"] = value
+                text, _ = compare([report(), bad])
+                rates_table = text.split("### prefill_tps", 1)[1].split("###", 1)[0]
+                self.assertIn("| 1 | game | 1/1 | 500.0 | n/a | n/a |", rates_table)
+                self.assertIn("| 1 | game | 1/1 | 2.0 | 2.0 | 1.00x |", matched(text))
+
     def test_only_measured_equal_stable_completed_work_matches(self):
         text, _ = compare([report(), report()])
         self.assertIn("| 1 | game | 1/1 |", matched(text))

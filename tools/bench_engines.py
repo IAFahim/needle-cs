@@ -170,7 +170,10 @@ def collect(samples, name, document, single_row=None, strict=False):
                     entry["probed"] = True
                 ran = (prompt.get("total_ms") or {}).get("best") is not None
                 for metric in METRICS:
-                    value = (prompt.get(metric) or {}).get("best")
+                    stats = prompt.get(metric) or {}
+                    if strict and not isinstance(stats, dict):
+                        continue
+                    value = stats.get("best")
                     if value is not None:
                         entry["metrics"][metric].append(value)
                 if ran:
