@@ -706,7 +706,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     internal struct DecodeJob
     {
         public TeamBarrier* Barrier;
-        public int ProjectionBits;
         public TClock Clock;
         public int Members, Count, Position, Capacity, HistoryPerLayer, WantLogits;
         public Geometry Geometry;
@@ -774,6 +773,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         public float* Alignment;
         public float* CaptureBuffer;
         public int AlignmentFromLayer;
+        public int ProjectionBits;
     }
 
     DecodeJob BuildTeamJob(int count, int position, bool wantLogits) => BuildTeamJob(count, position, wantLogits, pool.Members);

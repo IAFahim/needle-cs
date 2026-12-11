@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace Needle.Tests;
@@ -90,7 +91,9 @@ public sealed class ProjectionWidthTests
             }
     }
 
-    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits()
+    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits() => ShippedModelWithTwoBitMatricesAtFourBits(_ => true);
+
+    static byte[] ShippedModelWithTwoBitMatricesAtFourBits(Func<int, bool> widenRecord)
     {
         var shipped = ShippedModelBytes();
         var count = TensorCount(shipped);
@@ -100,7 +103,7 @@ public sealed class ProjectionWidthTests
         for (var i = 0; i < count; i++)
         {
             var record = ReadRecord(shipped, i);
-            size += (record.Dtype == CqDtype && record.Bits == 2 ? record.Bytes + record.Rows * record.Cols / 4 : record.Bytes) + 63 & ~63L;
+            size += (record.Dtype == CqDtype && record.Bits == 2 && widenRecord(i) ? record.Bytes + record.Rows * record.Cols / 4 : record.Bytes) + 63 & ~63L;
         }
         var widened = new byte[size];
         shipped.AsSpan(0, (int)firstData).CopyTo(widened);
@@ -108,7 +111,7 @@ public sealed class ProjectionWidthTests
         for (var i = 0; i < count; i++)
         {
             var record = ReadRecord(shipped, i);
-            var reencode = record.Dtype == CqDtype && record.Bits == 2;
+            var reencode = record.Dtype == CqDtype && record.Bits == 2 && widenRecord(i);
             var bytes = reencode ? record.Bytes + record.Rows * record.Cols / 4 : record.Bytes;
             var destination = widened.AsSpan((int)cursor, (int)bytes);
             if (reencode) ReencodeTwoBitMatrixAtFourBits(shipped, record, nearest, destination);
@@ -143,13 +146,60 @@ public sealed class ProjectionWidthTests
     [Fact]
     public void MixedProjectionWidthsAreRejectedWithBothWidthsNamed()
     {
+        var archive = ShippedModelWithTwoBitMatricesAtFourBits(record => record == FirstQueryProjection);
+        Assert.Equal(4, ReadRecord(archive, FirstQueryProjection).Bits);
+        Assert.Equal(2, ReadRecord(archive, FirstQueryProjection + 1).Bits);
+        var error = Assert.Throws<NotSupportedException>(() => Model.FromBytes(archive));
+        Assert.Contains("mixed projection widths", error.Message);
+        Assert.Contains("4-bit and 2-bit", error.Message);
+    }
+
+    [Fact]
+    public void AWidthFieldLargerThanItsPayloadIsRejectedAsCorrupt()
+    {
         var archive = ShippedModelBytes();
         var queryProjection = ReadRecord(archive, FirstQueryProjection);
         Assert.Equal(CqDtype, queryProjection.Dtype);
         Assert.Equal(2, queryProjection.Bits);
         BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(queryProjection.At + 40), 4);
+        var error = Assert.Throws<InvalidDataException>(() => Model.FromBytes(archive));
+        Assert.Contains($"tensor {FirstQueryProjection} declares {queryProjection.Bytes} bytes", error.Message);
+    }
+
+    [Fact]
+    public void ATwoBitHyperConnectionMatrixIsRejectedByName()
+    {
+        var archive = ShippedModelBytes();
+        var hyperPre = 1;
+        while (ReadRecord(archive, hyperPre).Dtype != CqDtype || ReadRecord(archive, hyperPre).Bits != 4) hyperPre++;
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(ReadRecord(archive, hyperPre).At + 40), 2);
         var error = Assert.Throws<NotSupportedException>(() => Model.FromBytes(archive));
-        Assert.Contains("mixed projection widths", error.Message);
-        Assert.Contains("4-bit and 2-bit", error.Message);
+        Assert.Contains("unsupported mHC pre width: found 2-bit", error.Message);
+    }
+
+    static byte[] PrefixMarkedAsVersion(byte[] prefix, int version)
+    {
+        var marked = (byte[])prefix.Clone();
+        MemoryMarshal.Cast<byte, int>(marked.AsSpan())[1] = version;
+        return marked;
+    }
+
+    [Fact]
+    public void VersionTwoPrefixesStillLoadForTwoBitModelsAndAreRefusedForFourBitModels()
+    {
+        var tools = File.ReadAllText(Assets.Tools);
+        using var shipped = Model.FromBytes(ShippedModelBytes());
+        byte[] shippedPrefix;
+        using (var baking = new NeedleSession(shipped, tools)) shippedPrefix = baking.ExportPrimedPrefix();
+        using (var restored = new NeedleSession(shipped, tools, PrefixMarkedAsVersion(shippedPrefix, 2)))
+            Assert.Equal("set_timer", Assert.Single(restored.Complete("set a timer for 10 minutes").FunctionCalls).Name);
+
+        using var fourBit = Model.FromBytes(ShippedModelWithEveryTwoBitMatrixAtFourBits());
+        byte[] fourBitPrefix;
+        using (var baking = new NeedleSession(fourBit, tools)) fourBitPrefix = baking.ExportPrimedPrefix();
+        using (var restored = new NeedleSession(fourBit, tools, fourBitPrefix))
+            Assert.Equal("set_timer", Assert.Single(restored.Complete("set a timer for 10 minutes").FunctionCalls).Name);
+        var error = Assert.Throws<ArgumentException>(() => new NeedleSession(fourBit, tools, PrefixMarkedAsVersion(fourBitPrefix, 2)));
+        Assert.Contains("rebake the prefix", error.Message);
     }
 }

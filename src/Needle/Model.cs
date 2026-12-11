@@ -274,7 +274,10 @@ internal unsafe struct Reader
         var rows = (int)record->Shape0;
         var cols = (int)record->Shape1;
         if (cols % Needle.Cq.GroupSize != 0 || record->Group != Needle.Cq.GroupSize) throw new InvalidDataException("CQ group of 128 expected");
-        Require(record, (ulong)rows * ((ulong)cols / 8 * record->Bits + (ulong)cols / Needle.Cq.GroupSize * 2), 1);
+        var payload = (ulong)rows * ((ulong)cols / 8 * record->Bits + (ulong)cols / Needle.Cq.GroupSize * 2);
+        Require(record, payload, 1);
+        if (record->Bytes < payload)
+            throw Model.Malformed($"corrupt .cact archive: tensor {record - first} declares {record->Bytes} bytes, fewer than the {payload} its {rows}x{cols} {record->Bits}-bit CQ payload needs");
         var indices = map + record->Offset;
         var norms = (ushort*)(indices + (long)rows * cols * record->Bits / 8);
         return new Needle.Cq(indices, norms, record->Bits == 2 ? book2 : book4, rows, cols, (int)record->Bits);
@@ -424,6 +427,16 @@ public sealed unsafe class Model : IDisposable
 
     int SharedProjectionBits()
     {
+        RequireFourBit("embedding", Embedding);
+        RequireFourBit("mHC pre", Hyper.PhiPre);
+        RequireFourBit("mHC post", Hyper.PhiPost);
+        RequireFourBit("mHC residual", Hyper.PhiRes);
+        if (Audio != null)
+        {
+            RequireFourBit("encoder mHC pre", Audio->EncoderHyper.PhiPre);
+            RequireFourBit("encoder mHC post", Audio->EncoderHyper.PhiPost);
+            RequireFourBit("encoder mHC residual", Audio->EncoderHyper.PhiRes);
+        }
         var bits = Blocks[0].Q.Bits;
         for (var l = 0; l < Geometry.Layers; l++)
         {
@@ -445,6 +458,12 @@ public sealed unsafe class Model : IDisposable
         }
         RequireProjectionBits(bits, Audio->StemPointwise1, Audio->StemPointwise2, Audio->StemOut);
         return bits;
+    }
+
+    static void RequireFourBit(string matrix, in Cq weights)
+    {
+        if (weights.Bits != 4)
+            throw new NotSupportedException($"unsupported {matrix} width: found {weights.Bits}-bit, this build runs the {matrix} matrix at 4-bit only");
     }
 
     static void RequireProjectionBits(int bits, params ReadOnlySpan<Cq> projections)
