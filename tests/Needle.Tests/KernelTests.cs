@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
@@ -94,6 +95,10 @@ public sealed unsafe class AttentionTileTests
 {
     const int Positions = 45;
 
+    readonly ITestOutputHelper output;
+
+    public AttentionTileTests(ITestOutputHelper output) => this.output = output;
+
     [Theory]
     [InlineData(2, 6, 0, 45, false)]
     [InlineData(2, 6, 0, 45, true)]
@@ -140,7 +145,7 @@ public sealed unsafe class AttentionTileTests
             Check(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, capture, expectedOutput, expectedProbabilities, actualScores, actualOutput, actualProbabilities, 2);
     }
 
-    [Theory]
+    [AvxVnniTheory]
     [InlineData(2, 6, 0, 45, true, false)]
     [InlineData(2, 6, 13, 32, false, true)]
     [InlineData(2, 3, 5, 40, true, true)]
@@ -150,7 +155,6 @@ public sealed unsafe class AttentionTileTests
     [InlineData(1, 6, 0, 1, true, false)]
     public void VnniTileMatchesAvx2BitForBit(int kvHeads, int heads, int first, int count, bool capture, bool partial)
     {
-        if (!System.Runtime.Intrinsics.X86.AvxVnni.IsSupported) return;
         var random = new Random(kvHeads * 1000 + heads * 100 + first + count);
         var queries = stackalloc sbyte[heads * 48];
         var queryScales = stackalloc float[heads];
@@ -194,6 +198,8 @@ public sealed unsafe class AttentionTileTests
         }
         for (var i = 0; capture && i < heads * Positions; i++)
             Assert.Equal(BitConverter.SingleToInt32Bits(avx2Probabilities[i]), BitConverter.SingleToInt32Bits(vnniProbabilities[i]));
+        output.WriteLine($"AvxVnni {System.Runtime.Intrinsics.X86.AvxVnni.IsSupported}: GroupVnni matched GroupAvx2 bit for bit on " +
+            $"{heads * 64} outputs, {(partial ? heads : 0)} peaks, {(partial ? heads : 0)} sums and {(capture ? heads * Positions : 0)} probabilities");
     }
 
 #if NEEDLE_SIMD

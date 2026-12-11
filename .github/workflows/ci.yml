@@ -336,6 +336,17 @@ jobs:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
 
+      - name: Run the attention tests on this host's AVX-VNNI route (skipped where the host has none)
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        run: |
+          cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- || true)
+          if [ -z "$cpu" ]; then cpu=$(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' 2>/dev/null || true); fi
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
+          passed=$(grep -c 'Passed Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit' attention-vnni.txt || true)
+          skipped=$(grep -c 'Skipped Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit' attention-vnni.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }} on $(echo $cpu | tr -d '\r'): VnniTileMatchesAvx2BitForBit $passed passed, $skipped skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          test $((passed + skipped)) -gt 0
+
       - name: Run exact allocation checks in separate test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
         env:
