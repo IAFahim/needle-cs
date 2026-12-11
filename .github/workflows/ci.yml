@@ -336,7 +336,7 @@ jobs:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
 
-      - name: Run the attention tests on this host's AVX-VNNI route (skipped where the host has none)
+      - name: Run the attention tests and check GroupVnni bit for bit where the host has AVX-VNNI (a skip elsewhere)
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
           cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- || true)
