@@ -68,6 +68,7 @@ internal static unsafe class BenchKernels
 
     public static List<KernelRow> Measure(Model model, BenchKernelOptions options, TextWriter? live)
     {
+        var fourBitModel = model.ProjectionBits == 4;
         var rows = new List<KernelRow>();
         void Add(KernelRow row)
         {
@@ -78,7 +79,7 @@ internal static unsafe class BenchKernels
         live?.WriteLine(Header);
         foreach (var shape in MatMulShapes(model))
             foreach (var tokens in TokenCounts)
-                Add(MatMulSerial(shape.Name, shape.Weights, tokens));
+                Add(MatMulSerial(shape.Name, shape.Weights, tokens, fourBitModel));
         foreach (var (cols, bits) in new[] { (3072, 4), (768, 2), (768, 4) })
             foreach (var tokens in PrepareTokenCounts)
                 Add(Prepare(cols, bits, tokens));
@@ -94,7 +95,7 @@ internal static unsafe class BenchKernels
             foreach (var tasks in new[] { 4, 12 }) Add(Barrier(pool, tasks));
             foreach (var shape in MatMulShapes(model))
                 foreach (var tokens in TokenCounts)
-                    Add(MatMulPooled(pool, shape.Name, shape.Weights, tokens));
+                    Add(MatMulPooled(pool, shape.Name, shape.Weights, tokens, fourBitModel));
         }
         return rows;
     }
@@ -127,11 +128,11 @@ internal static unsafe class BenchKernels
         for (var i = 0; i < count; i++) x[i] = MathF.Sin(i * 0.37f);
     }
 
-    static KernelRow MatMulSerial(string name, Cq[] weights, int tokens)
+    static KernelRow MatMulSerial(string name, Cq[] weights, int tokens, bool fourBitModel)
     {
         var w = weights[0];
         var arena = new Arena(32 << 20);
-        var act = new Activations(ref arena, tokens, w.Cols);
+        var act = new Activations(ref arena, tokens, w.Cols, fourBitModel);
         var x = arena.Take<float>((nuint)(tokens * w.Cols));
         var y = arena.Take<float>((nuint)(tokens * w.Rows));
         FillSine(x, tokens * w.Cols);
@@ -146,11 +147,11 @@ internal static unsafe class BenchKernels
         return new KernelRow("matmul " + name, ShapeLabel(w), tokens, 1, spread, (double)w.Rows * w.RowBytes, (double)w.Rows * w.Cols * tokens);
     }
 
-    static KernelRow MatMulPooled(Pool pool, string name, Cq[] weights, int tokens)
+    static KernelRow MatMulPooled(Pool pool, string name, Cq[] weights, int tokens, bool fourBitModel)
     {
         var w = weights[0];
         var arena = new Arena(32 << 20);
-        var act = new Activations(ref arena, tokens, w.Cols);
+        var act = new Activations(ref arena, tokens, w.Cols, fourBitModel);
         var x = arena.Take<float>((nuint)(tokens * w.Cols));
         var y = arena.Take<float>((nuint)(tokens * w.Rows));
         FillSine(x, tokens * w.Cols);
