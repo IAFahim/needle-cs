@@ -7,6 +7,10 @@ using Xunit;
 
 namespace Needle.Tests;
 
+[CollectionDefinition(nameof(SpeechTests), DisableParallelization = true)]
+public sealed class SpeechTestCollection;
+
+[Collection(nameof(SpeechTests))]
 public sealed class SpeechTests : IDisposable
 {
     static string Whistle => Path.Combine(Assets.Root, "ref/hf/whistle/whistle.cact");
@@ -487,9 +491,19 @@ public sealed class SpeechTests : IDisposable
         var pcm = new float[48000];
         var resampled = new float[Wav.ResampledLength(pcm.Length, 48000, Wav.SampleRate)];
         Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.True(GC.TryStartNoGCRegion(1024 * 1024), "Could not reserve a no-GC region for the resampler allocation check.");
+        long allocated;
+        try
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        finally
+        {
+            GC.EndNoGCRegion();
+        }
+        Assert.Equal(0, allocated);
         Assert.Throws<ArgumentException>(() => Wav.Resample(pcm, 48000, Wav.SampleRate, new float[10]));
     }
 
