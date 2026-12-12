@@ -35,6 +35,8 @@ internal interface IHeadCount
 internal readonly struct OneHead : IHeadCount { public static int Value => 1; }
 internal readonly struct TwoHeads : IHeadCount { public static int Value => 2; }
 internal readonly struct ThreeHeads : IHeadCount { public static int Value => 3; }
+internal readonly struct FourHeads : IHeadCount { public static int Value => 4; }
+internal readonly struct SixHeads : IHeadCount { public static int Value => 6; }
 #endif
 
 internal static unsafe class Attention
@@ -417,6 +419,11 @@ internal static unsafe class Attention
         var valueScales = tile.ValueScales + (long)tile.First * tile.ScaleStride;
         for (var s = 0; s < tile.Count; s++)
             Avx.Store(scores + s * Lanes, Avx.Multiply(Avx.LoadVector256(scores + s * Lanes), Vector256.Create(valueScales[(long)s * tile.ScaleStride])));
+        if (tile.Heads == 4 && Simd.Wide)
+        {
+            AccumulateFloatWide<FourHeads>(tile, inverse);
+            return;
+        }
         if (tile.Heads == MaxTileHeads)
         {
             if (Simd.Wide) { AccumulateFloatSixWide(tile, inverse); return; }
@@ -486,7 +493,10 @@ internal static unsafe class Attention
         StoreScaledPair(output + 5 * VDim, a50, a51, inverse[5]);
     }
 
-    internal static void AccumulateFloatSixWide(in AttentionTile tile, float* inverse)
+    internal static void AccumulateFloatSixWide(in AttentionTile tile, float* inverse) =>
+        AccumulateFloatWide<SixHeads>(tile, inverse);
+
+    static void AccumulateFloatWide<THeads>(in AttentionTile tile, float* inverse) where THeads : struct, IHeadCount
     {
         var a00 = Vector512<float>.Zero;
         var a01 = a00;
@@ -545,24 +555,30 @@ internal static unsafe class Attention
             a31 = Avx512F.FusedMultiplyAdd(w3, v1, a31);
             a32 = Avx512F.FusedMultiplyAdd(w3, v2, a32);
             a33 = Avx512F.FusedMultiplyAdd(w3, v3, a33);
-            var w4 = Vector512.Create(w[4]);
-            a40 = Avx512F.FusedMultiplyAdd(w4, v0, a40);
-            a41 = Avx512F.FusedMultiplyAdd(w4, v1, a41);
-            a42 = Avx512F.FusedMultiplyAdd(w4, v2, a42);
-            a43 = Avx512F.FusedMultiplyAdd(w4, v3, a43);
-            var w5 = Vector512.Create(w[5]);
-            a50 = Avx512F.FusedMultiplyAdd(w5, v0, a50);
-            a51 = Avx512F.FusedMultiplyAdd(w5, v1, a51);
-            a52 = Avx512F.FusedMultiplyAdd(w5, v2, a52);
-            a53 = Avx512F.FusedMultiplyAdd(w5, v3, a53);
+            if (THeads.Value == 6)
+            {
+                var w4 = Vector512.Create(w[4]);
+                a40 = Avx512F.FusedMultiplyAdd(w4, v0, a40);
+                a41 = Avx512F.FusedMultiplyAdd(w4, v1, a41);
+                a42 = Avx512F.FusedMultiplyAdd(w4, v2, a42);
+                a43 = Avx512F.FusedMultiplyAdd(w4, v3, a43);
+                var w5 = Vector512.Create(w[5]);
+                a50 = Avx512F.FusedMultiplyAdd(w5, v0, a50);
+                a51 = Avx512F.FusedMultiplyAdd(w5, v1, a51);
+                a52 = Avx512F.FusedMultiplyAdd(w5, v2, a52);
+                a53 = Avx512F.FusedMultiplyAdd(w5, v3, a53);
+            }
         }
         var output = tile.Output;
         StoreScaledWide(output, a00, a01, a02, a03, inverse[0]);
         StoreScaledWide(output + VDim, a10, a11, a12, a13, inverse[1]);
         StoreScaledWide(output + 2 * VDim, a20, a21, a22, a23, inverse[2]);
         StoreScaledWide(output + 3 * VDim, a30, a31, a32, a33, inverse[3]);
-        StoreScaledWide(output + 4 * VDim, a40, a41, a42, a43, inverse[4]);
-        StoreScaledWide(output + 5 * VDim, a50, a51, a52, a53, inverse[5]);
+        if (THeads.Value == 6)
+        {
+            StoreScaledWide(output + 4 * VDim, a40, a41, a42, a43, inverse[4]);
+            StoreScaledWide(output + 5 * VDim, a50, a51, a52, a53, inverse[5]);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -583,7 +599,7 @@ internal static unsafe class Attention
         Avx.Store(output + 8, Avx.Multiply(a1, scale));
     }
 
-    static void AccumulateFloat<THeads>(in AttentionTile tile, float* inverse, int firstHead, int firstDim) where THeads : struct, IHeadCount
+    internal static void AccumulateFloat<THeads>(in AttentionTile tile, float* inverse, int firstHead, int firstDim) where THeads : struct, IHeadCount
     {
         var heads = THeads.Value;
         var a00 = Vector256<float>.Zero;
