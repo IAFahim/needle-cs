@@ -1,4 +1,4 @@
-name: Round 3 same-host controls
+name: Round 3 long-context prompt controls
 
 on:
   pull_request:
@@ -14,13 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
@@ -30,47 +28,29 @@ jobs:
           path: ref
           run-id: 48903859523
           github-token: ${{ github.token }}
-      - name: Run master and PR controls against the same fixtures and CPU
+      - name: Verify the original bounds and full calls on explicit music requests
         shell: bash
         run: |
-          grep -m1 'model name' /proc/cpuinfo || sysctl -n machdep.cpu.brand_string
-          dotnet --version
-          git show bf82c5a:tests/Needle.Tests/BatchedHostTests.cs | sed 's/\[PotionRequestFact\]/[Fact]/' > "$RUNNER_TEMP/BatchedHostTests.cs"
-          for commit in 163b3fa 4fed539 bf82c5a; do
-            git checkout --detach "$commit"
-            git rev-parse HEAD
-            if [[ "$RUNNER_OS" == macOS ]]; then
-              cp "$RUNNER_TEMP/BatchedHostTests.cs" tests/Needle.Tests/BatchedHostTests.cs
-              dotnet test tests/Needle.Tests -c Release --filter 'FullyQualifiedName~PotionRequestCallsGiveItemOrIsRefusedButNeverAnotherAction' --logger 'console;verbosity=detailed' || echo "potion control failed at $commit"
-              git restore tests/Needle.Tests/BatchedHostTests.cs
-              continue
-            fi
-            dotnet run -c Release --project src/Needle.Cli -- cpu
-            python3 - <<'PY'
+          grep -m1 'model name' /proc/cpuinfo
+          dotnet run -c Release --project src/Needle.Cli -- cpu
+          testfile=tests/Needle.Tests/NativeParityTests.cs
+          cp "$testfile" "$RUNNER_TEMP/NativeParityTests.cs"
+          for prompt in 'play music by Miles Davis' 'play a song by Miles Davis' 'play the artist Miles Davis'; do
+            python3 - "$prompt" "$RUNNER_TEMP/NativeParityTests.cs" "$testfile" <<'PY'
+          import sys
           from pathlib import Path
-          path = Path('tests/Needle.Tests/NativeParityTests.cs')
-          source = path.read_text()
+          prompt, source_path, output_path = sys.argv[1:]
+          source = Path(source_path).read_text()
           test = source.index('public void LongContextStaysCloseToNative()')
           before, method = source[:test], source[test:]
           method = method.replace('if (!Ready()) return;', 'Assert.True(Ready());', 1)
-          start = method.index('            Assert.InRange(actual.Confidence')
-          end = method.index('\n', start)
-          method = method[:start] + '''            output.WriteLine($"turn={index} delta={Math.Abs((actual.Confidence ?? double.NaN) - (expected.Confidence ?? 0)):F6} bound={bound:F2} forked={forked}");
-                      if (index < 4) Report(query, system, expected, actual);''' + method[end:]
-          path.write_text(before + method)
+          method = method.replace('play some Miles Davis', prompt, 1)
+          method = method.replace('            Assert.Equal(expected.CallNames, actual.CallNames());', '''            Assert.Equal(expected.CallNames, actual.CallNames());
+                      Assert.True(TermsEqual(expected.CallArguments, actual.CallArguments()), $"'{query}': native {expected.CallArguments} vs managed {actual.CallArguments()}");''', 1)
+          Path(output_path).write_text(before + method)
           PY
-            for tier in auto scalar avx2 avx512bw avx512vnni avxvnni avxvnniint8; do
-              if [[ "$tier" == auto ]]; then
-                unset NEEDLE_TIER
-              else
-                export NEEDLE_TIER="$tier"
-                if ! dotnet run -c Release --no-build --project src/Needle.Cli -- cpu; then
-                  continue
-                fi
-              fi
-              echo "long-context control $commit / $tier"
-              dotnet test tests/Needle.Tests -c Release --filter 'FullyQualifiedName~LongContextStaysCloseToNative' --logger 'console;verbosity=detailed' || echo "long-context control failed at $commit / $tier"
-            done
-            unset NEEDLE_TIER
-            git restore tests/Needle.Tests/NativeParityTests.cs
+            echo "strict control: $prompt / auto"
+            dotnet test tests/Needle.Tests -c Release --filter 'FullyQualifiedName~LongContextStaysCloseToNative' --logger 'console;verbosity=detailed' || echo "strict control failed: $prompt / auto"
+            echo "strict control: $prompt / scalar"
+            NEEDLE_SCALAR=1 dotnet test tests/Needle.Tests -c Release --no-build --filter 'FullyQualifiedName~LongContextStaysCloseToNative' --logger 'console;verbosity=detailed' || echo "strict control failed: $prompt / scalar"
           done
