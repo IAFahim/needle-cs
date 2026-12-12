@@ -179,6 +179,24 @@ public sealed class ThreadingBughuntTests
     }
 
     [Fact]
+    public unsafe void LateHostWakeAfterDisposeDoesNotThrow()
+    {
+        using var host = new NeedleHost();
+        var callback = typeof(NeedleHost).GetMethod("WakeTrampoline", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var wake = (delegate*<void*, void>)callback.MethodHandle.GetFunctionPointer();
+        var hostHandle = GCHandle.Alloc(host);
+        try
+        {
+            host.Dispose();
+            wake((void*)GCHandle.ToIntPtr(hostHandle));
+        }
+        finally
+        {
+            hostHandle.Free();
+        }
+    }
+
+    [Fact]
     public void HostServesEveryQueryWithoutLosingAWakeup()
     {
         using var fake = new FakeHost(8, 8);

@@ -309,8 +309,17 @@ public sealed unsafe class NeedleHost : IDisposable
         channel.SetSleeping(0);
     }
 
-    static void WakeTrampoline(void* state) =>
-        ((NeedleHost)GCHandle.FromIntPtr((nint)state).Target!).wake.Set();
+    static void WakeTrampoline(void* state)
+    {
+        var host = (NeedleHost)GCHandle.FromIntPtr((nint)state).Target!;
+        try
+        {
+            host.wake.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
 
     void ReleaseNative()
     {
