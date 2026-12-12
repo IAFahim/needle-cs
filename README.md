@@ -71,9 +71,15 @@ The same code as a Unity `MonoBehaviour` (no ECS, no Burst needed) is the **Squa
 
 `NeedleChannel` uses two bounded MPMC rings over unmanaged memory with blittable UTF-8 payloads, monotonic tickets, and per-ticket cancellation. Submit and receive use pointer math and atomics without managed allocation, so Burst jobs can hand off work to `NeedleHost`'s inference thread. A suspended producer holding the next slot delays later reads until it publishes. A suspended consumer holding a slot delays its reuse until it releases it. Try operations return `false` while the slot they need is unavailable.
 
+If your game sends **one independent order at a time** through the untyped JSON host (`host.Start`), set `StatelessQueries = true` and `MaxBatchSize = 1`. This skips the default sixteen-lane batch pool at startup; it does not change the inference thread count. If several NPCs can have requests pending together, keep batching enabled so eligible queries can decode together. Typed hosts (`StartTyped`) already skip this batch pool. [Standalone startup measurements](https://github.com/IAFahim/needle-cs/issues/87#issuecomment-7599570745).
+
 ```csharp
 using var host = new NeedleHost();
-var channel = host.Start(new HostOptions { ModelPath = "needle3.cact", ToolsJson = tools });
+var channel = host.Start(new HostOptions
+{
+    ModelPath = "needle3.cact", ToolsJson = tools,
+    StatelessQueries = true, MaxBatchSize = 1
+});
 channel.TrySubmitQuery("set a timer for 12 minutes"u8, out var ticket);
 // later, e.g. next frame:
 if (channel.TryReceive(out var reply) && reply.Ticket == ticket)

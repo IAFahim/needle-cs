@@ -89,8 +89,9 @@ flowchart LR
 
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**
    - The engine dispatches 27 hot kernels through `Kernels.Active` (`KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
+   - For archives with 4-bit projections, .NET NEON rounds activation and attention-cache values to nearest even, matching x64 and scalar rounding. The scalar CQ matmul removes the codebook bias before scaling each group and accumulates the centered products in double precision. Floating-point reductions can still differ across tiers.
    - **Priority order in `netstandard2.1` / Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
-     1. **`net10-unmanaged` sidecar**: Under CoreCLR (Unity 7 Editor/CoreCLR Player), `Kernels.TryInstallSidecar()` dynamically loads `Needle.Inference.Net10.dll` (`Net10KernelExports.Fill` & `FillTeam`), unlocking full `.NET 10` `AvxVnniInt8` / `AvxVnni` / `Avx2` / `NeonDot` intrinsics plus coarse team dispatch.
+     1. **`net10-unmanaged` sidecar**: Under CoreCLR (Unity 7 Editor/CoreCLR Player), `Kernels.TryInstallSidecar()` dynamically loads `Needle.Inference.Net10.dll` for `.NET 10` intrinsics and coarse team dispatch. `Fill` supports the original fine-grained kernel layout. A matching `FillProjectionAbi` supplies the 4-bit arithmetic entry points, and `FillTeamAbi` requires a matching team ABI and `DecodeJob` size.
      2. **Unity Burst 2.0 (`BurstKernelInstaller`)**: Compiles Burst AVX2/FMA (x86) or NEON (ARM64) unmanaged pointers (`BurstGemvTileX86`, `BurstGemvNeon`, `BurstPrepare`, `BurstRowOps`, `BurstAttention`, `BurstMlp`, `BurstMisc`, `BurstSoftmax`). Essential on **IL2CPP** players where `System.Runtime.Intrinsics` reports unsupported.
      3. **`PortableKernels` (`Vector<float>`) / Scalar fallback**: Guarantees bit-exact portable execution anywhere.
 
@@ -100,6 +101,14 @@ flowchart LR
    - Decoder supports **beam search** (`BeamWidth = 3`, length penalty `BeamLengthPenalty = 1f`), **zero-alloc UTF-8 span decoding** (`TranscribeUtf8`, beam or greedy), **keyword biasing** (`FirstKeywordBias = 3f`, `ContinuedKeywordBias = 8f`), DTW **word timestamps** (`Word` / `WordSlice`), sliding >30 s clips (`TranscribeLong`), `PushToTalk`, `VoiceStream`/`WhistleStream`, synchronous `VoiceSession` (automatically harvests enum values from `toolsJson` as Whisper bias keywords), and asynchronous `VoiceHost`/`VoiceChannel`.
 
 ---
+
+### Tokenizer scratch bound
+
+A tokenizer configured for up to `N` input bytes reserves `3N + 2` merge entries. At 65,536 input bytes this is 196,610 entries. This bounds the heap even when it contains stale candidates; it does not limit the vocabulary, the number of tokens returned, or the input length.
+
+Count initial symbol starts within one encoded segment. Of the input units, let `R` be nonspace bytes and `K` be spaces including the optional dummy prefix. Then `R + K ≤ N + 1`. A regular byte supplies at most one start. An escaped space (`E2 96 81`) supplies at most one unless only its two trailing bytes start symbols. This can happen at the start of a segment, or because a preceding symbol starts at a regular byte and consumes the leading `E2`. That regular byte can account for at most one split space. Therefore the number of extra starts is at most `min(K, R + 1) ≤ floor((N + 2) / 2)`. This accounts for malformed UTF-8 as well as markers splitting the escaped stream.
+
+For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs. Each accepted merge removes one symbol; at most `S − 1` merges can succeed. Each first pops one entry and then pushes at most two. A stale entry is popped without a push. Thus the heap contains at most `2S − 2 ≤ 3N + 2` entries at any point; empty segments need none.
 
 ## 2. Assemblies, Unity UPM & Environment Variables
 
@@ -126,7 +135,7 @@ flowchart LR
 | `NEEDLE_PIN=0` | Disable thread-to-core affinity pinning (`ThreadPolicy` `PerformanceCores`/`EfficiencyCores`/`Explicit`) |
 | `NEEDLE_HUGEPAGES=1` | Linux `MADV_HUGEPAGE` hint on mapped `.cact` weights and `>= 2 MiB` arenas |
 | `NEEDLE_FORCE_BURST=1` | Skip `Needle.Inference.Net10.dll` sidecar loading in Unity so Burst handles kernels |
-| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse team entrypoints (`FillTeam`) from the Net10 sidecar |
+| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse team entrypoints (`FillTeamAbi`) from the Net10 sidecar |
 
 ---
 
@@ -488,7 +497,7 @@ public readonly struct HostOptions
     public int RequestCapacity { get; init; }
     public int ReplyCapacity { get; init; }
     public bool StatelessQueries { get; init; }
-    public int MaxBatchSize { get; init; }          // Enables BatchedSession if >= 2 and Stateless
+    public int MaxBatchSize { get; init; }          // Untyped stateless host: 0 defaults to 16; 1 skips batching; 2–16 cap each drain
 }
 
 public sealed unsafe class NeedleHost : IDisposable
@@ -674,6 +683,8 @@ public sealed class SpeechService : IDisposable
     public void Dispose();
 }
 ```
+
+For `VoiceHostOptions`, zero selects the defaults (8 work entries and 64 reply entries). Requesting one work or reply entry uses two queue cells; larger supported capacities are unchanged. At most two audio clips can occupy the PCM slots at once, regardless of the work ring size.
 
 ### 3.7 Telemetry, Kernels & Unity Runtime
 
