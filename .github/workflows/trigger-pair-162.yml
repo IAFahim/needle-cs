@@ -1,0 +1,157 @@
+name: Trigger allocation pair 162
+
+on:
+  push:
+    branches: [dot/diagnose-trigger-162]
+    paths: [.github/workflows/trigger-pair-162.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pair:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+      NEEDLE_LATENCY_GATES: "0"
+      STOCK: 5dc5d45b605fc433c737d3fa4e2db53ab5972fb5
+      CANDIDATE: 72421bb6de4fb61c9a3c8df4ee936f80036c046e
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.STOCK }}
+          path: stock
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: "48956779109"
+          artifact-ids: "16609471315"
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          path: ref
+      - name: Verify both inputs and build with the same SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir proof
+          test "$(uname -m)" = aarch64
+          test "$(git -C stock rev-parse HEAD)" = "$STOCK"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git -C stock rev-parse HEAD:src/Needle.Cli/BenchKernels.cs)" = 7e4f405b6426bcdff934cdf19aa198ccb1531c26
+          test "$(git -C candidate rev-parse HEAD:src/Needle.Cli/BenchKernels.cs)" = 252b95aa48b04e278ac4557899e3aea980bca527
+          test "$(git -C candidate rev-parse HEAD:tests/Needle.Tests/TriggerTests.cs)" = f980e0e1ba948847d4c7d172b342a83efe86e94b
+          cmp stock/.github/workflows/ci.yml candidate/.github/workflows/ci.yml
+          cmp stock/tests/Needle.Tests/TriggerTests.cs candidate/tests/Needle.Tests/TriggerTests.cs
+          test "$(find ref -type f | wc -l)" = 107
+          test "$(find ref -type f -printf '%s\n' | awk '{s+=$1} END {print s}')" = 166025055
+          find ref -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > proof/fixtures.sha256
+          echo "44a67abca45b853a4f875291767dd03f9a63fa8f8cd24f097fff083e2747accf  proof/fixtures.sha256" | sha256sum -c -
+          echo '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet --info | tee proof/dotnet.txt
+          sha256sum "$(dirname "$(readlink -f "$(command -v dotnet)")")/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so" | tee proof/clr.sha256
+          for side in stock candidate; do
+            (
+              cd "$side"
+              test "$(dotnet --version)" = 10.0.405
+              git log -1 --format='%H %T' | tee "../proof/$side.rev"
+              cp -a ../ref .
+              sha256sum --check --quiet ../proof/fixtures.sha256
+              dotnet run -c Release --project src/Needle.Cli -- cpu | tee "../proof/$side.cpu"
+              grep -Eq '^active tier *: NeonDot$' "../proof/$side.cpu"
+              NEEDLE_NODP=1 dotnet run -c Release --no-build --project src/Needle.Cli -- cpu | tee "../proof/$side.nodp.cpu"
+              grep -Eq '^active tier *: Neon$' "../proof/$side.nodp.cpu"
+              dotnet build tests/Needle.Tests -c Release
+              cd tests/Needle.Tests/bin/Release/net10.0
+              sha256sum Needle.Tests.dll Needle.Inference.dll netstandard2.1/Needle.Inference.dll | tee "$GITHUB_WORKSPACE/proof/$side.sha256"
+            )
+          done
+      - name: Compare full serialized unit shards without changing either allocation check
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NEEDLE_NODP NEEDLE_SCALAR
+          filter=$(sed -n "s/^ *unit) echo 'FILTER=\([^']*\)'.*/\1/p" stock/.github/workflows/ci.yml)
+          test -n "$filter"
+          printf '%s\n' "$filter" > proof/filter.txt
+          n=0
+          failed=0
+          for side in stock candidate candidate stock candidate stock stock candidate; do
+            n=$((n + 1))
+            mode=normal
+            if (( n > 4 )); then export NEEDLE_NODP=1; mode=nodp; fi
+            name=$n-$side-$mode
+            echo "::group::$name"
+            cd "$side"
+            rc=0
+            dotnet test tests/Needle.Tests -c Release --no-build --filter "$filter" \
+              --logger "console;verbosity=normal" --logger "trx;LogFileName=$name.trx" \
+              --results-directory "$GITHUB_WORKSPACE/proof" -- xUnit.ParallelizeTestCollections=false \
+              > "../proof/$name.log" 2>&1 || rc=$?
+            cd ..
+            printf '%s\n' "$rc" > "proof/$name.exit"
+            grep -E 'trigger-allocation|WarmNet|Total tests:|Failed:|Passed:|VSTest Adapter' "proof/$name.log" || true
+            echo "::endgroup::"
+            if (( rc != 0 )); then failed=1; fi
+          done
+          for side in stock candidate; do
+            (cd "$side"; sha256sum --check --quiet ../proof/fixtures.sha256)
+            (cd "$side/tests/Needle.Tests/bin/Release/net10.0"; sha256sum --check --quiet "$GITHUB_WORKSPACE/proof/$side.sha256")
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, re, xml.etree.ElementTree as ET
+          proof = Path("proof")
+          problems = []
+          runs = set()
+          skip = "Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit"
+          expected = "217b05192832121aa46aaa0d1d0093d8b0c6dfb4bc35a28a8e9c62eb98636cf8"
+          for n, side in enumerate("stock candidate candidate stock candidate stock stock candidate".split(), 1):
+              name = f"{n}-{side}-{'normal' if n <= 4 else 'nodp'}"
+              log = (proof / f"{name}.log").read_text()
+              run = ET.parse(proof / f"{name}.trx").getroot()
+              run_id = run.attrib["id"]
+              if not run_id or run_id in runs or run.find("{*}ResultSummary").get("outcome") != "Completed":
+                  problems.append((name, "incomplete or repeated TRX", run_id))
+              runs.add(run_id)
+              rows = run.findall("./{*}Results/{*}UnitTestResult")
+              order = sorted((r.attrib["startTime"], r.attrib["testName"], r.attrib["outcome"]) for r in rows)
+              (proof / f"{name}.tsv").write_text("".join("\t".join(r) + "\n" for r in order))
+              passed = sum(r[2] == "Passed" for r in order)
+              print(name, f"{passed}/{len(order)}", "TRX startTime ranks:", [(i, r) for i, r in enumerate(order, 1) if ".WarmNet" in r[1]])
+              console = re.findall(r"^  (Passed|Skipped|Failed) (.+) \[[^\]]+\]$", log, re.M)
+              digest = hashlib.sha256(("\n".join(sorted(t for _, t in console)) + "\n").encode()).hexdigest()
+              if digest != expected or [(s,t) for s,t in console if s != "Passed"] != [("Skipped", skip)]:
+                  problems.append((name, digest))
+              if sorted(t for _, t, _ in order) != sorted(t for _, t in console):
+                  problems.append((name, "TRX cases"))
+              if len(order) != 932 or [(t,s) for _,t,s in order if s != "Passed"] != [(skip, "NotExecuted")]:
+                  problems.append((name, "trx"))
+              if (proof / f"{name}.exit").read_text().strip() != "0" or "trigger-allocation" in log or log.count("(64-bit .NET 10.0.16)") != 1:
+                  problems.append(name)
+              for target in ("Net10", "Netstandard"):
+                  full = f"Needle.Tests.TriggerTests.Warm{target}TriggerAllocatesNothing"
+                  if [r[2] for r in order if r[1] == full] != ["Passed"]:
+                      problems.append((name, full))
+          if problems:
+              raise SystemExit(f"Invalid or failing shard receipts: {problems}")
+          PY
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: trigger-pair-162
+          path: proof
+          if-no-files-found: error
+          retention-days: 3
