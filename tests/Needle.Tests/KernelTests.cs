@@ -228,6 +228,72 @@ public sealed unsafe class AttentionTileTests
     }
 
 #if NEEDLE_SIMD
+    public sealed class WideAttentionTheoryAttribute : TheoryAttribute
+    {
+        public WideAttentionTheoryAttribute()
+        {
+            if (!Simd.Wide) Skip = "The four-head ValuesFloat path requires an enabled AVX-512 backend.";
+        }
+    }
+
+    [WideAttentionTheory]
+    [InlineData(0, 1)]
+    [InlineData(5, 2)]
+    [InlineData(11, 3)]
+    [InlineData(41, 4)]
+    [InlineData(9, 17)]
+    [InlineData(13, 32)]
+    [InlineData(0, 45)]
+    public void WideFourHeadValuesMatchAvx2BitForBit(int first, int count)
+    {
+        const int heads = 4;
+        const int valueWidth = 64;
+        const int lanes = 8;
+        const int valueStride = 2 * valueWidth;
+        const int outputSize = heads * valueWidth + 2 * lanes;
+        var random = new Random(first * 100 + count);
+        var values = stackalloc sbyte[Positions * valueStride];
+        var valueScales = stackalloc float[Positions * 2];
+        var narrowWeights = stackalloc float[Attention.ScoreFloats(count)];
+        var wideWeights = stackalloc float[Attention.ScoreFloats(count)];
+        var inverse = stackalloc float[lanes];
+        var narrow = stackalloc float[outputSize];
+        var wide = stackalloc float[outputSize];
+        for (var i = 0; i < Positions * valueStride; i++) values[i] = (sbyte)random.Next(-128, 128);
+        for (var i = 0; i < Positions * 2; i++) valueScales[i] = 0.001f * (1 + random.Next(17));
+        for (var h = 0; h < lanes; h++) inverse[h] = 0.5f + 0.1f * h;
+        for (var position = 0; position < count; position++)
+            for (var h = 0; h < lanes; h++)
+            {
+                var index = position * lanes + h;
+                var weight = (position + h) % 7 == 0 ? 0f : random.NextSingle();
+                wideWeights[index] = weight;
+                narrowWeights[index] = weight * valueScales[2 * (first + position) + 1];
+            }
+        FillWithGuard(narrow, outputSize, Avx2GuardBits);
+        FillWithGuard(wide, outputSize, Avx2GuardBits);
+        var tile = new AttentionTile
+        {
+            Heads = heads, Values = values + valueWidth, ValueStride = valueStride,
+            ValueScales = valueScales + 1, ScaleStride = 2, First = first, Count = count,
+            Scores = narrowWeights, Output = narrow + lanes,
+        };
+        for (var dim = 0; dim < valueWidth; dim += 32)
+        {
+            Attention.AccumulateFloat<ThreeHeads>(tile, inverse, 0, dim);
+            Attention.AccumulateFloat<OneHead>(tile, inverse, 3, dim);
+        }
+        tile.Scores = wideWeights;
+        tile.Output = wide + lanes;
+        Attention.ValuesFloat(tile, inverse);
+        for (var i = 0; i < outputSize; i++)
+        {
+            var expected = BitConverter.SingleToInt32Bits(narrow[i]);
+            var actual = BitConverter.SingleToInt32Bits(wide[i]);
+            Assert.True(expected == actual, $"Slot {i - lanes}: AVX2 {expected:X8}, AVX-512 {actual:X8}");
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(7)]
