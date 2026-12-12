@@ -633,6 +633,7 @@ namespace Needle.BurstKernels
 
         static void SinkhornX86(float* logits, float* result)
         {
+            if (!X86.Sse2.IsSse2Supported) return;
             float* scratch = stackalloc float[4];
             for (int r = 0; r < 4; r++)
             {
@@ -674,6 +675,7 @@ namespace Needle.BurstKernels
 
         static void NormRow4X86(float* row)
         {
+            if (!X86.Sse2.IsSse2Supported) return;
             v128 v = X86.Sse.loadu_ps(row);
             float* lanes = stackalloc float[4];
             X86.Sse.storeu_ps(lanes, v);

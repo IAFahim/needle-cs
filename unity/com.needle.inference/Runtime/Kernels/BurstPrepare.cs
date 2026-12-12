@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using Unity.Burst;
 using Unity.Burst.Intrinsics;
 
+[assembly: InternalsVisibleTo("Needle.Kernels.Burst.Tests")]
+
 namespace Needle.BurstKernels
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -16,6 +18,7 @@ namespace Needle.BurstKernels
         public int Cols;
         public int Groups;
         public int Stride;
+        public bool FourBitModel;
     }
 
     [BurstCompile]
@@ -38,8 +41,15 @@ namespace Needle.BurstKernels
         public static float InvokeQuantizeInt8(float* x, int n, sbyte* destination)
         {
             if (X86.Avx2.IsAvx2Supported && X86.Fma.IsFmaSupported) { return QuantizeInt8X86(x, n, destination); }
-            if (Arm.Neon.IsNeonSupported) { return QuantizeInt8Neon(x, n, destination); }
+            if (Arm.Neon.IsNeonSupported) { return QuantizeInt8Neon(x, n, destination, false); }
             return QuantizeInt8Scalar(x, n, destination);
+        }
+
+        [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict)]
+        internal static float InvokeQuantizeInt8Nearest(float* x, int n, sbyte* destination)
+        {
+            if (Arm.Neon.IsNeonSupported) return QuantizeInt8Neon(x, n, destination, true);
+            return InvokeQuantizeInt8(x, n, destination);
         }
 
         static float AbsMaxX86(float* x, int n)
@@ -273,21 +283,38 @@ namespace Needle.BurstKernels
         {
             if (!Arm.Neon.IsNeonSupported) return 0f;
             v128 peak = Arm.Neon.vdupq_n_f32(0f);
-            for (int i = 0; i < n; i += 4)
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
                 peak = Arm.Neon.vmaxq_f32(peak, Arm.Neon.vabsq_f32(Arm.Neon.vld1q_f32(x + i)));
-            return Arm.Neon.vmaxvq_f32(peak);
+            float best = Arm.Neon.vmaxvq_f32(peak);
+            for (; i < n; i++) best = MathF.Max(best, MathF.Abs(x[i]));
+            return best;
         }
 
-        static float QuantizeInt8Neon(float* x, int n, sbyte* destination)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static v128 ConvertScaledNeon(v128 scaled, bool roundToNearest)
+        {
+            if (Arm.Neon.IsNeonSupported)
+                return roundToNearest ? Arm.Neon.vcvtnq_s32_f32(scaled) : Arm.Neon.vcvtq_s32_f32(scaled);
+            if (roundToNearest)
+                return new v128((int)RoundEvenScalar(scaled.Float0), (int)RoundEvenScalar(scaled.Float1),
+                    (int)RoundEvenScalar(scaled.Float2), (int)RoundEvenScalar(scaled.Float3));
+            return new v128((int)scaled.Float0, (int)scaled.Float1, (int)scaled.Float2, (int)scaled.Float3);
+        }
+
+        static float QuantizeInt8Neon(float* x, int n, sbyte* destination, bool roundToNearest)
         {
             if (!Arm.Neon.IsNeonSupported) return 0f;
             float peak = AbsMaxNeon(x, n);
             float scale = peak > 0f ? peak / 127f : 1f;
-            v128 inverse = Arm.Neon.vdupq_n_f32(1f / scale);
+            float scalarInverse = 1f / scale;
+            v128 inverse = Arm.Neon.vdupq_n_f32(scalarInverse);
             int* spill = stackalloc int[4];
-            for (int i = 0; i < n; i += 4)
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
             {
-                Arm.Neon.vst1q_s32(spill, Arm.Neon.vcvtq_s32_f32(Arm.Neon.vmulq_f32(Arm.Neon.vld1q_f32(x + i), inverse)));
+                v128 scaled = Arm.Neon.vmulq_f32(Arm.Neon.vld1q_f32(x + i), inverse);
+                Arm.Neon.vst1q_s32(spill, ConvertScaledNeon(scaled, roundToNearest));
                 for (int k = 0; k < 4; k++)
                 {
                     int v = spill[k];
@@ -296,10 +323,11 @@ namespace Needle.BurstKernels
                     destination[i + k] = (sbyte)v;
                 }
             }
+            for (; i < n; i++) destination[i] = (sbyte)MathF.Min(MathF.Max(RoundEvenScalar(x[i] * scalarInverse), -128f), 127f);
             return scale;
         }
 
-        static void Butterfly8Neon(float t0, float t1, float t2, float t3, float scale, float* destination)
+        static void Butterfly4Neon(float t0, float t1, float t2, float t3, float scale, float* destination)
         {
             float e0 = t0 + t2;
             float e1 = t1 + t3;
@@ -311,13 +339,14 @@ namespace Needle.BurstKernels
             destination[3] = (o0 - o1) * scale;
         }
 
-        static void HadamardNeon(float* source, float* p)
+        static void HadamardNeon(float* source, float* p, bool fourBitModel)
         {
             if (!Arm.Neon.IsNeonSupported) return;
             if (source != p)
                 for (int i = 0; i < GroupSize; i += 4)
                     Arm.Neon.vst1q_f32(p + i, Arm.Neon.vld1q_f32(source + i));
-            for (int stride = 64; stride >= 8; stride >>= 1)
+            int lastVectorStride = fourBitModel ? 4 : 8;
+            for (int stride = 64; stride >= lastVectorStride; stride >>= 1)
                 for (int block = 0; block < GroupSize; block += stride * 2)
                     for (int i = block; i < block + stride; i += 4)
                     {
@@ -328,8 +357,8 @@ namespace Needle.BurstKernels
                     }
             for (int i = 0; i < GroupSize; i += 8)
             {
-                Butterfly8Neon(p[i], p[i + 1], p[i + 2], p[i + 3], HadamardScale, p + i);
-                Butterfly8Neon(p[i + 4], p[i + 5], p[i + 6], p[i + 7], HadamardScale, p + i + 4);
+                Butterfly4Neon(p[i], p[i + 1], p[i + 2], p[i + 3], HadamardScale, p + i);
+                Butterfly4Neon(p[i + 4], p[i + 5], p[i + 6], p[i + 7], HadamardScale, p + i + 4);
             }
         }
 
@@ -396,8 +425,8 @@ namespace Needle.BurstKernels
                 for (int g = 0; g < a->Groups; g++)
                 {
                     int slot = t * a->Stride + g;
-                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated);
-                    a->Scales[slot] = QuantizeInt8Neon(rotated, GroupSize, quantized);
+                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated, a->FourBitModel);
+                    a->Scales[slot] = QuantizeInt8Neon(rotated, GroupSize, quantized, a->FourBitModel);
                     int sum = PlanesNeon(quantized, bits, a->Values + ((long)t * a->Groups + g) * GroupSize);
                     a->Offsets[slot] = CodebookBias * (float)sum;
                 }
@@ -499,8 +528,21 @@ namespace Needle.BurstKernels
                     "a precompiled DLL entry cannot be compiled.");
             KernelTable table = Kernels.Active;
             if (table.Prepare == 0) table.Prepare = (nint)prepared.Value;
-            if (table.QuantizeInt8 == 0) table.QuantizeInt8 = (nint)quantized.Value;
+            nint nearest = 0;
+            if (table.QuantizeInt8 == 0)
+            {
+                table.QuantizeInt8 = (nint)quantized.Value;
+                if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+                {
+                    FunctionPointer<QuantizeInt8Fn> nearestQuantized =
+                        BurstCompiler.CompileFunctionPointer<QuantizeInt8Fn>(InvokeQuantizeInt8Nearest);
+                    if (!nearestQuantized.IsCreated)
+                        throw new InvalidOperationException("N35: Burst refused to compile BurstPrepare.InvokeQuantizeInt8Nearest.");
+                    nearest = (nint)nearestQuantized.Value;
+                }
+            }
             Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+burst-prepare" : "burst-prepare");
+            if (nearest != 0) Kernels.QuantizeInt8Nearest = nearest;
         }
 
         public static double MeasurePrepareCallOverheadNs(int tokens = 2, int cols = 256, int calls = 20000)

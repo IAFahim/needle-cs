@@ -17,7 +17,7 @@ public static class Kernels
 
     internal static nint SidecarDecodeTeam;
     internal static nint SidecarPrefillTeam;
-    internal static nint SidecarQuantizeInt8Nearest;
+    internal static nint QuantizeInt8Nearest;
 
     public static KernelTable Active;
 
@@ -27,13 +27,13 @@ public static class Kernels
 
     public static void Install(in KernelTable table, string? provider = null)
     {
+        if (table.QuantizeInt8 != Active.QuantizeInt8) QuantizeInt8Nearest = 0;
         Active = table;
         Provider = provider ?? "custom";
         if (Provider != "net10-unmanaged")
         {
             SidecarDecodeTeam = 0;
             SidecarPrefillTeam = 0;
-            SidecarQuantizeInt8Nearest = 0;
         }
     }
 
@@ -43,7 +43,7 @@ public static class Kernels
         Provider = null;
         SidecarDecodeTeam = 0;
         SidecarPrefillTeam = 0;
-        SidecarQuantizeInt8Nearest = 0;
+        QuantizeInt8Nearest = 0;
 #if !NEEDLE_SIMD
         defaultResolved = false;
 #endif
@@ -130,6 +130,7 @@ public static class Kernels
             fill.Invoke(null, new object[] { (nint)(&table), KernelTable.FieldCount });
             if (table.IsEmpty) return false;
             var fillProjection = exports?.GetMethod("FillProjectionAbi", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(nint), typeof(int) }, null);
+            nint quantizeInt8Nearest = 0;
             if (fillProjection != null)
             {
                 var slots = stackalloc nint[3];
@@ -139,10 +140,11 @@ public static class Kernels
                 {
                     table.MatMulRows = slots[0];
                     table.Prepare = slots[1];
-                    SidecarQuantizeInt8Nearest = slots[2];
+                    quantizeInt8Nearest = slots[2];
                 }
             }
             Install(table, "net10-unmanaged");
+            QuantizeInt8Nearest = quantizeInt8Nearest;
             if (Environment.GetEnvironmentVariable("NEEDLE_NO_COARSE_SIDECAR") == null)
             {
                 var fillTeam = exports?.GetMethod("FillTeamAbi", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(nint), typeof(int), typeof(int) }, null);

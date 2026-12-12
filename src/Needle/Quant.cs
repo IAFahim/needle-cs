@@ -109,7 +109,7 @@ internal static unsafe class Quant
         if (Simd.UseNeon) { return Neon.QuantizeInt8(x, n, destination, roundToNearest); }
 #endif
         var kernelFp = Kernels.Active.QuantizeInt8;
-        if (roundToNearest && Kernels.SidecarQuantizeInt8Nearest != 0) kernelFp = Kernels.SidecarQuantizeInt8Nearest;
+        if (roundToNearest && Kernels.QuantizeInt8Nearest != 0) kernelFp = Kernels.QuantizeInt8Nearest;
         if ((void*)kernelFp != null)
         {
             return InvokeQuantizeInt8(kernelFp, x, n, destination);
