@@ -18,6 +18,12 @@ on:
         type: choice
         options: [ubuntu-latest, windows-latest]
         default: ubuntu-latest
+      baseline_sha:
+        description: Full base commit for the four-head A/B
+        type: string
+      candidate_sha:
+        description: Full candidate commit for the four-head A/B
+        type: string
 
 concurrency:
   group: whistle-bench-${{ github.ref }}-${{ inputs.runner || 'default' }}
@@ -63,7 +69,15 @@ jobs:
         run: bash tools/fetch.sh
 
       - name: Alternate the reference, controls and candidate on the same clip
-        run: python tools/whistle_attention_probe.py
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          if [[ -n "$BASELINE_SHA" || -n "$CANDIDATE_SHA" ]]; then
+            python tools/whistle_four_head_ab.py "$BASELINE_SHA" "$CANDIDATE_SHA"
+          else
+            python tools/whistle_attention_probe.py
+          fi
 
   bench:
     name: Whistle bench (${{ matrix.name }})
