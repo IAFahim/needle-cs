@@ -310,6 +310,41 @@ public sealed class SpeechTests : IDisposable
         Assert.All(embedding, v => Assert.True(float.IsFinite(v)));
     }
 
+    [Fact]
+    public void EmptyEmbeddingsClearFramesWithoutAllocating()
+    {
+        var pcm = Clip("record.wav");
+        var shortPcm = pcm.AsSpan(0, 159);
+        var nonemptyPcm = pcm.AsSpan(0, 320);
+        var expected = whistle.Embed(nonemptyPcm);
+        Assert.NotEmpty(expected);
+
+        Assert.Empty(whistle.Embed(shortPcm));
+        Assert.Equal(0, whistle.Frames);
+        Assert.NotEmpty(whistle.Embed(nonemptyPcm));
+        Assert.True(whistle.Frames > 0);
+        Assert.Empty(whistle.Embed(ReadOnlySpan<float>.Empty));
+        Assert.Equal(0, whistle.Frames);
+
+        for (var i = 0; i < 256; i++)
+        {
+            whistle.Embed(shortPcm);
+            whistle.Embed(ReadOnlySpan<float>.Empty);
+        }
+
+        var lengths = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1024; i++)
+        {
+            lengths += whistle.Embed(shortPcm).Length;
+            lengths += whistle.Embed(ReadOnlySpan<float>.Empty).Length;
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, lengths);
+        Assert.Equal(0L, allocated);
+        Assert.Equal(expected, whistle.Embed(nonemptyPcm));
+    }
+
     static void AssertSpanMatches(Transcription expected, SpeechSpan actual, byte[] utf8, WordSlice[] slices, string clip)
     {
         Assert.False(actual.Truncated, clip);
@@ -415,6 +450,7 @@ public sealed class SpeechTests : IDisposable
         Assert.Contains("speed of sound", spare.Transcribe(Clip("record.wav")).Text);
         spare.Dispose();
         spare.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => spare.Embed(ReadOnlySpan<float>.Empty));
         Assert.Throws<ObjectDisposedException>(() => spare.Transcribe(Clip("record.wav")));
         Assert.Throws<ObjectDisposedException>(() => spare.TranscribeUtf8(Clip("record.wav"), new byte[64], new WordSlice[4]));
     }
