@@ -1,9 +1,12 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
@@ -14,9 +17,11 @@ public sealed class SpeechTests : IDisposable
 
     readonly Model model;
     readonly Whistle whistle;
+    readonly ITestOutputHelper output;
 
-    public SpeechTests()
+    public SpeechTests(ITestOutputHelper output)
     {
+        this.output = output;
         if (!File.Exists(Whistle) || !File.Exists(Path.Combine(Assets.Root, "ref/audio/record.wav"))) throw new InvalidOperationException("missing whistle.cact or ref/audio; run tools/fetch.sh");
         model = Model.Open(Whistle);
         whistle = new Whistle(model, 4);
@@ -105,12 +110,71 @@ public sealed class SpeechTests : IDisposable
     {
         var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate).ToArray();
         for (var i = 0; i < clip.Length; i++) clip[i] *= gain;
+        var stages = Environment.GetEnvironmentVariable("NEEDLE_BEAM_STAGE_RECEIPT") == "1"
+            ? new System.Collections.Generic.List<string>() : null;
+        if (stages != null)
+        {
+            Assert.True(BitConverter.IsLittleEndian);
+            RequireFixture("hf/whistle/whistle.cact", "whistle", "whistle.cact");
+            RequireFixture("audio/test_long.wav", "cactus", "test_long.wav");
+            Report("input", "pcm", clip);
+        }
         whistle.BeamWidth = 1;
+        if (stages != null) whistle.Observer = (stage, values) => Report("greedy", stage, values);
         var greedy = whistle.Transcribe(clip, "en").Text;
         whistle.BeamWidth = beamWidth;
+        if (stages != null) whistle.Observer = (stage, values) => Report("beam", stage, values);
+#if NEEDLE_BEAM_TRACE
+        if (stages != null && Environment.GetEnvironmentVariable("NEEDLE_BEAM_TAIL_CASE") ==
+            $"width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8}")
+            new BeamTailReceipt(output).Attach(whistle);
+#endif
         var beam = whistle.Transcribe(clip, "en").Text;
-        Assert.DoesNotMatch(@"(?i)\bVictoria\b", greedy);
-        Assert.True(beam.Contains("queen in Victoria"), $"beam: {beam}\ngreedy: {greedy}");
+        if (stages != null)
+        {
+            whistle.Observer = null;
+            foreach (var entry in stages) output.WriteLine(entry);
+        }
+        const string greedyForbidden = @"(?i)\bVictoria\b";
+        var recovered = beam.Contains("queen in Victoria");
+        if (Environment.GetEnvironmentVariable("NEEDLE_BEAM_RECEIPT") == "1")
+        {
+            var reason = Regex.IsMatch(greedy, greedyForbidden) ? "greedy-recovered" : recovered ? "none" : "beam-missed";
+            output.WriteLine($"NEEDLE_BEAM_RECEIPT runtime={Environment.Version} tier={Tiers.Active} width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} greedy={Digest(greedy)} beam={Digest(beam)} reason={reason}");
+        }
+        Assert.DoesNotMatch(greedyForbidden, greedy);
+        Assert.True(recovered, $"beam: {beam}\ngreedy: {greedy}");
+
+        static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+        void Report(string pass, string stage, ReadOnlySpan<float> values)
+        {
+            var digest = Convert.ToHexStringLower(SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values)));
+            stages!.Add($"NEEDLE_BEAM_STAGE width={beamWidth} gain={BitConverter.SingleToUInt32Bits(gain):x8} pass={pass} stage={stage} count={values.Length} sha256={digest}");
+        }
+
+        static void RequireFixture(string localPath, string source, string remotePath)
+        {
+            string? digest = null;
+            long size = 0;
+            foreach (var line in File.ReadLines(Path.Combine(Assets.Root, "tools", "ref.lock")))
+            {
+                var fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length == 0 || fields[0] != "file") continue;
+                if (fields.Length != 6)
+                    throw new InvalidDataException("Malformed file record in tools/ref.lock.");
+                if (fields[5] != localPath) continue;
+                if (digest != null || fields[3] != source || fields[4] != remotePath ||
+                    !Regex.IsMatch(fields[1], @"\A[0-9a-f]{64}\z") ||
+                    !long.TryParse(fields[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out size) || size <= 0)
+                    throw new InvalidDataException($"Invalid or duplicate pin for {localPath} in tools/ref.lock.");
+                digest = fields[1];
+            }
+            if (digest == null) throw new InvalidDataException($"Missing pin for {localPath} in tools/ref.lock.");
+            using var bytes = File.OpenRead(Path.Combine(Assets.Root, "ref", localPath));
+            Assert.Equal(size, bytes.Length);
+            Assert.Equal(digest, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        }
     }
 
     [Fact]
