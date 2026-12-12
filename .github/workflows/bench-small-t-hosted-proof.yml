@@ -17,13 +17,13 @@ jobs:
       - name: Check out the exact baseline
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: e2f47e307655c1276a997fc93a7516c730449712
+          ref: f8b85182789f0986c95fdfaf9a61f81758c9ec0d
           path: stock
           persist-credentials: false
       - name: Check out the exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 1a3dc3692847c0ba9c5955ccd8619fc6b6eb8668
+          ref: 9758bd9c2abf6573ff7dca60857a1d1fd572a6a9
           path: candidate
           persist-credentials: false
       - name: Select .NET SDK 10.0.404
@@ -34,9 +34,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stock rev-parse HEAD)" = e2f47e307655c1276a997fc93a7516c730449712
-          test "$(git -C candidate rev-parse HEAD)" = 1a3dc3692847c0ba9c5955ccd8619fc6b6eb8668
-          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = e77b299f70ea834038b2efdfbb7f4d31cb1feaf0
+          test "$(git -C stock rev-parse HEAD)" = f8b85182789f0986c95fdfaf9a61f81758c9ec0d
+          test "$(git -C candidate rev-parse HEAD)" = 9758bd9c2abf6573ff7dca60857a1d1fd572a6a9
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = f93514763c596944cb715437833a9e1262793cef
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
           dotnet --version
           test "$(dotnet --version)" = 10.0.404
