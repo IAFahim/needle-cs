@@ -1,0 +1,76 @@
+name: Round 3 same-host controls
+
+on:
+  pull_request:
+    branches: [master]
+    paths: [.github/workflows/round-3-diagnostic.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ref-fixtures
+          path: ref
+          run-id: 48903859523
+          github-token: ${{ github.token }}
+      - name: Run master and PR controls against the same fixtures and CPU
+        shell: bash
+        run: |
+          grep -m1 'model name' /proc/cpuinfo || sysctl -n machdep.cpu.brand_string
+          dotnet --version
+          git show bf82c5a:tests/Needle.Tests/BatchedHostTests.cs | sed 's/\[PotionRequestFact\]/[Fact]/' > "$RUNNER_TEMP/BatchedHostTests.cs"
+          for commit in 163b3fa 4fed539 bf82c5a; do
+            git checkout --detach "$commit"
+            git rev-parse HEAD
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              cp "$RUNNER_TEMP/BatchedHostTests.cs" tests/Needle.Tests/BatchedHostTests.cs
+              dotnet test tests/Needle.Tests -c Release --filter 'FullyQualifiedName~PotionRequestCallsGiveItemOrIsRefusedButNeverAnotherAction' --logger 'console;verbosity=detailed' || echo "potion control failed at $commit"
+              git restore tests/Needle.Tests/BatchedHostTests.cs
+              continue
+            fi
+            dotnet run -c Release --project src/Needle.Cli -- cpu
+            python3 - <<'PY'
+          from pathlib import Path
+          path = Path('tests/Needle.Tests/NativeParityTests.cs')
+          source = path.read_text()
+          test = source.index('public void LongContextStaysCloseToNative()')
+          before, method = source[:test], source[test:]
+          method = method.replace('if (!Ready()) return;', 'Assert.True(Ready());', 1)
+          start = method.index('            Assert.InRange(actual.Confidence')
+          end = method.index('\n', start)
+          method = method[:start] + '''            output.WriteLine($"turn={index} delta={Math.Abs((actual.Confidence ?? double.NaN) - (expected.Confidence ?? 0)):F6} bound={bound:F2} forked={forked}");
+                      if (index < 4) Report(query, system, expected, actual);''' + method[end:]
+          path.write_text(before + method)
+          PY
+            for tier in auto scalar avx2 avx512bw avx512vnni avxvnni avxvnniint8; do
+              if [[ "$tier" == auto ]]; then
+                unset NEEDLE_TIER
+              else
+                export NEEDLE_TIER="$tier"
+                if ! dotnet run -c Release --no-build --project src/Needle.Cli -- cpu; then
+                  continue
+                fi
+              fi
+              echo "long-context control $commit / $tier"
+              dotnet test tests/Needle.Tests -c Release --filter 'FullyQualifiedName~LongContextStaysCloseToNative' --logger 'console;verbosity=detailed' || echo "long-context control failed at $commit / $tier"
+            done
+            unset NEEDLE_TIER
+            git restore tests/Needle.Tests/NativeParityTests.cs
+          done
