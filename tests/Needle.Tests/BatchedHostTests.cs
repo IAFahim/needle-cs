@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using Xunit;
 using Xunit.Abstractions;
@@ -117,7 +118,7 @@ public sealed class BatchedHostTests
     public void BatchedBurstsPublishInOrderAndBeatLegacySingles()
     {
         const int threads = 4;
-        var queries = BenchPrompts.Game;
+        var queries = Array.ConvertAll(BenchPrompts.Game, query => query == "give Lyra 3 potions" ? "move to 300, 80" : query);
         double batchedMs, legacyMs;
         using (var batched = new NeedleHost())
         {
@@ -160,6 +161,44 @@ public sealed class BatchedHostTests
         }
         output.WriteLine($"burst-10 batched {batchedMs:0} ms vs legacy singles {legacyMs:0} ms (x{legacyMs / batchedMs:0.0})");
         Assert.True(batchedMs < legacyMs, $"batched ({batchedMs:0} ms) should beat legacy singles ({legacyMs:0} ms)");
+    }
+
+    [PotionRequestFact]
+    public void PotionRequestCallsGiveItemOrIsRefusedButNeverAnotherAction()
+    {
+        Assets.Require();
+        const string potionRequest = "give Lyra 3 potions";
+        var queries = BenchPrompts.Game;
+        var potion = Array.IndexOf(queries, potionRequest);
+        Assert.True(potion >= 0, $"the game burst no longer asks \"{potionRequest}\"");
+        ChannelReply reply;
+        using (var batched = new NeedleHost())
+        {
+            var channel = batched.Start(Options(threads: 4, maxBatch: 16));
+            var tickets = SubmitAll(channel, queries);
+            reply = ReceiveAll(channel, tickets)[tickets[potion]];
+        }
+        var calls = CallsOf(reply);
+        var givesLyraThreePotions = reply.Reply.Status == ReplyStatus.Called && IsGiveLyraThreePotions(calls);
+        var refused = reply.Reply.Status == ReplyStatus.Refused;
+        var outcome = givesLyraThreePotions ? "exact give_item call" : refused ? "refused" : "wrong action";
+        output.WriteLine($"{potionRequest} -> {outcome}: status {reply.Reply.Status}, head {reply.Reply.HeadConfidence:0.###}, " +
+            $"confidence {reply.Reply.Confidence:0.###}, calls {calls}");
+        Assert.True(givesLyraThreePotions || refused,
+            $"\"{potionRequest}\" must call give_item with potion, 3 and Lyra or be refused, but the host answered {reply.Reply.Status} {calls}");
+    }
+
+    static bool IsGiveLyraThreePotions(string calls)
+    {
+        using var json = JsonDocument.Parse(calls);
+        if (json.RootElement.ValueKind != JsonValueKind.Array || json.RootElement.GetArrayLength() != 1) return false;
+        var call = json.RootElement[0];
+        return call.ValueKind == JsonValueKind.Object
+            && call.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals("give_item")
+            && call.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.String && item.ValueEquals("potion")
+            && arguments.TryGetProperty("count", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var howMany) && howMany == 3
+            && arguments.TryGetProperty("to", out var to) && to.ValueKind == JsonValueKind.String && to.ValueEquals("Lyra");
     }
 
     static ChannelReply RoundTrip(NeedleChannel channel, ReadOnlySpan<byte> query, out long ticks, bool injectSlowdown = false)
@@ -248,6 +287,46 @@ public sealed class BatchedHostTests
         Assert.Equal(ReplyStatus.Responded, expected.Reply.Status);
         Assert.Equal(expected.Reply.Status, actual.Reply.Status);
         Assert.Equal(ResponseOf(expected).Trim(), ResponseOf(actual).Trim());
+    }
+
+    [Fact]
+    public void BatchedDrainKeepsCompactedInputsAndRepliesInTicketOrder()
+    {
+        using var host = new NeedleHost();
+        var channel = host.Start(new HostOptions
+        {
+            ModelPath = Assets.Model, ToolsJson = File.ReadAllText(Assets.Tools), StatelessQueries = true, MaxBatchSize = 3,
+            Session = new NeedleOptions { Threads = 1, AutoDate = false, System = "", RetrievalTopK = 32 },
+        });
+        var paris = "what's it like in Paris right now?"u8;
+        var lagos = "what's it like in Lagos right now?"u8;
+        var expectedParis = RoundTrip(channel, paris, out _);
+        var expectedLagos = RoundTrip(channel, lagos, out _);
+        Assert.Equal(ReplyStatus.Called, expectedParis.Reply.Status);
+        Assert.Equal(ReplyStatus.Called, expectedLagos.Reply.Status);
+        Assert.NotEqual(CallsOf(expectedParis), CallsOf(expectedLagos));
+
+        WaitUntilParked(host);
+        var batch = Assert.IsType<BatchedSession>(HostField(host, "batch"));
+        var turn = Volatile.Read(ref batch.TurnGate);
+        var first = Enqueue(channel, paris);
+        var skip = Enqueue(channel, "stop everything"u8);
+        var last = Enqueue(channel, lagos);
+        channel.Cancel(skip);
+        channel.Wake();
+
+        Assert.True(YieldingWait(channel, out var actual, 120_000));
+        Assert.Equal(first, actual.Ticket);
+        AssertSameReply("Paris", expectedParis, actual);
+        Assert.True(YieldingWait(channel, out actual, 120_000));
+        Assert.Equal(skip, actual.Ticket);
+        Assert.Equal(ReplyStatus.Cancelled, actual.Reply.Status);
+        Assert.Equal(0, actual.Reply.PromptTokens);
+        Assert.Equal(0, actual.Reply.Utf8Length);
+        Assert.True(YieldingWait(channel, out actual, 120_000));
+        Assert.Equal(last, actual.Ticket);
+        AssertSameReply("Lagos", expectedLagos, actual);
+        Assert.NotEqual(turn, Volatile.Read(ref batch.TurnGate));
     }
 
     [Fact]

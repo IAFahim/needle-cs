@@ -170,21 +170,23 @@ block4:
 # rbp prefetch distance, r12 cols (3 * stride bytes during corrections), r13 3 * cols,
 # r15 stride bytes, rcx/rdx/rsi/rdi/r14 scratch.
 
-.macro PCORR
+.macro PCORR tokens
     vxorps ymm0, ymm0, ymm0
     vxorps ymm1, ymm1, ymm1
-    vxorps ymm2, ymm2, ymm2
-    vxorps ymm3, ymm3, ymm3
     vpxord ymm28, ymm28, ymm28
     vpxord ymm29, ymm29, ymm29
+.if \tokens == 4
+    vxorps ymm2, ymm2, ymm2
+    vxorps ymm3, ymm3, ymm3
     vpxord ymm30, ymm30, ymm30
     vpxord ymm31, ymm31, ymm31
     lea r12, [r15 + r15*2]
+.endif
     mov r13, r10
     mov rsi, [rax+40]
     mov rdi, [rax+48]
     mov r14, rbx
-    lea rdx, [rbx + r15*4]
+    lea rdx, [rbx + r15*\tokens]
     xor ecx, ecx
 1:
     vpmovzxwd ymm18, [r13]
@@ -193,8 +195,10 @@ block4:
     vpslld ymm19, ymm19, 13
     PCORR1 0, ymm0, ymm28, "[rsi]", "[rdi]", "[r14]", "[rdx]"
     PCORR1 1, ymm1, ymm29, "[rsi + r15]", "[rdi + r15]", "[r14 + r15]", "[rdx + r15]"
+.if \tokens == 4
     PCORR1 2, ymm2, ymm30, "[rsi + r15*2]", "[rdi + r15*2]", "[r14 + r15*2]", "[rdx + r15*2]"
     PCORR1 3, ymm3, ymm31, "[rsi + r12]", "[rdi + r12]", "[r14 + r12]", "[rdx + r12]"
+.endif
     add r13, 16
     add rsi, 32
     add rdi, 32
@@ -248,23 +252,36 @@ block4:
 .endif
 .endm
 
-.macro PTOKENS a0, a1, a2, a3
+.macro PTOKENS tokens, a0, a1, a2, a3
     PDOT \a0, "[rsi]", "[rsi+32]", "[rsi+64]", "[rsi+96]", "[r14]"
     PDOT \a1, "[rsi+r12]", "[rsi+r12+32]", "[rsi+r12+64]", "[rsi+r12+96]", "[r14+r15]"
+.if \tokens == 4
     PDOT \a2, "[rsi+r12*2]", "[rsi+r12*2+32]", "[rsi+r12*2+64]", "[rsi+r12*2+96]", "[r14+r15*2]"
     PDOT \a3, "[rsi+r13]", "[rsi+r13+32]", "[rsi+r13+64]", "[rsi+r13+96]", "[rdi+r15]"
+.endif
 .endm
 
 # Store lanes of xmm4 to y[0], y[ldy], y[2 ldy], y[3 ldy] with y in rcx and ldy bytes in rdx.
-.macro PSTORE
+.macro PSTORE tokens
+    vhaddps ymm4, ymm0, ymm1
+.if \tokens == 4
+    vhaddps ymm5, ymm2, ymm3
+    vhaddps ymm4, ymm4, ymm5
+.else
+    vhaddps ymm4, ymm4, ymm4
+.endif
+    vextractf128 xmm5, ymm4, 1
+    vaddps xmm4, xmm4, xmm5
     vmovss [rcx], xmm4
     vextractps [rcx + rdx], xmm4, 1
+.if \tokens == 4
     vextractps [rcx + rdx*2], xmm4, 2
     lea rsi, [rcx + rdx*2]
     vextractps [rsi + rdx], xmm4, 3
+.endif
 .endm
 
-.macro PAIR4 bits, gbytes
+.macro PAIR bits, gbytes, tokens
     mov rax, rdi
     push rbx
     push rbp
@@ -289,9 +306,11 @@ block4:
     cmp qword ptr [rax+88], 0
     je 9f
 2:
-    PCORR
+    PCORR \tokens
     mov r12, [rax+104]
+.if \tokens == 4
     lea r13, [r12 + r12*2]
+.endif
     xor edx, edx
     xor ecx, ecx
     mov rsi, [rax+56]
@@ -306,12 +325,12 @@ block4:
     lea r14, [rbx + rdx*4]
     lea rdi, [r14 + r15*2]
     PEXPAND \bits, "[r8 + rcx]", "[r8 + rcx + 32]"
-    PTOKENS ymm0, ymm1, ymm2, ymm3
-    lea r14, [r14 + r15*4]
+    PTOKENS \tokens, ymm0, ymm1, ymm2, ymm3
+    lea r14, [r14 + r15*\tokens]
     lea rdi, [r8 + rcx]
     PEXPAND \bits, "[rdi + r9]", "[rdi + r9 + 32]"
     lea rdi, [r14 + r15*2]
-    PTOKENS ymm28, ymm29, ymm30, ymm31
+    PTOKENS \tokens, ymm28, ymm29, ymm30, ymm31
     add rcx, \gbytes
     add rsi, 128
     inc rdx
@@ -320,23 +339,15 @@ block4:
     mov rcx, [rax+80]
     mov rdx, [rax+112]
     shl rdx, 2
-    vhaddps ymm4, ymm0, ymm1
-    vhaddps ymm5, ymm2, ymm3
-    vhaddps ymm4, ymm4, ymm5
-    vextractf128 xmm5, ymm4, 1
-    vaddps xmm4, xmm4, xmm5
-    PSTORE
+    PSTORE \tokens
     vmovaps ymm0, ymm28
     vmovaps ymm1, ymm29
+.if \tokens == 4
     vmovaps ymm2, ymm30
     vmovaps ymm3, ymm31
-    vhaddps ymm4, ymm0, ymm1
-    vhaddps ymm5, ymm2, ymm3
-    vhaddps ymm4, ymm4, ymm5
-    vextractf128 xmm5, ymm4, 1
-    vaddps xmm4, xmm4, xmm5
+.endif
     add rcx, 4
-    PSTORE
+    PSTORE \tokens
     add rcx, 4
     mov [rax+80], rcx
     lea r8, [r8 + r9*2]
@@ -358,9 +369,17 @@ block4:
 
 .globl pair2
 pair2:
-    PAIR4 2, 32
+    PAIR 2, 32, 4
 .balign 64, 0xcc
 .globl pair4
 pair4:
-    PAIR4 4, 64
+    PAIR 4, 64, 4
+.balign 64, 0xcc
+.globl pairTwoTokens2
+pairTwoTokens2:
+    PAIR 2, 32, 2
+.balign 64, 0xcc
+.globl pairTwoTokens4
+pairTwoTokens4:
+    PAIR 4, 64, 2
 .balign 64, 0xcc

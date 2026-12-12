@@ -497,6 +497,42 @@ public sealed unsafe class NeonTests
     }
 
     [Theory]
+    [InlineData(2, 127, -128)]
+    [InlineData(2, 127, 127)]
+    [InlineData(2, 0, -128)]
+    [InlineData(2, 0, 127)]
+    [InlineData(4, 127, -128)]
+    [InlineData(4, 127, 127)]
+    [InlineData(4, 0, -128)]
+    [InlineData(4, 0, 127)]
+    public void OneTokenRowsHoldExtremeCodebookBytesAndActivations(int bits, int codebookByte, int value)
+    {
+        if (!Simd.UseNeon) return;
+        const int rows = 9;
+        const int cols = 768;
+        var w = MakeWeights(rows, cols, bits, 70 + bits + codebookByte);
+        for (var i = 0; i < 32; i++) w.Book->Bytes[i] = (byte)codebookByte;
+        var groups = cols / Cq.GroupSize;
+        var stride = (groups + 7) & ~7;
+        var values = stackalloc sbyte[cols];
+        var scales = stackalloc float[stride];
+        var offsets = stackalloc float[stride];
+        for (var i = 0; i < cols; i++) values[i] = (sbyte)value;
+        for (var g = 0; g < stride; g++)
+        {
+            scales[g] = g < groups ? 0.01f : 0f;
+            offsets[g] = g < groups ? Codebook.Bias * value * Cq.GroupSize : 0f;
+        }
+        var activations = new Activations(values, scales, offsets, cols);
+        var expected = stackalloc float[rows];
+        var actual = stackalloc float[rows];
+        Scalar.MatMulRows(w, activations, 1, expected, rows, 0, rows);
+        Neon.MatMulRows(w, activations, 1, actual, rows, 0, rows);
+        AssertMatMulClose(actual, expected, rows, $"Extreme{bits} byte {codebookByte} value {value}");
+        FreeWeights(w);
+    }
+
+    [Theory]
     [InlineData(2, 9, 768, 1, 0, 9)]
     [InlineData(2, 9, 768, 1, 2, 6)]
     [InlineData(2, 9, 768, 4, 1, 8)]

@@ -67,27 +67,22 @@ public sealed unsafe partial class NeedleSession
         if (reply.Status == ReplyStatus.Failed && reply.Failure != FailureReason.CallsBufferTooSmall)
             return new CallResult { Success = false, Error = Describe(reply.Failure), Reasoning = reasoning };
 
-        var timing = new CallResult
-        {
-            PrefillTokens = reply.PromptTokens,
-            DecodeTokens = reply.DecodeTokens,
-            TimeToFirstTokenMs = reply.FirstTokenTicks * 1000.0 / ticksPerSecond,
-            PrefillTps = reply.PromptTokens / Math.Max(1e-9, reply.PrefillTicks / ticksPerSecond),
-            DecodeTps = reply.DecodeTokens / Math.Max(1e-9, (reply.ElapsedTicks - reply.PrefillTicks) / ticksPerSecond),
-            TotalMs = reply.ElapsedTicks * 1000.0 / ticksPerSecond,
-        };
+        var firstTokenMs = reply.FirstTokenTicks * 1000.0 / ticksPerSecond;
+        var prefillTps = reply.PromptTokens / Math.Max(1e-9, reply.PrefillTicks / ticksPerSecond);
+        var decodeTps = reply.DecodeTokens / Math.Max(1e-9, (reply.ElapsedTicks - reply.PrefillTicks) / ticksPerSecond);
+        var totalMs = reply.ElapsedTicks * 1000.0 / ticksPerSecond;
         if (reply.Status == ReplyStatus.Responded)
             return new CallResult
             {
                 Reasoning = reasoning,
                 Response = Decode(buffers.Response, reply.ResponseLength),
                 Confidence = reply.Confidence,
-                PrefillTokens = timing.PrefillTokens,
-                DecodeTokens = timing.DecodeTokens,
-                TimeToFirstTokenMs = timing.TimeToFirstTokenMs,
-                PrefillTps = timing.PrefillTps,
-                DecodeTps = timing.DecodeTps,
-                TotalMs = timing.TotalMs,
+                PrefillTokens = reply.PromptTokens,
+                DecodeTokens = reply.DecodeTokens,
+                TimeToFirstTokenMs = firstTokenMs,
+                PrefillTps = prefillTps,
+                DecodeTps = decodeTps,
+                TotalMs = totalMs,
             };
 
         var json = buffers.Calls;
@@ -112,12 +107,12 @@ public sealed unsafe partial class NeedleSession
             Confidence = reply.Confidence,
             HeadConfidence = confidenceScratch == null ? null : reply.HeadConfidence,
             DecodeConfidence = reply.DecodeConfidence,
-            PrefillTokens = timing.PrefillTokens,
-            DecodeTokens = timing.DecodeTokens,
-            TimeToFirstTokenMs = timing.TimeToFirstTokenMs,
-            PrefillTps = timing.PrefillTps,
-            DecodeTps = timing.DecodeTps,
-            TotalMs = timing.TotalMs,
+            PrefillTokens = reply.PromptTokens,
+            DecodeTokens = reply.DecodeTokens,
+            TimeToFirstTokenMs = firstTokenMs,
+            PrefillTps = prefillTps,
+            DecodeTps = decodeTps,
+            TotalMs = totalMs,
         };
     }
 

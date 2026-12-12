@@ -277,7 +277,7 @@ internal static unsafe class Gemv
     }
 
     // Every whole two-row pair in [n, end) for four tokens through the EVEX kernel (same order as Pair4).
-    static int EvexPairs<TPlanes>(in Cq w, int n, int end, int stride, int cols, in PlaneTables tables, float* weightedScales, float* offsets, sbyte* values, float* scaled, long prefetchDistance, float* y, int ldy)
+    static int EvexPairs<TPlanes>(in Cq w, int n, int end, int stride, int cols, in PlaneTables tables, float* weightedScales, float* offsets, sbyte* values, float* scaled, long prefetchDistance, float* y, int ldy, int tokens)
         where TPlanes : struct, IPlaneLayout
     {
         var pairs = (end - n) / 2;
@@ -304,7 +304,7 @@ internal static unsafe class Gemv
             Cols = cols,
             Ldy = ldy,
         };
-        EvexVnni.Pairs(TPlanes.GroupBytes == 32 ? 2 : 4, &args);
+        EvexVnni.Pairs(TPlanes.GroupBytes == 32 ? 2 : 4, tokens, &args);
         return n + pairs * 2;
     }
 
@@ -438,8 +438,7 @@ internal static unsafe class Gemv
     {
         if (UseEvex)
         {
-            Rows(w, a, token, y, rowStart, rowEnd);
-            Rows(w, a, token + 1, y + ldy, rowStart, rowEnd);
+            Tile2Evex(w, a, token, y, ldy, rowStart, rowEnd);
         }
         else if (UsePermute)
         {
@@ -448,6 +447,12 @@ internal static unsafe class Gemv
         }
         else if (w.Bits == 2) Tile2Dot<TwoBitPlanes>(w, a, token, y, ldy, rowStart, rowEnd);
         else Tile2Dot<FourBitPlanes>(w, a, token, y, ldy, rowStart, rowEnd);
+    }
+
+    internal static void Tile2Evex(in Cq w, in Activations a, int token, float* y, int ldy, int rowStart, int rowEnd)
+    {
+        if (w.Bits == 2) Tile2<PermuteTwoBitPlanes, Avx2Dot>(w, a, token, y, ldy, rowStart, rowEnd, true);
+        else Tile2<PermuteFourBitPlanes, Avx2Dot>(w, a, token, y, ldy, rowStart, rowEnd, true);
     }
 
     static void Tile2Dot<TPlanes>(in Cq w, in Activations a, int token, float* y, int ldy, int rowStart, int rowEnd) where TPlanes : struct, IPlaneLayout
@@ -497,7 +502,7 @@ internal static unsafe class Gemv
         var prefetchDistance = (long)PrefetchBlocks * 2 * rowBytes;
         var n = rowStart;
         if (evex)
-            n = EvexPairs<TPlanes>(w, n, Math.Min(rowEnd, convertibleRows), stride, cols, tables, weightedScales, offsets, values, scaled, prefetchDistance, y, ldy);
+            n = EvexPairs<TPlanes>(w, n, Math.Min(rowEnd, convertibleRows), stride, cols, tables, weightedScales, offsets, values, scaled, prefetchDistance, y, ldy, TileTokens);
         for (; n + 2 <= rowEnd && n + 2 <= convertibleRows; n += 2)
             Pair4<TPlanes, TDot>(w.Indices + (long)n * rowBytes, rowBytes, w.Norms + (long)n * groups, groups, stride, cols, tables, weightedScales, offsets, values, scaled, rowFactors, groupBytes, prefetchDistance, y + n, ldy);
         for (; n < rowEnd; n++)
@@ -605,11 +610,11 @@ internal static unsafe class Gemv
     static Vector256<float> ApplyPlanesVec<TDot>(Vector256<byte> p0, Vector256<byte> p1, Vector256<byte> p2, Vector256<byte> p3, Vector256<sbyte> x0, Vector256<sbyte> x1, Vector256<sbyte> x2, Vector256<sbyte> x3, float* scale, Vector256<float> accumulator) where TDot : struct, IInt8Dot =>
         Fma.MultiplyAdd(Avx.ConvertToVector256Single(Dot<TDot>(p0, p1, p2, p3, x0, x1, x2, x3)), Avx.BroadcastScalarToVector256(scale), accumulator);
 
-    static void Tile2<TPlanes, TDot>(in Cq w, in Activations a, int token, float* y, int ldy, int rowStart, int rowEnd)
+    static void Tile2<TPlanes, TDot>(in Cq w, in Activations a, int token, float* y, int ldy, int rowStart, int rowEnd, bool evex = false)
         where TPlanes : struct, IPlaneLayout
         where TDot : struct, IInt8Dot
-        {
-            if (UsePanel) { Tile2Panel<TPlanes, TDot>(w, a, token, y, ldy, rowStart, rowEnd); return; }
+    {
+        if (!evex && UsePanel) { Tile2Panel<TPlanes, TDot>(w, a, token, y, ldy, rowStart, rowEnd); return; }
         const int Tokens = 2;
         var groups = w.Groups;
         var stride = a.Stride;
@@ -630,6 +635,16 @@ internal static unsafe class Gemv
         var convertibleRows = (long)w.Rows * groups < paddedGroups ? 0 : (int)(((long)w.Rows * groups - paddedGroups) / groups) + 1;
         var prefetchDistance = (long)PrefetchBlocks * 2 * rowBytes;
         var n = rowStart;
+        if (evex)
+        {
+            n = EvexPairs<TPlanes>(w, n, Math.Min(rowEnd, convertibleRows), stride, cols, tables, weightedScales, offsets, values, scaled, prefetchDistance, y, ldy, Tokens);
+            if (n < rowEnd)
+            {
+                Rows(w, a, token, y, n, rowEnd);
+                Rows(w, a, token + 1, y + ldy, n, rowEnd);
+            }
+            return;
+        }
         for (; n + 2 <= rowEnd && n + 2 <= convertibleRows; n += 2)
             Pair2<TPlanes, TDot>(w.Indices + (long)n * rowBytes, rowBytes, w.Norms + (long)n * groups, groups, stride, cols, tables, weightedScales, offsets, values, scaled, rowFactors, groupBytes, prefetchDistance, y + n, ldy);
         for (; n < rowEnd; n++)
