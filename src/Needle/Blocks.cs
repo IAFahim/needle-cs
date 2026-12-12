@@ -47,7 +47,6 @@ internal static unsafe class Attention
     const int Lanes = 8;
     const int PositionBlock = 4;
     const float InverseSqrtQkDim = 0.14433756729740643f;
-    const float WeightLevels = 65535f;
 
 #if NEEDLE_SIMD
     static readonly bool UseVnni = AvxVnni.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null;
@@ -172,7 +171,7 @@ internal static unsafe class Attention
         ScoresVnni(tile);
         Normalizers(tile, inverse);
         CaptureProbabilities(tile, inverse);
-        ValuesInt8(tile, inverse);
+        ValuesFloat(tile, inverse);
     }
 
     [SkipLocalsInit]
@@ -646,194 +645,6 @@ internal static unsafe class Attention
         Avx.Store(output + 8, Avx.Multiply(a1, scale));
         Avx.Store(output + 16, Avx.Multiply(a2, scale));
         Avx.Store(output + 24, Avx.Multiply(a3, scale));
-    }
-
-    [SkipLocalsInit]
-    public static void ValuesInt8(in AttentionTile tile, float* inverse)
-    {
-        var count = tile.Count;
-        var last = count - 1;
-        var blocks = (count + PositionBlock - 1) / PositionBlock;
-        var scores = tile.Scores;
-        var valueScales = tile.ValueScales + (long)tile.First * tile.ScaleStride;
-        var scaleStride = tile.ScaleStride;
-        for (var s = count; s < blocks * PositionBlock; s++) Avx.Store(scores + s * Lanes, Vector256<float>.Zero);
-        var peak0 = Vector256<float>.Zero;
-        var peak1 = peak0;
-        var peak2 = peak0;
-        var peak3 = peak0;
-        var bulk = count & ~3;
-        var pPos = 0;
-        for (; pPos < bulk; pPos += PositionBlock)
-        {
-            var at = scores + pPos * Lanes;
-            var vs = valueScales + (long)pPos * scaleStride;
-            var w0 = Avx.Multiply(Avx.LoadVector256(at), Vector256.Create(vs[0]));
-            var w1 = Avx.Multiply(Avx.LoadVector256(at + Lanes), Vector256.Create(vs[scaleStride]));
-            var w2 = Avx.Multiply(Avx.LoadVector256(at + 2 * Lanes), Vector256.Create(vs[2 * scaleStride]));
-            var w3 = Avx.Multiply(Avx.LoadVector256(at + 3 * Lanes), Vector256.Create(vs[3 * scaleStride]));
-            Avx.Store(at, w0);
-            Avx.Store(at + Lanes, w1);
-            Avx.Store(at + 2 * Lanes, w2);
-            Avx.Store(at + 3 * Lanes, w3);
-            peak0 = Avx.Max(peak0, w0);
-            peak1 = Avx.Max(peak1, w1);
-            peak2 = Avx.Max(peak2, w2);
-            peak3 = Avx.Max(peak3, w3);
-        }
-        if (pPos < blocks * PositionBlock)
-        {
-            var at = scores + pPos * Lanes;
-            var w0 = Avx.Multiply(Avx.LoadVector256(at), Vector256.Create(valueScales[(long)pPos * scaleStride]));
-            var w1 = Avx.Multiply(Avx.LoadVector256(at + Lanes), Vector256.Create(valueScales[(long)Math.Min(pPos + 1, last) * scaleStride]));
-            var w2 = Avx.Multiply(Avx.LoadVector256(at + 2 * Lanes), Vector256.Create(valueScales[(long)Math.Min(pPos + 2, last) * scaleStride]));
-            var w3 = Avx.Multiply(Avx.LoadVector256(at + 3 * Lanes), Vector256.Create(valueScales[(long)Math.Min(pPos + 3, last) * scaleStride]));
-            Avx.Store(at, w0);
-            Avx.Store(at + Lanes, w1);
-            Avx.Store(at + 2 * Lanes, w2);
-            Avx.Store(at + 3 * Lanes, w3);
-            peak0 = Avx.Max(peak0, w0);
-            peak1 = Avx.Max(peak1, w1);
-            peak2 = Avx.Max(peak2, w2);
-            peak3 = Avx.Max(peak3, w3);
-        }
-        var peak = Avx.Max(Avx.Max(peak0, peak1), Avx.Max(peak2, peak3));
-        var positive = Avx.Compare(peak, Vector256<float>.Zero, FloatComparisonMode.OrderedGreaterThanNonSignaling);
-        var quantize = Avx.And(Avx.Divide(Vector256.Create(WeightLevels), peak), positive);
-        var factors = stackalloc float[Lanes];
-        Avx.Store(factors, Avx.Multiply(Avx.Divide(peak, Vector256.Create(WeightLevels)), Avx.LoadVector256(inverse)));
-        var transpose = Vector256.Create(0x0C080400u, 0x0D090501u, 0x0E0A0602u, 0x0F0B0703u, 0x0C080400u, 0x0D090501u, 0x0E0A0602u, 0x0F0B0703u).AsByte();
-        var levels = Vector256.Create((int)WeightLevels);
-        var lowMask = Vector256.Create(255);
-        var weights = (byte*)scores;
-        for (var b = 0; b < blocks; b++)
-        {
-            var at = scores + b * PositionBlock * Lanes;
-            var x0 = Avx2.Min(Avx.ConvertToVector256Int32(Avx.Multiply(Avx.LoadVector256(at), quantize)), levels);
-            var x1 = Avx2.Min(Avx.ConvertToVector256Int32(Avx.Multiply(Avx.LoadVector256(at + Lanes), quantize)), levels);
-            var x2 = Avx2.Min(Avx.ConvertToVector256Int32(Avx.Multiply(Avx.LoadVector256(at + 2 * Lanes), quantize)), levels);
-            var x3 = Avx2.Min(Avx.ConvertToVector256Int32(Avx.Multiply(Avx.LoadVector256(at + 3 * Lanes), quantize)), levels);
-            var upper01 = Avx2.PackUnsignedSaturate(Avx2.ShiftRightLogical(x0, 8), Avx2.ShiftRightLogical(x1, 8)).AsInt16();
-            var upper23 = Avx2.PackUnsignedSaturate(Avx2.ShiftRightLogical(x2, 8), Avx2.ShiftRightLogical(x3, 8)).AsInt16();
-            var lower01 = Avx2.PackUnsignedSaturate(Avx2.And(x0, lowMask), Avx2.And(x1, lowMask)).AsInt16();
-            var lower23 = Avx2.PackUnsignedSaturate(Avx2.And(x2, lowMask), Avx2.And(x3, lowMask)).AsInt16();
-            Avx.Store(weights + b * 64, Avx2.Shuffle(Avx2.PackUnsignedSaturate(upper01, upper23), transpose));
-            Avx.Store(weights + b * 64 + 32, Avx2.Shuffle(Avx2.PackUnsignedSaturate(lower01, lower23), transpose));
-        }
-        for (var firstHead = 0; firstHead < tile.Heads; firstHead += 3)
-            for (var firstDim = 0; firstDim < VDim; firstDim += 32)
-                switch (tile.Heads - firstHead)
-                {
-                    case 1: AccumulateInt8<OneHead>(tile, weights, factors, blocks, firstHead, firstDim); break;
-                    case 2: AccumulateInt8<TwoHeads>(tile, weights, factors, blocks, firstHead, firstDim); break;
-                    default: AccumulateInt8<ThreeHeads>(tile, weights, factors, blocks, firstHead, firstDim); break;
-                }
-    }
-
-    static void AccumulateInt8<THeads>(in AttentionTile tile, byte* weights, float* factors, int blocks, int firstHead, int firstDim) where THeads : struct, IHeadCount
-    {
-        var heads = THeads.Value;
-        var h00 = Vector256<int>.Zero;
-        var h01 = h00;
-        var h02 = h00;
-        var h03 = h00;
-        var h10 = h00;
-        var h11 = h00;
-        var h12 = h00;
-        var h13 = h00;
-        var h20 = h00;
-        var h21 = h00;
-        var h22 = h00;
-        var h23 = h00;
-        var l00 = h00;
-        var l01 = h00;
-        var l02 = h00;
-        var l03 = h00;
-        var l10 = h00;
-        var l11 = h00;
-        var l12 = h00;
-        var l13 = h00;
-        var l20 = h00;
-        var l21 = h00;
-        var l22 = h00;
-        var l23 = h00;
-        var last = tile.Count - 1;
-        var rowStride = tile.ValueStride;
-        var rows = tile.Values + (long)tile.First * rowStride + firstDim;
-        for (var b = 0; b < blocks; b++)
-        {
-            var s = b * PositionBlock;
-            var r0 = Avx.LoadVector256(rows + (long)s * rowStride);
-            var r1 = Avx.LoadVector256(rows + (long)Math.Min(s + 1, last) * rowStride);
-            var r2 = Avx.LoadVector256(rows + (long)Math.Min(s + 2, last) * rowStride);
-            var r3 = Avx.LoadVector256(rows + (long)Math.Min(s + 3, last) * rowStride);
-            var low01 = Avx2.UnpackLow(r0, r1).AsInt16();
-            var high01 = Avx2.UnpackHigh(r0, r1).AsInt16();
-            var low23 = Avx2.UnpackLow(r2, r3).AsInt16();
-            var high23 = Avx2.UnpackHigh(r2, r3).AsInt16();
-            var v0 = Avx2.UnpackLow(low01, low23).AsSByte();
-            var v1 = Avx2.UnpackHigh(low01, low23).AsSByte();
-            var v2 = Avx2.UnpackLow(high01, high23).AsSByte();
-            var v3 = Avx2.UnpackHigh(high01, high23).AsSByte();
-            var packed = (uint*)weights + b * 2 * Lanes + firstHead;
-            var upper = Vector256.Create(packed[0]).AsByte();
-            var lower = Vector256.Create(packed[Lanes]).AsByte();
-            h00 = AvxVnni.MultiplyWideningAndAdd(h00, upper, v0);
-            h01 = AvxVnni.MultiplyWideningAndAdd(h01, upper, v1);
-            h02 = AvxVnni.MultiplyWideningAndAdd(h02, upper, v2);
-            h03 = AvxVnni.MultiplyWideningAndAdd(h03, upper, v3);
-            l00 = AvxVnni.MultiplyWideningAndAdd(l00, lower, v0);
-            l01 = AvxVnni.MultiplyWideningAndAdd(l01, lower, v1);
-            l02 = AvxVnni.MultiplyWideningAndAdd(l02, lower, v2);
-            l03 = AvxVnni.MultiplyWideningAndAdd(l03, lower, v3);
-            if (heads > 1)
-            {
-                upper = Vector256.Create(packed[1]).AsByte();
-                lower = Vector256.Create(packed[Lanes + 1]).AsByte();
-                h10 = AvxVnni.MultiplyWideningAndAdd(h10, upper, v0);
-                h11 = AvxVnni.MultiplyWideningAndAdd(h11, upper, v1);
-                h12 = AvxVnni.MultiplyWideningAndAdd(h12, upper, v2);
-                h13 = AvxVnni.MultiplyWideningAndAdd(h13, upper, v3);
-                l10 = AvxVnni.MultiplyWideningAndAdd(l10, lower, v0);
-                l11 = AvxVnni.MultiplyWideningAndAdd(l11, lower, v1);
-                l12 = AvxVnni.MultiplyWideningAndAdd(l12, lower, v2);
-                l13 = AvxVnni.MultiplyWideningAndAdd(l13, lower, v3);
-            }
-            if (heads > 2)
-            {
-                upper = Vector256.Create(packed[2]).AsByte();
-                lower = Vector256.Create(packed[Lanes + 2]).AsByte();
-                h20 = AvxVnni.MultiplyWideningAndAdd(h20, upper, v0);
-                h21 = AvxVnni.MultiplyWideningAndAdd(h21, upper, v1);
-                h22 = AvxVnni.MultiplyWideningAndAdd(h22, upper, v2);
-                h23 = AvxVnni.MultiplyWideningAndAdd(h23, upper, v3);
-                l20 = AvxVnni.MultiplyWideningAndAdd(l20, lower, v0);
-                l21 = AvxVnni.MultiplyWideningAndAdd(l21, lower, v1);
-                l22 = AvxVnni.MultiplyWideningAndAdd(l22, lower, v2);
-                l23 = AvxVnni.MultiplyWideningAndAdd(l23, lower, v3);
-            }
-        }
-        var output = tile.Output + firstHead * VDim + firstDim;
-        StoreDequantized(output, h00, h01, h02, h03, l00, l01, l02, l03, factors[firstHead]);
-        if (heads > 1) StoreDequantized(output + VDim, h10, h11, h12, h13, l10, l11, l12, l13, factors[firstHead + 1]);
-        if (heads > 2) StoreDequantized(output + 2 * VDim, h20, h21, h22, h23, l20, l21, l22, l23, factors[firstHead + 2]);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void StoreDequantized(
-        float* output, Vector256<int> h0, Vector256<int> h1, Vector256<int> h2, Vector256<int> h3,
-        Vector256<int> l0, Vector256<int> l1, Vector256<int> l2, Vector256<int> l3, float factor)
-    {
-        var scale = Vector256.Create(factor);
-        var plane = Vector256.Create(256f);
-        var f0 = Avx.Multiply(Fma.MultiplyAdd(Avx.ConvertToVector256Single(h0), plane, Avx.ConvertToVector256Single(l0)), scale);
-        var f1 = Avx.Multiply(Fma.MultiplyAdd(Avx.ConvertToVector256Single(h1), plane, Avx.ConvertToVector256Single(l1)), scale);
-        var f2 = Avx.Multiply(Fma.MultiplyAdd(Avx.ConvertToVector256Single(h2), plane, Avx.ConvertToVector256Single(l2)), scale);
-        var f3 = Avx.Multiply(Fma.MultiplyAdd(Avx.ConvertToVector256Single(h3), plane, Avx.ConvertToVector256Single(l3)), scale);
-        Avx.Store(output, Avx.Permute2x128(f0, f1, 0x20));
-        Avx.Store(output + 8, Avx.Permute2x128(f2, f3, 0x20));
-        Avx.Store(output + 16, Avx.Permute2x128(f0, f1, 0x31));
-        Avx.Store(output + 24, Avx.Permute2x128(f2, f3, 0x31));
     }
 #endif
     [SkipLocalsInit]
@@ -1387,7 +1198,7 @@ internal static unsafe class HadamardMlp
                 Avx.Multiply(Avx.LoadVector256(d2 + i), condition),
                 Gather(source, permutation + i),
                 Avx.LoadVector256(b2 + i));
-            Avx.Store(destination + i, Avx.Multiply(v, Ops.FastSigmoid(v)));
+            Avx.Store(destination + i, Avx.Multiply(v, Ops.Sigmoid(v)));
         }
 #endif
     }

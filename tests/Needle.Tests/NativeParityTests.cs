@@ -167,7 +167,7 @@ public sealed class NativeParityTests : IDisposable
         native!.Init(system, tools);
         using var session = new NeedleSession(model, tools,
             new NeedleOptions { Threads = 4, AutoDate = false, System = system, Context = 2048 });
-        var turn = new[] { "set a timer for 5 minutes", "what's it like in Lagos right now?", "play some Miles Davis", "set a timer for 3 minutes" };
+        var turn = new[] { "set a timer for 5 minutes", "what's it like in Lagos right now?", "play music by Miles Davis", "set a timer for 3 minutes" };
         var index = 0;
         var drift = 0.0;
         var forked = false;
@@ -181,6 +181,9 @@ public sealed class NativeParityTests : IDisposable
             drift += Math.Abs((actual.Confidence ?? double.NaN) - (expected.Confidence ?? 0));
             output.WriteLine($"tokens~{session.ContextUsed} q={query} native={expected.Confidence:F4} managed={actual.Confidence:F4} head={actual.HeadConfidence:F4} calls={actual.CallNames()}");
             Assert.Equal(expected.CallNames, actual.CallNames());
+            var actualArguments = actual.CallArguments();
+            Assert.True(TermsEqual(expected.CallArguments, actualArguments),
+                $"'{query}': native {expected.CallArguments} vs managed {actualArguments}");
             Assert.InRange(actual.Confidence ?? double.NaN, (expected.Confidence ?? 0) - bound, (expected.Confidence ?? 0) + bound);
             index++;
         }
