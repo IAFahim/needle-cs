@@ -380,7 +380,10 @@ internal static unsafe class Neon
         for (; i < n; i++) x[i] = MathF.Min(MathF.Max(MathF.Round(x[i] * inverse), -128f), 127f) * scale;
     }
 
-    public static float QuantizeInt8(float* x, int n, sbyte* destination)
+    internal static Vector128<int> QuantizeToInt32(Vector128<float> values, bool roundToNearest) =>
+        roundToNearest ? AdvSimd.ConvertToInt32RoundToEven(values) : AdvSimd.ConvertToInt32RoundToZero(values);
+
+    public static float QuantizeInt8(float* x, int n, sbyte* destination, bool roundToNearest = false)
     {
         var peak = AbsMax(x, n);
         var scale = peak > 0f ? peak / 127f : 1f;
@@ -389,7 +392,7 @@ internal static unsafe class Neon
         var i = 0;
         for (; i + 4 <= n; i += 4)
         {
-            var wide = AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x + i), inv));
+            var wide = QuantizeToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x + i), inv), roundToNearest);
             var narrow = AdvSimd.ExtractNarrowingSaturateLower(wide).ToVector128();
             var bytes = AdvSimd.ExtractNarrowingSaturateLower(narrow);
             *(int*)(destination + i) = bytes.AsInt32().ToScalar();

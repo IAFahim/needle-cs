@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -95,11 +96,14 @@ public sealed class ProjectionWidthTests
             }
     }
 
-    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits() => ShippedModelWithMatricesAtTheOtherWidth((_, record) => record.Bits == 2);
+    static byte[] ShippedModelWithEveryTwoBitMatrixAtFourBits() =>
+        WithMatricesAtTheOtherWidth(ShippedModelBytes(), (_, record) => record.Bits == 2);
 
-    static byte[] ShippedModelWithMatricesAtTheOtherWidth(Func<int, TensorRecord, bool> flipRecord)
+    static byte[] ShippedModelWithMatricesAtTheOtherWidth(Func<int, TensorRecord, bool> flipRecord) =>
+        WithMatricesAtTheOtherWidth(ShippedModelBytes(), flipRecord);
+
+    static byte[] WithMatricesAtTheOtherWidth(byte[] shipped, Func<int, TensorRecord, bool> flipRecord)
     {
-        var shipped = ShippedModelBytes();
         var count = TensorCount(shipped);
         var firstData = ReadRecord(shipped, 0).Offset;
         long size = firstData;
@@ -146,6 +150,49 @@ public sealed class ProjectionWidthTests
         Assert.Equal(4, fourBit.ProjectionBits);
         foreach (var query in new[] { "set a timer for 10 minutes", "what's the weather in Paris" })
             Assert.Equal(OnlyCall(shipped, query), OnlyCall(fourBit, query));
+    }
+
+    [Fact]
+    public void FourBitGreedyTokenMatchesTheScalarReference()
+    {
+        using var model = Model.FromBytes(ShippedModelWithEveryTwoBitMatrixAtFourBits());
+        Assert.Equal(4, model.ProjectionBits);
+        using var engine = new Engine(model, contextLength: 128);
+        using var tokenizer = new Tokenizer(model);
+        Span<int> tokens = stackalloc int[64];
+        tokens[0] = tokenizer.BeginId;
+        var count = tokenizer.Encode("the quick brown fox jumps over the lazy dog"u8, tokens[1..]);
+        Assert.True(count > 0);
+        engine.Feed(tokens[..(count + 1)]);
+        Assert.Equal(8121, engine.Greedy());
+    }
+
+    [Fact]
+    public void FourBitWhistleMatchesReferenceStagesAndTranscribesThePinnedClip()
+    {
+        var archive = File.ReadAllBytes(Path.Combine(Assets.Root, "ref/hf/whistle/whistle.cact"));
+        using var model = Model.FromBytes(WithMatricesAtTheOtherWidth(archive, (_, record) => record.Bits == 2));
+        Assert.Equal(4, model.ProjectionBits);
+        using var whistle = new Whistle(model);
+        var pcm = Wav.Read(Path.Combine(Assets.Root, "ref/audio/record.wav"));
+        var observed = new Dictionary<string, float[]>();
+        whistle.Observer = (stage, values) => observed[stage] = values.ToArray();
+        whistle.Observe(pcm, "en");
+        whistle.Observer = null;
+
+        var golden = Path.Combine(Assets.Golden, "whistle", "record");
+        foreach (var (stage, width, floor) in new[]
+        {
+            ("stem", 512, 0.9970), ("encoder", 512, 0.9960),
+            ("cross_key0", 48, 0.9960), ("cross_value_last", 64, 0.9900),
+            ("logits_bos", 0, 0.9999), ("logits_tag", 0, 0.9999),
+        })
+        {
+            var expected = WhistleStageTests.ReadFloats(Path.Combine(golden, stage + ".f32"));
+            var cosine = WhistleStageTests.MeanRowCosine(observed[stage], expected, width == 0 ? expected.Length : width);
+            Assert.True(cosine >= floor, $"{stage} mean cosine {cosine:F6} is below {floor}");
+        }
+        Assert.Equal("In one short sentence, what is the speed of sound at sea level?", whistle.Transcribe(pcm, "en").Text);
     }
 
     [Fact]
@@ -227,7 +274,7 @@ public sealed class ProjectionWidthTests
     public unsafe void TheCoarseTeamExportFillsOnlyForItsOwnAbiAndJobSize()
     {
         var decodeJobBytes = Unsafe.SizeOf<EngineCore<NoClock>.DecodeJob>();
-        var slots = stackalloc nint[2];
+        var slots = stackalloc nint[] { 0, 0 };
         Net10KernelExports.FillTeamAbi((nint)slots, decodeJobBytes, Kernels.CoarseTeamAbi - 1);
         Assert.Equal(0, slots[0]);
         Net10KernelExports.FillTeamAbi((nint)slots, decodeJobBytes + 8, Kernels.CoarseTeamAbi);
@@ -236,5 +283,19 @@ public sealed class ProjectionWidthTests
         Assert.NotEqual(0, slots[0]);
         Assert.NotEqual(0, slots[1]);
         Assert.Null(typeof(Net10KernelExports).GetMethod("FillTeam"));
+    }
+
+    [Fact]
+    public unsafe void TheProjectionExportFillsOnlyForItsOwnAbi()
+    {
+        var slots = stackalloc nint[] { 0, 0, 0 };
+        Net10KernelExports.FillProjectionAbi((nint)slots, Kernels.ProjectionKernelAbi - 1);
+        Assert.Equal(0, slots[0]);
+        Assert.Equal(0, slots[1]);
+        Assert.Equal(0, slots[2]);
+        Net10KernelExports.FillProjectionAbi((nint)slots, Kernels.ProjectionKernelAbi);
+        Assert.NotEqual(0, slots[0]);
+        Assert.NotEqual(0, slots[1]);
+        Assert.NotEqual(0, slots[2]);
     }
 }

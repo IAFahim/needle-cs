@@ -217,7 +217,7 @@ internal static unsafe class NeonPrepare
             for (var half = 0; half < 2; half++)
                 for (var k = 0; k < 4; k++)
                 {
-                    var q = Quantize16(planar + k * 32 + half * 16, inv);
+                    var q = Quantize16(planar + k * 32 + half * 16, inv, a.FourBitModel);
                     AdvSimd.Store(destination + half * 16 + k * 32, q);
                     sums = AdvSimd.AddPairwiseWideningAndAdd(sums, q);
                 }
@@ -227,10 +227,10 @@ internal static unsafe class NeonPrepare
             // The even elements of quarter q interleave planes 0 and 2, the odd ones planes 1 and 3.
             for (var quarter = 0; quarter < 4; quarter++)
             {
-                var n0 = Quantize8(planar + quarter * 8, inv);
-                var n1 = Quantize8(planar + 32 + quarter * 8, inv);
-                var n2 = Quantize8(planar + 64 + quarter * 8, inv);
-                var n3 = Quantize8(planar + 96 + quarter * 8, inv);
+                var n0 = Quantize8(planar + quarter * 8, inv, a.FourBitModel);
+                var n1 = Quantize8(planar + 32 + quarter * 8, inv, a.FourBitModel);
+                var n2 = Quantize8(planar + 64 + quarter * 8, inv, a.FourBitModel);
+                var n3 = Quantize8(planar + 96 + quarter * 8, inv, a.FourBitModel);
                 var even = AdvSimd.ExtractNarrowingSaturateUpper(
                     AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.Arm64.ZipLow(n0, n2)), AdvSimd.Arm64.ZipHigh(n0, n2));
                 var odd = AdvSimd.ExtractNarrowingSaturateUpper(
@@ -246,17 +246,16 @@ internal static unsafe class NeonPrepare
         a.Offsets[g] = Codebook.Bias * AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar();
     }
 
-    // Eight floats times inv, truncated to int32 and saturated to int16, as Neon.Prepare quantises.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Vector128<short> Quantize8(float* x, Vector128<float> inv) =>
+    static Vector128<short> Quantize8(float* x, Vector128<float> inv, bool roundToNearest) =>
         AdvSimd.ExtractNarrowingSaturateUpper(
-            AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x), inv))),
-            AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x + 4), inv)));
+            AdvSimd.ExtractNarrowingSaturateLower(Neon.QuantizeToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x), inv), roundToNearest)),
+            Neon.QuantizeToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x + 4), inv), roundToNearest));
 
     // Sixteen floats quantised as Quantize8 and saturated to int8.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Vector128<sbyte> Quantize16(float* x, Vector128<float> inv) =>
-        AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Quantize8(x, inv)), Quantize8(x + 8, inv));
+    static Vector128<sbyte> Quantize16(float* x, Vector128<float> inv, bool roundToNearest) =>
+        AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Quantize8(x, inv, roundToNearest)), Quantize8(x + 8, inv, roundToNearest));
 
     // The 64/32/16/8-element butterfly stages of Neon.Hadamard for the vectors of one parity
     // (vector j covers elements 4j..4j+3; these stages pair vectors whose indices differ by an even

@@ -7,7 +7,8 @@ namespace Needle;
 
 public static class Kernels
 {
-    internal const int CoarseTeamAbi = 2;
+    internal const int CoarseTeamAbi = 3;
+    internal const int ProjectionKernelAbi = 1;
 
 #if !NEEDLE_SIMD
     static readonly object InitGate = new();
@@ -16,6 +17,7 @@ public static class Kernels
 
     internal static nint SidecarDecodeTeam;
     internal static nint SidecarPrefillTeam;
+    internal static nint SidecarQuantizeInt8Nearest;
 
     public static KernelTable Active;
 
@@ -31,6 +33,7 @@ public static class Kernels
         {
             SidecarDecodeTeam = 0;
             SidecarPrefillTeam = 0;
+            SidecarQuantizeInt8Nearest = 0;
         }
     }
 
@@ -40,6 +43,7 @@ public static class Kernels
         Provider = null;
         SidecarDecodeTeam = 0;
         SidecarPrefillTeam = 0;
+        SidecarQuantizeInt8Nearest = 0;
 #if !NEEDLE_SIMD
         defaultResolved = false;
 #endif
@@ -125,6 +129,19 @@ public static class Kernels
             KernelTable table = default;
             fill.Invoke(null, new object[] { (nint)(&table), KernelTable.FieldCount });
             if (table.IsEmpty) return false;
+            var fillProjection = exports?.GetMethod("FillProjectionAbi", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(nint), typeof(int) }, null);
+            if (fillProjection != null)
+            {
+                var slots = stackalloc nint[3];
+                new Span<nint>(slots, 3).Clear();
+                fillProjection.Invoke(null, new object[] { (nint)slots, ProjectionKernelAbi });
+                if (slots[0] != 0 && slots[1] != 0 && slots[2] != 0)
+                {
+                    table.MatMulRows = slots[0];
+                    table.Prepare = slots[1];
+                    SidecarQuantizeInt8Nearest = slots[2];
+                }
+            }
             Install(table, "net10-unmanaged");
             if (Environment.GetEnvironmentVariable("NEEDLE_NO_COARSE_SIDECAR") == null)
             {

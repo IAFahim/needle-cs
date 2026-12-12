@@ -166,9 +166,10 @@ public sealed unsafe partial class Whistle : IDisposable
                 crossPosCos[p * halfDim + i] = (float)Math.Cos(angle);
             }
         }
-        streamAct = new Activations(ref arena, f, streamWidth);
-        dimAct = new Activations(ref arena, f, dim);
-        memoryAct = new Activations(ref arena, f, dim);
+        var fourBitModel = model.ProjectionBits == 4;
+        streamAct = new Activations(ref arena, f, streamWidth, fourBitModel);
+        dimAct = new Activations(ref arena, f, dim, fourBitModel);
+        memoryAct = new Activations(ref arena, f, dim, fourBitModel);
         var s = audio->StemWidth;
         stage0 = arena.TakeUncleared<float>((nuint)((4 * StemBlock + 8) * 40 * s));
         stage1 = arena.TakeUncleared<float>((nuint)((2 * StemBlock + 4) * 20 * s));
@@ -176,8 +177,8 @@ public sealed unsafe partial class Whistle : IDisposable
         stagePointwise = arena.TakeUncleared<float>((nuint)((2 * StemBlock + 4) * 20 * s));
         zeroRow = arena.Take<float>((nuint)(40 * s + 80));
         stemFlat = arena.TakeUncleared<float>((nuint)(StemBlock * 10 * s));
-        stemAct = new Activations(ref arena, (2 * StemBlock + 4) * 20, s);
-        flatAct = new Activations(ref arena, StemBlock, 10 * s);
+        stemAct = new Activations(ref arena, (2 * StemBlock + 4) * 20, s, fourBitModel);
+        flatAct = new Activations(ref arena, StemBlock, 10 * s, fourBitModel);
         encoderOutput = arena.TakeUncleared<float>((nuint)(f * dim));
         crossKRaw = arena.TakeUncleared<float>((nuint)(f * g.Heads * g.QkDim));
         crossVRaw = arena.TakeUncleared<float>((nuint)(f * g.Heads * g.VDim));
@@ -700,11 +701,11 @@ public sealed unsafe partial class Whistle : IDisposable
             Ops.Rope(q, heads, qkDim, j->RopeCos + (long)t * half, j->RopeSin + (long)t * half);
             Ops.Rope(k, kvHeads, qkDim, j->RopeCos + (long)t * half, j->RopeSin + (long)t * half);
             for (var h = 0; h < heads; h++)
-                j->QScale[t * heads + h] = Quant.QuantizeInt8(q + h * qkDim, qkDim, j->QInt8 + (long)t * j->QueryWidth + h * qkDim);
+                j->QScale[t * heads + h] = Quant.QuantizeInt8(q + h * qkDim, qkDim, j->QInt8 + (long)t * j->QueryWidth + h * qkDim, j->DimAct.FourBitModel);
             for (var h = 0; h < kvHeads; h++)
             {
-                j->KScale[t * kvHeads + h] = Quant.QuantizeInt8(k + h * qkDim, qkDim, j->KInt8 + (long)t * j->KeyWidth + h * qkDim);
-                j->VScale[t * kvHeads + h] = Quant.QuantizeInt8(v + h * vDim, vDim, j->VInt8 + (long)t * j->ValueWidth + h * vDim);
+                j->KScale[t * kvHeads + h] = Quant.QuantizeInt8(k + h * qkDim, qkDim, j->KInt8 + (long)t * j->KeyWidth + h * qkDim, j->DimAct.FourBitModel);
+                j->VScale[t * kvHeads + h] = Quant.QuantizeInt8(v + h * vDim, vDim, j->VInt8 + (long)t * j->ValueWidth + h * vDim, j->DimAct.FourBitModel);
             }
         }
     }
@@ -827,8 +828,8 @@ public sealed unsafe partial class Whistle : IDisposable
                 var k = j->CrossKRaw + (long)t * heads * qkDim + h * qkDim;
                 Ops.ZeroCenteredRms(k, c->KNorm, qkDim, k);
                 var slot = (long)j->Layer * count * heads + (long)t * heads + h;
-                mem->KeyScales[slot] = Quant.QuantizeInt8(k, qkDim, mem->Keys + slot * qkDim);
-                mem->ValueScales[slot] = Quant.QuantizeInt8(j->CrossVRaw + (long)t * heads * vDim + h * vDim, vDim, mem->Values + slot * vDim);
+                mem->KeyScales[slot] = Quant.QuantizeInt8(k, qkDim, mem->Keys + slot * qkDim, j->DimAct.FourBitModel);
+                mem->ValueScales[slot] = Quant.QuantizeInt8(j->CrossVRaw + (long)t * heads * vDim + h * vDim, vDim, mem->Values + slot * vDim, j->DimAct.FourBitModel);
             }
     }
 

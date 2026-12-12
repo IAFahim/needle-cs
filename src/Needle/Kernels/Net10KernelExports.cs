@@ -9,10 +9,18 @@ public static unsafe class Net10KernelExports
 {
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void MatMulRows(Cq* w, Activations* a, int tokens, float* y, int ldy, int rowStart, int rowEnd) =>
+        Quant.MatMulRows(*w, new Activations(a->Values, a->Scales, a->Offsets, a->Cols), tokens, y, ldy, rowStart, rowEnd);
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void MatMulProjectionRows(Cq* w, Activations* a, int tokens, float* y, int ldy, int rowStart, int rowEnd) =>
         Quant.MatMulRows(*w, *a, tokens, y, ldy, rowStart, rowEnd);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void Prepare(float* x, int tokens, int cols, int bits, Activations* a) =>
+        Quant.Prepare(x, tokens, cols, bits, new Activations(a->Values, a->Scales, a->Offsets, a->Cols));
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static void PrepareProjection(float* x, int tokens, int cols, int bits, Activations* a) =>
         Quant.Prepare(x, tokens, cols, bits, *a);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -100,6 +108,10 @@ public static unsafe class Net10KernelExports
         Quant.QuantizeInt8(x, n, destination);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static float QuantizeInt8Nearest(float* x, int n, sbyte* destination) =>
+        Quant.QuantizeInt8(x, n, destination, roundToNearest: true);
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static float FakeA8(float* x, int n) =>
         Quant.FakeA8(x, n);
 
@@ -147,6 +159,15 @@ public static unsafe class Net10KernelExports
         p[24] = (nint)(delegate* unmanaged[Cdecl]<float*, float*, void>)&Sinkhorn4x4;
         p[25] = (nint)(delegate* unmanaged[Cdecl]<float*, uint*, int, int, int>)&ArgMaxMasked;
         p[26] = (nint)(delegate* unmanaged[Cdecl]<float*, int, float, float>)&BestProbability;
+    }
+
+    public static void FillProjectionAbi(nint tablePtr, int projectionAbi)
+    {
+        if (tablePtr == 0 || projectionAbi != Kernels.ProjectionKernelAbi) return;
+        var slots = (nint*)tablePtr;
+        slots[0] = (nint)(delegate* unmanaged[Cdecl]<Cq*, Activations*, int, float*, int, int, int, void>)&MatMulProjectionRows;
+        slots[1] = (nint)(delegate* unmanaged[Cdecl]<float*, int, int, int, Activations*, void>)&PrepareProjection;
+        slots[2] = (nint)(delegate* unmanaged[Cdecl]<float*, int, sbyte*, float>)&QuantizeInt8Nearest;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

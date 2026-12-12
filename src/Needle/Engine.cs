@@ -156,9 +156,10 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         input = arena.Take<float>((nuint)(chunk * dim));
         residual = arena.Take<float>((nuint)(chunk * dim));
         quantizedInput = arena.Take<float>((nuint)(chunk * dim));
-        streamAct = new Activations(ref arena, chunk, streamWidth);
-        dimAct = new Activations(ref arena, chunk, dim);
-        headAct = new Activations(ref arena, 1, dim);
+        var fourBitModel = model.ProjectionBits == 4;
+        streamAct = new Activations(ref arena, chunk, streamWidth, fourBitModel);
+        dimAct = new Activations(ref arena, chunk, dim, fourBitModel);
+        headAct = new Activations(ref arena, 1, dim, fourBitModel);
         qRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * qWidth));
         kRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * kWidth));
         vRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * vWidth));
@@ -1239,7 +1240,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 {
                     var q = job.QConv + h * g.QkDim;
                     Ops.ZeroCenteredRms(q, c->QNorm, g.QkDim, q);
-                    job.QueryScale[h] = Quant.QuantizeInt8(q, g.QkDim, job.QueryInt8 + h * g.QkDim);
+                    job.QueryScale[h] = Quant.QuantizeInt8(q, g.QkDim, job.QueryInt8 + h * g.QkDim, job.DimAct.FourBitModel);
                 }
                 Pool.Barrier(job.Barrier);
                 var capturing = job.Alignment != null && l >= job.AlignmentFromLayer;
@@ -1506,7 +1507,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 TapsHead(w->QTaps + off, qWidth, qHistory + off, qHistory + qWidth + off, job.QRaw + 2 * qWidth + off, q, qLive + off, qLive + qWidth + off, qkDim);
                 Ops.ZeroCenteredRms(q, w->QNorm, qkDim, q);
                 Ops.Rope(q, 1, qkDim, cos, sin);
-                job.QueryScale[h] = Quant.QuantizeInt8(q, qkDim, job.QueryInt8 + off);
+                job.QueryScale[h] = Quant.QuantizeInt8(q, qkDim, job.QueryInt8 + off, job.DimAct.FourBitModel);
             }
             else if (h < heads + kvHeads)
             {
@@ -1516,7 +1517,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 TapsHead(w->KTaps + kOff, kWidth, kHistory + kOff, kHistory + kWidth + kOff, job.KRaw + 2 * kWidth + kOff, kv, kLive + kOff, kLive + kWidth + kOff, qkDim);
                 Ops.ZeroCenteredRms(kv, w->KNorm, qkDim, kv);
                 Ops.Rope(kv, 1, qkDim, cos, sin);
-                layerKeyScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(kv, qkDim, layerKeys + (long)p * kWidth + kOff);
+                layerKeyScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(kv, qkDim, layerKeys + (long)p * kWidth + kOff, job.DimAct.FourBitModel);
             }
             else
             {
@@ -1524,7 +1525,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 var vOff = k * vDim;
                 var v = job.VConv + vOff;
                 TapsHead(w->VTaps + vOff, vWidth, vHistory + vOff, vHistory + vWidth + vOff, job.VRaw + 2 * vWidth + vOff, v, vLive + vOff, vLive + vWidth + vOff, vDim);
-                layerValueScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(v, vDim, layerValues + (long)p * vWidth + vOff);
+                layerValueScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(v, vDim, layerValues + (long)p * vWidth + vOff, job.DimAct.FourBitModel);
             }
         }
     }
@@ -1908,7 +1909,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 var q = job.QConv + ((long)t * heads + h) * qkDim;
                 Ops.ZeroCenteredRms(q, job.Weights.QNorm, qkDim, q);
                 Ops.Rope(q, 1, qkDim, cos, sin);
-                job.QueryScale[(long)t * heads + h] = Quant.QuantizeInt8(q, qkDim, job.QueryInt8 + ((long)t * heads + h) * qkDim);
+                job.QueryScale[(long)t * heads + h] = Quant.QuantizeInt8(q, qkDim, job.QueryInt8 + ((long)t * heads + h) * qkDim, job.DimAct.FourBitModel);
             }
             else
             {
@@ -1916,9 +1917,9 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 var kv = job.KConv + ((long)t * kvHeads + k) * qkDim;
                 Ops.ZeroCenteredRms(kv, job.Weights.KNorm, qkDim, kv);
                 Ops.Rope(kv, 1, qkDim, cos, sin);
-                layerKeyScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(kv, qkDim, layerKeys + ((long)p * kvHeads + k) * qkDim);
+                layerKeyScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(kv, qkDim, layerKeys + ((long)p * kvHeads + k) * qkDim, job.DimAct.FourBitModel);
                 var v = job.VConv + ((long)t * kvHeads + k) * vDim;
-                layerValueScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(v, vDim, layerValues + ((long)p * kvHeads + k) * vDim);
+                layerValueScales[(long)p * kvHeads + k] = Quant.QuantizeInt8(v, vDim, layerValues + ((long)p * kvHeads + k) * vDim, job.DimAct.FourBitModel);
             }
         }
         if (member == 0) job.Clock.Lap(Stage.AttentionPostProjection);
@@ -2205,11 +2206,11 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             Ops.Rope(q, g.Heads, g.QkDim, ropeCos + p * half, ropeSin + p * half);
             Ops.Rope(k, g.KvHeads, g.QkDim, ropeCos + p * half, ropeSin + p * half);
             for (var h = 0; h < g.Heads; h++)
-                queryScale[t * g.Heads + h] = Quant.QuantizeInt8(q + h * g.QkDim, g.QkDim, queryInt8 + (long)t * qWidth + h * g.QkDim);
+                queryScale[t * g.Heads + h] = Quant.QuantizeInt8(q + h * g.QkDim, g.QkDim, queryInt8 + (long)t * qWidth + h * g.QkDim, dimAct.FourBitModel);
             for (var h = 0; h < g.KvHeads; h++)
             {
-                layerKeyScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(k + h * g.QkDim, g.QkDim, layerKeys + (long)p * kWidth + h * g.QkDim);
-                layerValueScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(v + h * g.VDim, g.VDim, layerValues + (long)p * vWidth + h * g.VDim);
+                layerKeyScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(k + h * g.QkDim, g.QkDim, layerKeys + (long)p * kWidth + h * g.QkDim, dimAct.FourBitModel);
+                layerValueScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(v + h * g.VDim, g.VDim, layerValues + (long)p * vWidth + h * g.VDim, dimAct.FourBitModel);
             }
         }
 
@@ -2255,7 +2256,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             {
                 var q = qConv + (long)t * heads * g.QkDim + h * g.QkDim;
                 Ops.ZeroCenteredRms(q, c->QNorm, g.QkDim, q);
-                queryScale[t * heads + h] = Quant.QuantizeInt8(q, g.QkDim, queryInt8 + (long)t * heads * g.QkDim + h * g.QkDim);
+                queryScale[t * heads + h] = Quant.QuantizeInt8(q, g.QkDim, queryInt8 + (long)t * heads * g.QkDim + h * g.QkDim, dimAct.FourBitModel);
             }
         var attention = new AttentionBatch
         {
@@ -2708,11 +2709,11 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 Ops.Rope(q, g.Heads, g.QkDim, ropeCos + p * half, ropeSin + p * half);
                 Ops.Rope(k, g.KvHeads, g.QkDim, ropeCos + p * half, ropeSin + p * half);
                 for (var h = 0; h < g.Heads; h++)
-                    queryScale[t * g.Heads + h] = Quant.QuantizeInt8(q + h * g.QkDim, g.QkDim, queryInt8 + (long)t * qWidth + h * g.QkDim);
+                    queryScale[t * g.Heads + h] = Quant.QuantizeInt8(q + h * g.QkDim, g.QkDim, queryInt8 + (long)t * qWidth + h * g.QkDim, dimAct.FourBitModel);
                 for (var h = 0; h < g.KvHeads; h++)
                 {
-                    layerKeyScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(k + h * g.QkDim, g.QkDim, layerKeys + (long)p * kWidth + h * g.QkDim);
-                    layerValueScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(v + h * g.VDim, g.VDim, layerValues + (long)p * vWidth + h * g.VDim);
+                    layerKeyScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(k + h * g.QkDim, g.QkDim, layerKeys + (long)p * kWidth + h * g.QkDim, dimAct.FourBitModel);
+                    layerValueScales[(long)p * g.KvHeads + h] = Quant.QuantizeInt8(v + h * g.VDim, g.VDim, layerValues + (long)p * vWidth + h * g.VDim, dimAct.FourBitModel);
                 }
             }
             var attention = new AttentionBatch
