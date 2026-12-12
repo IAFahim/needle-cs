@@ -276,6 +276,41 @@ public sealed class ChannelTests : IDisposable
     public void WorkerStallReportDistinguishesPendingTicketsFromWorkerExit(int worker, int capacity, int total, int remaining, long milliseconds, string expected) =>
         Assert.Equal(expected, WorkerStallReport(worker, 4, capacity, total, remaining, milliseconds));
 
+    static unsafe string WithRequestRingSample(string report, NeedleChannel channel)
+    {
+        var requests = channel.requests;
+        if (requests->Mask != 1) return report;
+        var first = ReadTwoCellRequestRing(requests);
+        Thread.MemoryBarrier();
+        var second = ReadTwoCellRequestRing(requests);
+        var reads = first == second ? "equal" : "changed";
+        return $"{report}; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first={first}, second={second}, reads={reads}";
+    }
+
+    static unsafe (long, long, long, long) ReadTwoCellRequestRing(RingOps.Header* requests)
+    {
+        var cells = RingOps.Cells<ChannelRequest>(requests);
+        return (Volatile.Read(ref requests->Cursors.Enqueue), Volatile.Read(ref requests->Cursors.Dequeue),
+            Volatile.Read(ref cells[0].Sequence), Volatile.Read(ref cells[1].Sequence));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void TimeoutReceiptSamplesBothSequencesOnlyForTwoCellRequestRings(int requestedCapacity)
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(requestedCapacity, requestedCapacity));
+        var sample = storage.Channel;
+        Assert.True(sample.TrySubmitQuery("A"u8, out _));
+        Assert.True(sample.TrySubmitQuery("B"u8, out _));
+        var report = WorkerStallReport(0, 4, requestedCapacity, 32_768, 32_768, 60_000);
+        var expected = requestedCapacity <= 2
+            ? report + "; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first=(2, 0, 1, 2), second=(2, 0, 1, 2), reads=equal"
+            : report;
+        Assert.Equal(expected, WithRequestRingSample(report, sample));
+    }
+
     static string WithWorkerStates(string report, Thread[] workers, int consumers)
     {
         try
@@ -305,6 +340,29 @@ public sealed class ChannelTests : IDisposable
         var sample = WithWorkerStates(report, [consumer, producer], 1);
         var error = Assert.Throws<Xunit.Sdk.FailException>(() => AssertWorkersSucceeded(sample));
         Assert.Equal($"{report}; sampled managed threads: consumer[0]#{consumer.ManagedThreadId}=Unstarted; producer[0]#{producer.ManagedThreadId}=Unstarted;", error.Message);
+    }
+
+    static string WithStallSamples(string report, NeedleChannel channel, Thread[] workers, int consumers, ref int remaining, Action? afterSample = null)
+    {
+        var ring = WithRequestRingSample(report, channel);
+        var sample = WithWorkerStates(ring, workers, consumers);
+        afterSample?.Invoke();
+        return $"{sample} remainingAfterSample={Volatile.Read(ref remaining)}";
+    }
+
+    [Fact]
+    public void StallReportPreservesExpiryWhenTheLastClaimIsCreditedDuringSampling()
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(1, 1));
+        var sample = storage.Channel;
+        Assert.True(sample.TrySubmitQuery("A"u8, out _));
+        AssertClaim(sample, 0, "A"u8);
+        var remaining = 1;
+        var report = WorkerStallReport(0, 1, 1, 1, remaining, 60_000);
+        Thread[] workers = [new Thread(static () => { }), new Thread(static () => { })];
+        var receipt = WithStallSamples(report, sample, workers, 1, ref remaining, () => Interlocked.Decrement(ref remaining));
+        var error = Assert.Throws<Xunit.Sdk.FailException>(() => AssertWorkersSucceeded(receipt));
+        Assert.Equal($"{WithWorkerStates(WithRequestRingSample(report, sample), workers, 1)} remainingAfterSample=0", error.Message);
     }
 
     [Theory]
@@ -419,7 +477,7 @@ public sealed class ChannelTests : IDisposable
                     if (stalledFor >= stallMilliseconds)
                     {
                         var report = WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor);
-                        Fail(WithWorkerStates(report, threads, consumers));
+                        Fail(WithStallSamples(report, stress, threads, consumers, ref remaining));
                     }
                 }
             }
