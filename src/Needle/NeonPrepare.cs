@@ -36,6 +36,13 @@ internal static unsafe class NeonPrepare
     // whole row's a8Peak and packed exactly as RmsFakeA8 packs it, so any split is bit-identical.
     public static void FakeGroupsRange(float* x, float a8Peak, float rmsInverse, int bits, in Activations a, int groupStart, int groupEnd)
     {
+        if (a.FourBitModel) FakeGroupsRange<NeonRoundToEven>(x, a8Peak, rmsInverse, bits, a, groupStart, groupEnd);
+        else FakeGroupsRange<NeonRoundToZero>(x, a8Peak, rmsInverse, bits, a, groupStart, groupEnd);
+    }
+
+    static void FakeGroupsRange<TRounding>(float* x, float a8Peak, float rmsInverse, int bits, in Activations a, int groupStart, int groupEnd)
+        where TRounding : struct, INeonRounding
+    {
         var fake = FakeScale(a8Peak);
         var inverse = Vector128.Create(rmsInverse);
         var p = stackalloc float[Cq.GroupSize];
@@ -44,7 +51,7 @@ internal static unsafe class NeonPrepare
             var source = x + g * Cq.GroupSize;
             for (var i = 0; i < Cq.GroupSize; i += 4)
                 AdvSimd.Store(p + i, fake.Apply(AdvSimd.Multiply(AdvSimd.LoadVector128(source + i), inverse)));
-            Pack(p, p, bits, a, g);
+            Pack<TRounding>(p, p, bits, a, g);
         }
     }
 
@@ -54,7 +61,14 @@ internal static unsafe class NeonPrepare
         SumOfSquaresAndPeak(x, scale, n, out var sumOfSquares, out var rawPeak);
         var scalarInv = 1f / MathF.Sqrt(sumOfSquares / n + RmsEpsilon);
         var peak = rawPeak * scalarInv;
-        var fake = FakeScale(peak);
+        if (a.FourBitModel) CenteredGroups<NeonRoundToEven>(x, scale, peak, scalarInv, bits, a);
+        else CenteredGroups<NeonRoundToZero>(x, scale, peak, scalarInv, bits, a);
+    }
+
+    static void CenteredGroups<TRounding>(float* x, float* scale, float a8Peak, float scalarInv, int bits, in Activations a)
+        where TRounding : struct, INeonRounding
+    {
+        var fake = FakeScale(a8Peak);
         var inverse = Vector128.Create(scalarInv);
         var one = Vector128.Create(1f);
         var p = stackalloc float[Cq.GroupSize];
@@ -66,7 +80,7 @@ internal static unsafe class NeonPrepare
                 var v = AdvSimd.Multiply(AdvSimd.Multiply(AdvSimd.Add(one, AdvSimd.LoadVector128(scale + offset + i)), AdvSimd.LoadVector128(x + offset + i)), inverse);
                 AdvSimd.Store(p + i, fake.Apply(v));
             }
-            Pack(p, p, bits, a, g);
+            Pack<TRounding>(p, p, bits, a, g);
         }
     }
 
@@ -80,7 +94,15 @@ internal static unsafe class NeonPrepare
             AdvSimd.Store(x + i, v);
             peakVector = AdvSimd.Max(peakVector, AdvSimd.Abs(v));
         }
-        var fake = FakeScale(AdvSimd.Arm64.MaxAcross(peakVector).ToScalar());
+        var peak = AdvSimd.Arm64.MaxAcross(peakVector).ToScalar();
+        if (a.FourBitModel) GateGroups<NeonRoundToEven>(x, peak, bits, a);
+        else GateGroups<NeonRoundToZero>(x, peak, bits, a);
+    }
+
+    static void GateGroups<TRounding>(float* x, float a8Peak, int bits, in Activations a)
+        where TRounding : struct, INeonRounding
+    {
+        var fake = FakeScale(a8Peak);
         var p = stackalloc float[Cq.GroupSize];
         for (var g = 0; g < a.Groups; g++)
         {
@@ -90,19 +112,26 @@ internal static unsafe class NeonPrepare
                 var v = fake.Apply(AdvSimd.LoadVector128(source + i));
                 AdvSimd.Store(source + i, v);
             }
-            Pack(source, p, bits, a, g);
+            Pack<TRounding>(source, p, bits, a, g);
         }
     }
 
     // Neon.Prepare: rotate, quantise and lay out every group of every token.
     public static void Prepare(float* x, int tokens, int cols, int bits, in Activations a)
     {
+        if (a.FourBitModel) Prepare<NeonRoundToEven>(x, tokens, cols, bits, a);
+        else Prepare<NeonRoundToZero>(x, tokens, cols, bits, a);
+    }
+
+    static void Prepare<TRounding>(float* x, int tokens, int cols, int bits, in Activations a)
+        where TRounding : struct, INeonRounding
+    {
         var p = stackalloc float[Cq.GroupSize];
         for (var t = 0; t < tokens; t++)
         {
             var slice = a.Slice(t);
             for (var g = 0; g < a.Groups; g++)
-                Pack(x + (long)t * cols + g * Cq.GroupSize, p, bits, slice, g);
+                Pack<TRounding>(x + (long)t * cols + g * Cq.GroupSize, p, bits, slice, g);
         }
     }
 
@@ -162,7 +191,8 @@ internal static unsafe class NeonPrepare
     }
 
     // Rotates the group at source into p (source may equal p), then quantises it into slot g of a.
-    static void Pack(float* source, float* p, int bits, in Activations a, int g)
+    static void Pack<TRounding>(float* source, float* p, int bits, in Activations a, int g)
+        where TRounding : struct, INeonRounding
     {
         StridedStages(source, p, 0);
         StridedStages(source, p, 1);
@@ -217,7 +247,7 @@ internal static unsafe class NeonPrepare
             for (var half = 0; half < 2; half++)
                 for (var k = 0; k < 4; k++)
                 {
-                    var q = Quantize16(planar + k * 32 + half * 16, inv);
+                    var q = Quantize16<TRounding>(planar + k * 32 + half * 16, inv);
                     AdvSimd.Store(destination + half * 16 + k * 32, q);
                     sums = AdvSimd.AddPairwiseWideningAndAdd(sums, q);
                 }
@@ -227,10 +257,10 @@ internal static unsafe class NeonPrepare
             // The even elements of quarter q interleave planes 0 and 2, the odd ones planes 1 and 3.
             for (var quarter = 0; quarter < 4; quarter++)
             {
-                var n0 = Quantize8(planar + quarter * 8, inv);
-                var n1 = Quantize8(planar + 32 + quarter * 8, inv);
-                var n2 = Quantize8(planar + 64 + quarter * 8, inv);
-                var n3 = Quantize8(planar + 96 + quarter * 8, inv);
+                var n0 = Quantize8<TRounding>(planar + quarter * 8, inv);
+                var n1 = Quantize8<TRounding>(planar + 32 + quarter * 8, inv);
+                var n2 = Quantize8<TRounding>(planar + 64 + quarter * 8, inv);
+                var n3 = Quantize8<TRounding>(planar + 96 + quarter * 8, inv);
                 var even = AdvSimd.ExtractNarrowingSaturateUpper(
                     AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.Arm64.ZipLow(n0, n2)), AdvSimd.Arm64.ZipHigh(n0, n2));
                 var odd = AdvSimd.ExtractNarrowingSaturateUpper(
@@ -246,17 +276,16 @@ internal static unsafe class NeonPrepare
         a.Offsets[g] = Codebook.Bias * AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar();
     }
 
-    // Eight floats times inv, truncated to int32 and saturated to int16, as Neon.Prepare quantises.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Vector128<short> Quantize8(float* x, Vector128<float> inv) =>
+    static Vector128<short> Quantize8<TRounding>(float* x, Vector128<float> inv) where TRounding : struct, INeonRounding =>
         AdvSimd.ExtractNarrowingSaturateUpper(
-            AdvSimd.ExtractNarrowingSaturateLower(AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x), inv))),
-            AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x + 4), inv)));
+            AdvSimd.ExtractNarrowingSaturateLower(TRounding.ToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x), inv))),
+            TRounding.ToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x + 4), inv)));
 
     // Sixteen floats quantised as Quantize8 and saturated to int8.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Vector128<sbyte> Quantize16(float* x, Vector128<float> inv) =>
-        AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Quantize8(x, inv)), Quantize8(x + 8, inv));
+    static Vector128<sbyte> Quantize16<TRounding>(float* x, Vector128<float> inv) where TRounding : struct, INeonRounding =>
+        AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(Quantize8<TRounding>(x, inv)), Quantize8<TRounding>(x + 8, inv));
 
     // The 64/32/16/8-element butterfly stages of Neon.Hadamard for the vectors of one parity
     // (vector j covers elements 4j..4j+3; these stages pair vectors whose indices differ by an even
