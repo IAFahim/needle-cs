@@ -1,0 +1,100 @@
+name: Small-token benchmark coverage proof
+on:
+  push:
+    branches: [dot/bench-small-t-hosted-proof]
+    paths: [.github/workflows/bench-small-t-hosted-proof.yml]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/bench-small-t-hosted-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - name: Check out the exact baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a5c0ca07075003ce16764113e731b8d3e701c875
+          path: stock
+          persist-credentials: false
+      - name: Check out the exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2528b77183df251f5584711479946fc2b38d657f
+          path: candidate
+          persist-credentials: false
+      - name: Select .NET SDK 10.0.404
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.404
+      - name: Run the actual CLI on the locked model
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C stock rev-parse HEAD)" = a5c0ca07075003ce16764113e731b8d3e701c875
+          test "$(git -C candidate rev-parse HEAD)" = 2528b77183df251f5584711479946fc2b38d657f
+          test "$(dotnet --version)" = 10.0.404
+          mkdir -p receipts
+          model="$RUNNER_TEMP/needle3.cact"
+          curl -fsSL --retry 2 --max-time 180 https://huggingface.co/Cactus-Compute/needle3/resolve/d6c7d6a2e9655505e0f8e23339356dd1705900eb/needle3.cact -o "$model"
+          test "$(stat -c%s "$model")" = 35335380
+          printf '%s  %s\n' c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38 "$model" | sha256sum -c -
+          for arm in stock candidate; do
+            dotnet build "$arm/src/Needle.Cli" -c Release -warnaserror
+            dotnet run -c Release --no-build --project "$arm/src/Needle.Cli" -- bench "$model" --threads 2 --json > "receipts/$arm.json"
+          done
+      - name: Require every expected benchmark row
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee receipts/coverage.txt
+          import copy, json, math
+          from pathlib import Path
+
+          families = 'q_proj k_proj v_proj gate_proj out_proj hyper_phi_pre hyper_phi_post hyper_phi_res engram_key engram_value head'.split()
+          old = [1, 2, 3, 4, 8, 16, 32, 64]
+          new = [1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 64]
+
+          def validate(doc, counts):
+              assert doc['schema'] == 'needle.bench-kernels/1'
+              rows = [r for r in doc['rows'] if r['kernel'].startswith('matmul ')]
+              keys = [(r['kernel'], r['tokens'], r['threads']) for r in rows]
+              expected = {('matmul ' + x, n, t) for x in families for n in counts for t in (1, 2)}
+              assert len(keys) == len(expected) and set(keys) == expected
+              assert all(math.isfinite(r['ns'][s]) and r['ns'][s] > 0 for r in rows for s in ('best', 'median'))
+              return {k: r['shape'] for k, r in zip(keys, rows)}
+
+          stock, candidate = (json.loads(Path('receipts/' + s + '.json').read_text()) for s in ('stock', 'candidate'))
+          a, b = validate(stock, old), validate(candidate, new)
+          assert all(b[k] == v for k, v in a.items())
+          assert len(set(b) - set(a)) == 66
+          i = next(i for i, r in enumerate(candidate['rows']) if r['kernel'] == 'matmul q_proj' and r['tokens'] == 6 and r['threads'] == 2)
+          for kind in ('stock', 'missing', 'duplicate', 'wrong-thread', 'nonfinite', 'wrong-label'):
+              mutant = copy.deepcopy(candidate)
+              if kind == 'stock': mutant = stock
+              elif kind == 'missing': del mutant['rows'][i]
+              elif kind == 'duplicate': mutant['rows'].append(mutant['rows'][i])
+              elif kind == 'wrong-thread': mutant['rows'][i]['threads'] = 3
+              elif kind == 'nonfinite': mutant['rows'][i]['ns']['median'] = float('nan')
+              else: mutant['rows'][i]['kernel'] = 'matmul wrong'
+              try:
+                  validate(mutant, new)
+              except AssertionError:
+                  print('rejected:', kind)
+              else:
+                  raise SystemExit('false pass: ' + kind)
+          print('runner:', candidate['machine'])
+          print(f'{len(a)} baseline → {len(b)} candidate unique finite matmul rows; 66 additive; 6/6 bad receipts rejected')
+          PY
+          sha256sum receipts/*.json
+      - name: Save the emitted JSON and coverage receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: needle-small-t-cli-coverage
+          path: receipts/
+          if-no-files-found: warn
+          retention-days: 7
