@@ -17,13 +17,13 @@ jobs:
       - name: Check out the exact baseline
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: a5c0ca07075003ce16764113e731b8d3e701c875
+          ref: 371cce79cbd17c7d86908bf18b859e8ff6b36494
           path: stock
           persist-credentials: false
       - name: Check out the exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 2528b77183df251f5584711479946fc2b38d657f
+          ref: 8d6ef7ab0a543c77e29c4cffec9f2e91a6b78192
           path: candidate
           persist-credentials: false
       - name: Select .NET SDK 10.0.404
@@ -34,8 +34,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stock rev-parse HEAD)" = a5c0ca07075003ce16764113e731b8d3e701c875
-          test "$(git -C candidate rev-parse HEAD)" = 2528b77183df251f5584711479946fc2b38d657f
+          test "$(git -C stock rev-parse HEAD)" = 371cce79cbd17c7d86908bf18b859e8ff6b36494
+          test "$(git -C candidate rev-parse HEAD)" = 8d6ef7ab0a543c77e29c4cffec9f2e91a6b78192
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = f56f01c97d23a02ec2481a5ebb125d7936f5358a
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
           dotnet --version
           test "$(dotnet --version)" = 10.0.404
@@ -53,7 +54,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY' | tee receipts/coverage.txt
+          python3 -I - <<'PY' | tee receipts/coverage.txt
           import copy, json, math
           from pathlib import Path
 
