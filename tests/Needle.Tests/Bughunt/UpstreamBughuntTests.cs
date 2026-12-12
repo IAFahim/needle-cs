@@ -198,6 +198,26 @@ public sealed unsafe class UpstreamBughuntTests
     }
 
     [Fact]
+    public void CapacitySizedRunOfOverlappingMergesKeepsEveryToken()
+    {
+        const int n = 65536;
+        var pieces = BaseVocabulary();
+        for (var size = 1; size <= 64; size *= 2)
+            pieces.Add((new string('a', size), 100 - size, 0));
+        var blob = SyntheticBlob(pieces, false);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length, n);
+            var ids = new int[n];
+            var data = new byte[n];
+            Array.Fill(data, (byte)'a');
+            var count = tokenizer.Encode(data, ids, false);
+            Assert.Equal(n / 64, count);
+            for (var i = 0; i < count; i++) Assert.Equal(pieces.Count - 1, ids[i]);
+        }
+    }
+
+    [Fact]
     public void TokenizerHandlesCapacityBoundaryAndMalformedUtf8WithoutAllocating()
     {
         const int maxInput = 1 << 16;

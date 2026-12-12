@@ -175,7 +175,7 @@ public sealed unsafe class Tokenizer : IDisposable
 
     static nuint HeapCapacity(int maxInput)
     {
-        return checked(4 * (nuint)maxInput + 2);
+        return checked(3 * (nuint)maxInput + 2);
     }
 
     static nuint ScratchBytes(nuint worst, int maxInput) =>
