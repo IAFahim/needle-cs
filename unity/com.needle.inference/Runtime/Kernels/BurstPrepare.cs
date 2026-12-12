@@ -327,7 +327,7 @@ namespace Needle.BurstKernels
             return scale;
         }
 
-        static void Butterfly8Neon(float t0, float t1, float t2, float t3, float scale, float* destination)
+        static void Butterfly4Neon(float t0, float t1, float t2, float t3, float scale, float* destination)
         {
             float e0 = t0 + t2;
             float e1 = t1 + t3;
@@ -339,13 +339,14 @@ namespace Needle.BurstKernels
             destination[3] = (o0 - o1) * scale;
         }
 
-        static void HadamardNeon(float* source, float* p)
+        static void HadamardNeon(float* source, float* p, bool fourBitModel)
         {
             if (!Arm.Neon.IsNeonSupported) return;
             if (source != p)
                 for (int i = 0; i < GroupSize; i += 4)
                     Arm.Neon.vst1q_f32(p + i, Arm.Neon.vld1q_f32(source + i));
-            for (int stride = 64; stride >= 8; stride >>= 1)
+            int lastVectorStride = fourBitModel ? 4 : 8;
+            for (int stride = 64; stride >= lastVectorStride; stride >>= 1)
                 for (int block = 0; block < GroupSize; block += stride * 2)
                     for (int i = block; i < block + stride; i += 4)
                     {
@@ -356,8 +357,8 @@ namespace Needle.BurstKernels
                     }
             for (int i = 0; i < GroupSize; i += 8)
             {
-                Butterfly8Neon(p[i], p[i + 1], p[i + 2], p[i + 3], HadamardScale, p + i);
-                Butterfly8Neon(p[i + 4], p[i + 5], p[i + 6], p[i + 7], HadamardScale, p + i + 4);
+                Butterfly4Neon(p[i], p[i + 1], p[i + 2], p[i + 3], HadamardScale, p + i);
+                Butterfly4Neon(p[i + 4], p[i + 5], p[i + 6], p[i + 7], HadamardScale, p + i + 4);
             }
         }
 
@@ -424,7 +425,7 @@ namespace Needle.BurstKernels
                 for (int g = 0; g < a->Groups; g++)
                 {
                     int slot = t * a->Stride + g;
-                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated);
+                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated, a->FourBitModel);
                     a->Scales[slot] = QuantizeInt8Neon(rotated, GroupSize, quantized, a->FourBitModel);
                     int sum = PlanesNeon(quantized, bits, a->Values + ((long)t * a->Groups + g) * GroupSize);
                     a->Offsets[slot] = CodebookBias * (float)sum;
