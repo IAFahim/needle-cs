@@ -161,15 +161,13 @@ public sealed class ThreadingBughuntTests
             type.GetField("scratch", Any)!.SetValue(Host, Pointer.Box((void*)scratch, typeof(byte*)));
             var self = GCHandle.Alloc(Host);
             type.GetField("self", Any)!.SetValue(Host, self);
-            Channel.SetWake(&Wake, (void*)GCHandle.ToIntPtr(self));
+            var wake = type.GetMethod("WakeTrampoline", BindingFlags.Static | BindingFlags.NonPublic)!;
+            Channel.SetWake((delegate*<void*, void>)wake.MethodHandle.GetFunctionPointer(), (void*)GCHandle.ToIntPtr(self));
             var loop = type.GetMethod("Loop", Any)!;
             var worker = new Thread(() => loop.Invoke(Host, null)) { IsBackground = true, Name = "fake-needle-host" };
             type.GetField("worker", Any)!.SetValue(Host, worker);
             worker.Start();
         }
-
-        static void Wake(void* state) =>
-            typeof(NeedleHost).GetMethod("Pulse", Any)!.Invoke(GCHandle.FromIntPtr((nint)state).Target, null);
 
         static Reply Answer(ref ChannelRequest request, byte* bottom)
         {
