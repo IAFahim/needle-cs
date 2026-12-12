@@ -18,6 +18,7 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   NEEDLE_LATENCY_GATES: "0"
+  AVX_VNNI_PARITY_STEP: Verify and record native AVX-VNNI parity
 
 jobs:
   fixtures:
@@ -296,29 +297,39 @@ jobs:
       - name: Log the kernel tier this runner selects
         run: dotnet run -c Release --project src/Needle.Cli -- cpu | tee "$RUNNER_TEMP/needle-cpu.txt"
 
-      - name: Build the test assembly for native parity
-        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
-        run: dotnet build tests/Needle.Tests -c Release
-
-      - name: Verify and record native AVX-VNNI parity
+      - name: Prepare the native AVX-VNNI parity tests
+        id: parity-setup
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
           capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
+          if [[ "$capability" != True && "$capability" != False ]]; then
+            echo '::error::Could not determine AVX-VNNI capability for this runner.'
+            exit 1
+          fi
+          dotnet build tests/Needle.Tests -c Release
+          echo "capability=$capability" >> "$GITHUB_OUTPUT"
+          echo "FILTER=($FILTER)&FullyQualifiedName!=$AVX_VNNI_PARITY_TEST" >> "$GITHUB_ENV"
+
+      - name: ${{ steps.parity-setup.outputs.capability == 'True' && env.AVX_VNNI_PARITY_STEP || 'Verify and record the AVX-VNNI skip' }}
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        timeout-minutes: 10
+        env:
+          AVX_VNNI_CAPABILITY: ${{ steps.parity-setup.outputs.capability }}
+        run: |
           dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$AVX_VNNI_PARITY_TEST" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
           test_pattern=${AVX_VNNI_PARITY_TEST//./\\.}
           passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-vnni.txt || true)
           skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-vnni.txt || true)
           assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
-          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $capability, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
-          result="AVX-VNNI $capability $passed $skipped $assertions"
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $AVX_VNNI_CAPABILITY, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
+          result="AVX-VNNI $AVX_VNNI_CAPABILITY $passed $skipped $assertions"
           expected='AVX-VNNI False 0 1 0'
-          if [[ "$capability" == True ]]; then
+          if [[ "$AVX_VNNI_CAPABILITY" == True ]]; then
             case_count=$(dotnet test tests/Needle.Tests -c Release --no-build --list-tests --filter "FullyQualifiedName=$AVX_VNNI_PARITY_TEST" -- xUnit.PreEnumerateTheories=true | grep -Ec "^[[:space:]]*${test_pattern}\(")
             expected="AVX-VNNI True $case_count 0 $case_count"
           fi
           test "$result" = "$expected"
           printf '%s\n' "$result" > native-parity.txt
-          echo "FILTER=($FILTER)&FullyQualifiedName!=$AVX_VNNI_PARITY_TEST" >> "$GITHUB_ENV"
 
       - name: Publish native parity coverage
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
@@ -447,7 +458,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           failures=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-            jq -r '.jobs[] | select(any(.steps[]?; .name == "Verify and record native AVX-VNNI parity" and .conclusion == "failure")) |
+            jq -r --arg step "$AVX_VNNI_PARITY_STEP" '.jobs[] | select(any(.steps[]?; .name == $step and .conclusion == "failure")) |
               "attempt \(.run_attempt), \(.name): \(.html_url)"')
           if [[ -n "$failures" ]]; then
             echo '::error::Native AVX-VNNI parity failed in this workflow run. Start a new workflow run after investigating.'
