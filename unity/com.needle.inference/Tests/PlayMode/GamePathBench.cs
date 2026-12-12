@@ -211,11 +211,58 @@ namespace Needle.Unity.PlayMode.Tests
             b.Append(",\"frame_work_p99_busy_over_idle\":{\"target\":1.1,\"measured\":").Append(Num(spike))
                 .Append(",\"met\":").Append(spike > 0 && spike <= 1.1 ? "true" : "false").Append('}');
             b.Append('}');
+            PollBreakdown(b, submitUs, pollUs, askFrames);
             b.Append(",\"summary\":\"main thread ").Append(Num(askP50)).Append("/").Append(Num(askP99)).Append(" us per ask (p50/p99), frame work ")
                 .Append(Num(idleP50)).Append("/").Append(Num(idleP99)).Append(" ms idle vs ").Append(Num(busyP50)).Append("/").Append(Num(busyP99))
                 .Append(" ms busy, engine ").Append(Num(Percentile(engineMs, 50))).Append(" ms per ask\"");
             b.Append('}');
             return b.ToString();
+        }
+
+        static void PollBreakdown(StringBuilder b, List<double> submitUs, List<double> pollUs, List<double> frames)
+        {
+            if (submitUs.Count != frames.Count || pollUs.Count < frames.Count || frames.Count == 0)
+                throw new InvalidOperationException("inconsistent ask counts");
+            var empty = new List<double>(pollUs.Count - frames.Count);
+            var success = new List<double>(frames.Count);
+            var all = new List<double>(frames.Count);
+            int p = 0, worst = -1;
+            long peak = -1, peakEmpty = 0;
+            double tickUs = 1e6 / Stopwatch.Frequency;
+            for (int i = 0; i < frames.Count; i++)
+            {
+                int count = (int)frames[i];
+                if (count <= 0 || count != frames[i] || count > pollUs.Count - p)
+                    throw new InvalidOperationException("inconsistent poll count");
+                long idleTicks = 0;
+                for (int j = 1; j < count; j++)
+                {
+                    double us = pollUs[p++];
+                    empty.Add(us);
+                    idleTicks += (long)Math.Round(us / tickUs);
+                }
+                double final = pollUs[p++];
+                success.Add(final);
+                long ticks = idleTicks + (long)Math.Round(submitUs[i] / tickUs) + (long)Math.Round(final / tickUs);
+                all.Add(ticks * tickUs);
+                if (ticks > peak)
+                {
+                    worst = i;
+                    peak = ticks;
+                    peakEmpty = idleTicks;
+                }
+            }
+            if (p != pollUs.Count)
+                throw new InvalidOperationException("unconsumed polls");
+            b.Append(",\"poll_breakdown\":{\"worst_all_polls_ask\":{\"index_zero_based\":").Append(worst.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"empty_polls\":").Append(((int)frames[worst] - 1).ToString(CultureInfo.InvariantCulture))
+                .Append(",\"empty_us\":").Append(Num(peakEmpty * tickUs))
+                .Append(",\"submit_us\":").Append(Num(submitUs[worst]))
+                .Append(",\"successful_poll_us\":").Append(Num(success[worst])).Append('}');
+            Stats(b, "empty_poll_us", empty);
+            Stats(b, "successful_poll_us", success);
+            Stats(b, "submit_and_all_polls_us_per_ask", all);
+            b.Append('}');
         }
 
         static void Stats(StringBuilder b, string name, List<double> values)
