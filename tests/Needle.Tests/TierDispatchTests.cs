@@ -148,6 +148,10 @@ public sealed class TierDispatchTests
         var machine = report.RootElement.GetProperty("machine");
         Assert.Equal(Tiers.Active.ToString(), machine.GetProperty("cpu_tier").GetString());
         Assert.Equal(Simd.UseNeon ? "neon" : Simd.UseAvx ? "avx2" : "scalar", machine.GetProperty("simd").GetString());
+        Assert.Equal(Simd.Wide, machine.GetProperty("wide_ops").GetBoolean());
+        var description = BenchMachine.Describe();
+        Assert.Contains($"cpu-tier={Tiers.Active} ", description, StringComparison.Ordinal);
+        Assert.Contains($"wide-ops={(Simd.Wide ? "on" : "off")} ", description, StringComparison.Ordinal);
     }
 
     static CpuFeatures Machine(string name) => name switch
