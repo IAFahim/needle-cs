@@ -1,8 +1,16 @@
+from contextlib import redirect_stdout
+import io
 import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+import native_crossover as crossover
 from native_crossover import compare
 
 
@@ -31,6 +39,33 @@ class NativeCrossoverTests(unittest.TestCase):
                 frame = np.ones(shape)
                 with self.assertRaisesRegex(ValueError, "three nonempty frames for terciles"):
                     compare("clip", frame, frame)
+
+
+    def test_managed_dump_rejects_partial_frame_bytes_before_report(self):
+        rows = np.ones((3, crossover.DIM), dtype=np.float32)
+        reference = SimpleNamespace(encode=lambda pcm: {"encoder": rows})
+        lib = SimpleNamespace(needle_load=lambda blob, size: 0)
+        with tempfile.TemporaryDirectory() as folder:
+            model, managed, report = (Path(folder) / name for name in ("model", "managed", "report.json"))
+            model.write_bytes(b"offline fixture")
+            args = ["native_crossover.py", "--clips", "test", "--managed", str(managed), "--out", str(report)]
+            with patch.object(sys, "argv", args), patch.multiple(
+                crossover, CACT=model, locate_library=lambda: "fixture", bind=lambda path: lib,
+                Cact=lambda path: None, Whistle=lambda cact, quant: reference,
+                read_wav=lambda path, limit: None, native_frames=lambda lib, pcm: rows,
+            ):
+                managed.write_bytes(rows.tobytes())
+                with redirect_stdout(io.StringIO()):
+                    crossover.main()
+                original = report.read_bytes()
+                self.assertEqual(json.loads(original)["managed_vs_native"]["rel_err_pct"], 0.0)
+                for size in (1, 2, 3):
+                    with self.subTest(trailing=size), redirect_stdout(io.StringIO()) as output:
+                        managed.write_bytes(rows.tobytes() + bytes(size))
+                        with self.assertRaisesRegex(ValueError, "partial float32 frame"):
+                            crossover.main()
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertEqual(report.read_bytes(), original)
 
 
 if __name__ == "__main__":
