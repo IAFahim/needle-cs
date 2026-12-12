@@ -260,9 +260,12 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    static string WorkerLabel(int worker, int consumers) =>
+        worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+
     static string WorkerStallReport(int worker, int consumers, int capacity, int total, int remaining, long milliseconds)
     {
-        var waiting = worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+        var waiting = WorkerLabel(worker, consumers);
         var state = remaining == 0 ? "all tickets received, waiting for worker shutdown" : "no ticket progress observed";
         return $"{state} for {milliseconds} ms: waiting={waiting}, capacity={capacity}, received={total - remaining}/{total}, remaining={remaining}";
     }
@@ -306,6 +309,60 @@ public sealed class ChannelTests : IDisposable
             ? report + "; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first=(2, 0, 1, 2), second=(2, 0, 1, 2), reads=equal"
             : report;
         Assert.Equal(expected, WithRequestRingSample(report, sample));
+    }
+
+    static string WithWorkerStates(string report, Thread[] workers, int consumers)
+    {
+        try
+        {
+            var text = new StringBuilder(report).Append("; sampled managed threads:");
+            for (var i = 0; i < workers.Length; i++)
+                text.Append($" {WorkerLabel(i, consumers)}#{workers[i].ManagedThreadId}={workers[i].ThreadState};");
+            return text.ToString();
+        }
+        catch (Exception error)
+        {
+            return $"{report}; worker sample unavailable: {error.GetType().Name}";
+        }
+    }
+
+    static void AssertWorkersSucceeded(string? failure)
+    {
+        if (failure != null) Assert.Fail(failure);
+    }
+
+    [Fact]
+    public void WorkerFailureKeepsTheEntireStallReport()
+    {
+        var consumer = new Thread(static () => { });
+        var producer = new Thread(static () => { });
+        var report = WorkerStallReport(0, 1, 1, 32_768, 8_192, 60_001);
+        var sample = WithWorkerStates(report, [consumer, producer], 1);
+        var error = Assert.Throws<Xunit.Sdk.FailException>(() => AssertWorkersSucceeded(sample));
+        Assert.Equal($"{report}; sampled managed threads: consumer[0]#{consumer.ManagedThreadId}=Unstarted; producer[0]#{producer.ManagedThreadId}=Unstarted;", error.Message);
+    }
+
+    static string WithStallSamples(string report, NeedleChannel channel, Thread[] workers, int consumers, ref int remaining, Action? afterSample = null)
+    {
+        var ring = WithRequestRingSample(report, channel);
+        var sample = WithWorkerStates(ring, workers, consumers);
+        afterSample?.Invoke();
+        return $"{sample} remainingAfterSample={Volatile.Read(ref remaining)}";
+    }
+
+    [Fact]
+    public void StallReportPreservesExpiryWhenTheLastClaimIsCreditedDuringSampling()
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(1, 1));
+        var sample = storage.Channel;
+        Assert.True(sample.TrySubmitQuery("A"u8, out _));
+        AssertClaim(sample, 0, "A"u8);
+        var remaining = 1;
+        var report = WorkerStallReport(0, 1, 1, 1, remaining, 60_000);
+        Thread[] workers = [new Thread(static () => { }), new Thread(static () => { })];
+        var receipt = WithStallSamples(report, sample, workers, 1, ref remaining, () => Interlocked.Decrement(ref remaining));
+        var error = Assert.Throws<Xunit.Sdk.FailException>(() => AssertWorkersSucceeded(receipt));
+        Assert.Equal($"{WithWorkerStates(WithRequestRingSample(report, sample), workers, 1)} remainingAfterSample=0", error.Message);
     }
 
     [Theory]
@@ -420,12 +477,12 @@ public sealed class ChannelTests : IDisposable
                     if (stalledFor >= stallMilliseconds)
                     {
                         var report = WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor);
-                        Fail(WithRequestRingSample(report, stress));
+                        Fail(WithStallSamples(report, stress, threads, consumers, ref remaining));
                     }
                 }
             }
 
-            if (Volatile.Read(ref failure) is { } message) Assert.Fail(message);
+            AssertWorkersSucceeded(Volatile.Read(ref failure));
             Assert.Equal(0, Volatile.Read(ref remaining));
             for (var index = 0; index < total; index++)
                 Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);
