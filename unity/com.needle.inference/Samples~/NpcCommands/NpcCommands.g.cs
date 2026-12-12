@@ -53,8 +53,6 @@ namespace Needle.Samples
         bool _numberOverflow;
         int _scalar;
         bool _ready;
-        bool _textOverflow;
-        int _textPending;
 
         public bool TryTakeCall(out NpcCommand command)
         {
@@ -73,8 +71,6 @@ namespace Needle.Samples
             _numberOverflow = false;
             _scalar = 0;
             _ready = false;
-            _textOverflow = false;
-            _textPending = 0;
             if ((uint)tool < 4u)
                 Command.Kind = (NpcCommandKind)(tool + 1);
         }
@@ -85,15 +81,10 @@ namespace Needle.Samples
             _number.Length = 0;
             _numberOverflow = false;
             _scalar = 0;
-            _textOverflow = false;
-            _textPending = 0;
         }
 
         public void StringByte(byte value)
         {
-            switch (_tool)
-            {
-            }
         }
 
         public void NumberByte(byte value)

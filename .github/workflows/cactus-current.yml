@@ -1,0 +1,110 @@
+name: Current Cactus reference
+on:
+  pull_request:
+    branches: [master]
+    paths: [tools/resolve-cactus.py, tools/test-resolve-cactus.py, tools/eval_compare.py, tools/test_eval_compare.py, tools/ref.lock, tools/fetch-engine4.sh, tools/native_bench.py, tools/bench_engines.py, tools/test_bench_engines.py, tools/game_tools.json, tests/eval/**, .github/workflows/cactus-current.yml, tools/fetch.sh, tools/eval_native.py, tools/eval_rule.py, tools/tools.json]
+  push:
+    branches: [100x/needle-upstream-current]
+  workflow_dispatch:
+  schedule:
+    - cron: '40 3 * * *'
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  LC_ALL: C
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify discovery does not silently accept changed bytes or model weights
+        run: |
+          python3 -I tools/test-resolve-cactus.py
+          python3 -m unittest discover -s tools -p test_eval_compare.py
+          python3 -m unittest discover -s tools -p test_bench_engines.py
+          python3 -I tools/resolve-cactus.py --out out/cactus-current
+          NEEDLE_REF_DIR="$RUNNER_TEMP/current-native" NEEDLE_REF_LOCK="$PWD/out/cactus-current/engine.lock" \
+            bash tools/fetch-engine4.sh manylinux2014_x86_64
+          {
+            echo '### Latest stable Python wrapper and native reference'
+            echo '```json'
+            cat out/cactus-current/upstream.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cactus-current-reference
+          path: out/cactus-current/
+          if-no-files-found: error
+  compare:
+    if: github.event_name != 'schedule'
+    needs: resolve
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cactus-current-reference
+          path: out/cactus-current
+      - name: Run the same pinned weights for both engines
+        run: |
+          bash tools/fetch.sh
+          case "$RUNNER_ARCH" in
+            X64) tag=manylinux2014_x86_64 ;;
+            ARM64) tag=manylinux2014_aarch64 ;;
+            *) exit 1 ;;
+          esac
+          NEEDLE_REF_LOCK="$PWD/out/cactus-current/engine.lock" bash tools/fetch-engine4.sh "$tag"
+          dotnet publish src/Needle.Cli -c Release -o out/aot
+      - name: Record complete acceptance characterization (not a pass claim)
+        run: |
+          capture_eval() {
+            local status=0
+            "$@" || status=$?
+            [ "$status" -le 1 ]
+            printf 'Engine suite acceptance exit: %s\n' "$status"
+          }
+          date_fact='2026-12-10 Thu 08:45'
+          capture_eval out/aot/needle eval ref/hf/needle3.cact --suite all --threads 1 --date "$date_fact" --json out/cactus-current/needle-cs.json
+          capture_eval python3 tools/eval_native.py ref/native4 ref/hf/needle3.cact --suite all --threads 1 --date "$date_fact" --json out/cactus-current/upstream-native.json
+          python3 tools/eval_compare.py out/cactus-current/needle-cs.json out/cactus-current/upstream-native.json --out out/cactus-current/eval.md
+          { echo "## Characterization only: compare both engines; a complete report is not a behavioral parity pass."; cat out/cactus-current/eval.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Interleave valid game workloads
+        run: |
+          python3 tools/bench_engines.py --strict-game --rounds 5 --json out/cactus-current/game.json \
+            --title "Current Cactus vs Needle-CS: same game queries, schema, weight bytes, and thread count" \
+            --engine "upstream-current" "python3 tools/native_bench.py ref/native4 ref/hf/needle3.cact tools/tools.json --sets game --reps 1 --threads 1 --probe-tokens --json" \
+            --engine "needle-cs" "out/aot/needle bench-e2e ref/hf/needle3.cact tools/tools.json --sets game --reps 1 --threads 1 --json" \
+            | tee out/cactus-current/game.md
+          test -s out/cactus-current/game.json
+          cat out/cactus-current/game.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cactus-current-${{ runner.arch }}
+          path: out/cactus-current/
+          if-no-files-found: error

@@ -89,6 +89,9 @@ public sealed unsafe class NeedleHost : IDisposable
             scratch = (byte*)Mem.AlignedAlloc((nuint)MaxBatchCeiling * (nuint)LaneBytes, 64);
             self = GCHandle.Alloc(this);
             channel.SetWake(&WakeTrampoline, (void*)GCHandle.ToIntPtr(self));
+            channel.SetSleeping(1);
+            channel.Wake();
+            channel.SetSleeping(0);
             worker = new Thread(Loop) { IsBackground = true, Name = "needle-host" };
             worker.Start();
             return channel;

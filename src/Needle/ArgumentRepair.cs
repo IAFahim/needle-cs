@@ -1156,7 +1156,7 @@ internal static class ArgumentRepair
                     flagged = true;
                 else if (kind == ValueKind.String && param is { FreeText: true } && value.Length > 2 &&
                          !(param.DefaultJson != null && value.SequenceEqual(param.DefaultJson)) &&
-                         (!WordsGrounded(s.Value, value[1..^1], request, history) || EchoesToolName(s.Value, tool)))
+                         (!WordsGrounded(s.Value, value[1..^1], request, history, param.UserCopy) || EchoesToolName(s.Value, tool)))
                     flagged = true;
                 else if (kind == ValueKind.String && param is { NameOptions: true } && !NamedOption(param, value, history))
                     flagged = true;
@@ -1174,7 +1174,7 @@ internal static class ArgumentRepair
     // 4.x grounding: free text must come from the conversation, every word of it ("05 minutes" for
     // "negative 5 minutes", or a resolved date for "yesterday", is not); semantics from the Apache-2.0
     // cactus-compute llms.txt ("Arguments contain only values evidenced in the input").
-    static bool WordsGrounded(RepairText scratch, ReadOnlySpan<byte> text, RepairText request, RepairText history)
+    static bool WordsGrounded(RepairText scratch, ReadOnlySpan<byte> text, RepairText request, RepairText history, bool userCopy)
     {
         scratch.Load(text);
         var clock = text.IndexOf((byte)':') >= 0;
@@ -1185,7 +1185,7 @@ internal static class ArgumentRepair
             while (digits < word.Length && RepairText.IsDigit(word[digits])) digits++;
             if (digits > 0 && RepairText.TryParseDecimal(word[..digits], out var stated) && request.HasNumber(stated) && !Stated(stated, request, history))
                 return false;
-            if (history.HasWordOrJoined(word)) continue;
+            if (history.HasWordOrJoined(word, userCopy)) continue;
             if (digits == 0)
             {
                 // A clock's am/pm restates the hour's half of the day; it adds no value of its own.

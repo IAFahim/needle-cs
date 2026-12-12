@@ -260,6 +260,54 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    static string WorkerStallReport(int worker, int consumers, int capacity, int total, int remaining, long milliseconds)
+    {
+        var waiting = worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+        var state = remaining == 0 ? "all tickets received, waiting for worker shutdown" : "no ticket progress observed";
+        return $"{state} for {milliseconds} ms: waiting={waiting}, capacity={capacity}, received={total - remaining}/{total}, remaining={remaining}";
+    }
+
+    [Theory]
+    [InlineData(2, 1, 32_768, 15_382, 60_100, "no ticket progress observed for 60100 ms: waiting=consumer[2], capacity=1, received=17386/32768, remaining=15382")]
+    [InlineData(5, 256, 1_048_576, 0, 60_029, "all tickets received, waiting for worker shutdown for 60029 ms: waiting=producer[1], capacity=256, received=1048576/1048576, remaining=0")]
+    public void WorkerStallReportDistinguishesPendingTicketsFromWorkerExit(int worker, int capacity, int total, int remaining, long milliseconds, string expected) =>
+        Assert.Equal(expected, WorkerStallReport(worker, 4, capacity, total, remaining, milliseconds));
+
+    static unsafe string WithRequestRingSample(string report, NeedleChannel channel)
+    {
+        var requests = channel.requests;
+        if (requests->Mask != 1) return report;
+        var first = ReadTwoCellRequestRing(requests);
+        Thread.MemoryBarrier();
+        var second = ReadTwoCellRequestRing(requests);
+        var reads = first == second ? "equal" : "changed";
+        return $"{report}; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first={first}, second={second}, reads={reads}";
+    }
+
+    static unsafe (long, long, long, long) ReadTwoCellRequestRing(RingOps.Header* requests)
+    {
+        var cells = RingOps.Cells<ChannelRequest>(requests);
+        return (Volatile.Read(ref requests->Cursors.Enqueue), Volatile.Read(ref requests->Cursors.Dequeue),
+            Volatile.Read(ref cells[0].Sequence), Volatile.Read(ref cells[1].Sequence));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void TimeoutReceiptSamplesBothSequencesOnlyForTwoCellRequestRings(int requestedCapacity)
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(requestedCapacity, requestedCapacity));
+        var sample = storage.Channel;
+        Assert.True(sample.TrySubmitQuery("A"u8, out _));
+        Assert.True(sample.TrySubmitQuery("B"u8, out _));
+        var report = WorkerStallReport(0, 4, requestedCapacity, 32_768, 32_768, 60_000);
+        var expected = requestedCapacity <= 2
+            ? report + "; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first=(2, 0, 1, 2), second=(2, 0, 1, 2), reads=equal"
+            : report;
+        Assert.Equal(expected, WithRequestRingSample(report, sample));
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -357,9 +405,9 @@ public sealed class ChannelTests : IDisposable
             for (; started < threads.Length; started++) threads[started].Start();
             var lastRemaining = total;
             var lastProgress = Environment.TickCount64;
-            foreach (var thread in threads)
+            for (var worker = 0; worker < threads.Length; worker++)
             {
-                while (!stop.IsRequested && !thread.Join(100))
+                while (!stop.IsRequested && !threads[worker].Join(100))
                 {
                     var currentRemaining = Volatile.Read(ref remaining);
                     var now = Environment.TickCount64;
@@ -368,12 +416,16 @@ public sealed class ChannelTests : IDisposable
                         lastRemaining = currentRemaining;
                         lastProgress = now;
                     }
-                    if (now - lastProgress >= stallMilliseconds)
-                        Fail($"no ticket received for {stallMilliseconds} ms ({total - lastRemaining}/{total} received)");
+                    var stalledFor = now - lastProgress;
+                    if (stalledFor >= stallMilliseconds)
+                    {
+                        var report = WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor);
+                        Fail(WithRequestRingSample(report, stress));
+                    }
                 }
             }
 
-            Assert.Null(Volatile.Read(ref failure));
+            if (Volatile.Read(ref failure) is { } message) Assert.Fail(message);
             Assert.Equal(0, Volatile.Read(ref remaining));
             for (var index = 0; index < total; index++)
                 Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);

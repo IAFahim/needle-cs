@@ -50,8 +50,16 @@ internal static unsafe partial class EvexVnni
 
     // Count two-row pairs of four tokens (Gemv.Pair4).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void Pairs(int bits, BlockArgs* args) =>
-        ((delegate* unmanaged[SuppressGCTransition]<BlockArgs*, void>)(Base + (bits == 2 ? Pair2Offset : Pair4Offset)))(args);
+    internal static void Pairs(int bits, int tokens, BlockArgs* args) =>
+        ((delegate* unmanaged[SuppressGCTransition]<BlockArgs*, void>)(Base + EntryOffset(bits, tokens)))(args);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int EntryOffset(int bits, int tokens) => tokens switch
+    {
+        1 => bits == 2 ? Block2Offset : Block4Offset,
+        2 => bits == 2 ? PairTwoTokens2Offset : PairTwoTokens4Offset,
+        _ => bits == 2 ? Pair2Offset : Pair4Offset,
+    };
 
     static nint Load()
     {
@@ -67,7 +75,7 @@ internal static unsafe partial class EvexVnni
             {
                 // The kernels take their one argument in rax; the first instruction moves it there
                 // from the platform's first argument register (SysV rdi, Win64 rcx).
-                foreach (var offset in new[] { Block2Offset, Block4Offset, Pair2Offset, Pair4Offset })
+                foreach (var offset in new[] { Block2Offset, Block4Offset, Pair2Offset, Pair4Offset, PairTwoTokens2Offset, PairTwoTokens4Offset })
                 {
                     var p = (byte*)memory + offset;
                     if (p[0] != 0x48 || p[1] != 0x89 || p[2] != 0xF8) return 0;
@@ -87,13 +95,13 @@ internal static unsafe partial class EvexVnni
     // against a scalar reference of the documented plane layout, so a wrong encoding or a hostile
     // environment disables the tier instead of producing wrong logits.
     static bool SelfTest(nint memory) =>
-        SelfTest(memory, 2, pairs: false) && SelfTest(memory, 4, pairs: false) &&
-        SelfTest(memory, 2, pairs: true) && SelfTest(memory, 4, pairs: true);
+        SelfTest(memory, 2, 1) && SelfTest(memory, 4, 1) &&
+        SelfTest(memory, 2, 2) && SelfTest(memory, 4, 2) &&
+        SelfTest(memory, 2, 4) && SelfTest(memory, 4, 4);
 
-    static bool SelfTest(nint memory, int bits, bool pairs)
+    static bool SelfTest(nint memory, int bits, int tokens)
     {
         const int rows = 8, groups = 3, cols = groups * Cq.GroupSize, stride = 8;
-        var tokens = pairs ? 4 : 1;
         var rowBytes = cols * bits / 8;
         var packed = stackalloc byte[rows * rowBytes + 64];
         var norms = stackalloc ushort[rows * groups + stride];
@@ -104,7 +112,7 @@ internal static unsafe partial class EvexVnni
         var tables = stackalloc byte[64];
         var y = stackalloc float[4 * rows];
         var book = stackalloc byte[16];
-        var seed = 0x2545F491u * (uint)(bits + (pairs ? 7 : 0));
+        var seed = 0x2545F491u * (uint)(bits + 7 * (tokens > 1 ? 1 : 0));
         uint Next() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; }
         for (var i = 0; i < 16; i++) book[i] = (byte)(Next() % 127);
         for (var i = 0; i < 32; i++)
@@ -120,10 +128,10 @@ internal static unsafe partial class EvexVnni
         {
             Packed = packed, RowBytes = rowBytes, Norms = norms, Groups = groups, Stride = stride,
             WeightedScales = weightedScales, Offsets = offsets, Values = values, Scaled = scaled,
-            Tables = tables, Y = y, Count = pairs ? rows / 2 : rows / 4, PrefetchDistance = 0,
+            Tables = tables, Y = y, Count = tokens == 1 ? rows / 4 : rows / 2, PrefetchDistance = 0,
             Cols = cols, Ldy = rows,
         };
-        var entry = memory + (pairs ? (bits == 2 ? Pair2Offset : Pair4Offset) : (bits == 2 ? Block2Offset : Block4Offset));
+        var entry = memory + EntryOffset(bits, tokens);
         ((delegate* unmanaged[SuppressGCTransition]<BlockArgs*, void>)entry)(&args);
         for (var t = 0; t < tokens; t++)
             for (var r = 0; r < rows; r++)

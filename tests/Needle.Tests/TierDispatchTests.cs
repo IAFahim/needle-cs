@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using Needle.Cli;
 using Xunit;
 
 namespace Needle.Tests;
@@ -137,6 +139,17 @@ public sealed class TierDispatchTests
         Assert.Equal(EvexVnni.Ready, Tiers.Detected.Avx512Vnni);
     }
 
+    [Fact]
+    public void BenchmarkReportsTheSelectedTierWithoutChangingSimdFamily()
+    {
+        var output = new BenchJson().BeginObject();
+        BenchMachine.Write(output);
+        using var report = JsonDocument.Parse(output.EndObject().ToString());
+        var machine = report.RootElement.GetProperty("machine");
+        Assert.Equal(Tiers.Active.ToString(), machine.GetProperty("cpu_tier").GetString());
+        Assert.Equal(Simd.UseNeon ? "neon" : Simd.UseAvx ? "avx2" : "scalar", machine.GetProperty("simd").GetString());
+    }
+
     static CpuFeatures Machine(string name) => name switch
     {
         "zen4" => CpuFeatures.Zen4,
@@ -208,6 +221,32 @@ public sealed unsafe class EvexVnniKernelTests : IDisposable
                     Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
                         $"bits {bits} rows {rows} cols {cols} token {token} range {start}..{end} index {i}: {expected[i]:R} vs {actual[i]:R}");
             }
+    }
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void EvexTwoTokenTilesMatchSeparateCallsBitForBit(int bits, int rows, int cols)
+    {
+        if (!EvexVnni.Ready) return;
+        var random = new Random(rows * 131 + cols * 7 + bits);
+        var weights = Weights(random, rows, cols, bits);
+        const int tokens = 3;
+        const int firstToken = 1;
+        var activations = Prepared(random, tokens, cols, bits);
+        var outputStride = rows + 1;
+        var size = tokens * outputStride;
+        var expected = (float*)Allocate((nuint)size * sizeof(float));
+        var actual = (float*)Allocate((nuint)size * sizeof(float));
+        foreach (var (start, end) in new[] { (0, rows), (1, rows), (0, rows - rows / 3), (rows / 2, rows) })
+        {
+            new Span<float>(expected, size).Fill(7777f);
+            new Span<float>(actual, size).Fill(7777f);
+            for (var token = firstToken; token < tokens; token++)
+                Gemv.RowsForTest(weights, activations, token, expected + token * outputStride, start, end, evex: true);
+            Gemv.Tile2Evex(weights, activations, firstToken, actual + firstToken * outputStride, outputStride, start, end);
+            for (var i = 0; i < size; i++)
+                Assert.Equal(BitConverter.SingleToInt32Bits(expected[i]), BitConverter.SingleToInt32Bits(actual[i]));
+        }
     }
 
     void* Allocate(nuint bytes)

@@ -7,6 +7,10 @@ using Xunit;
 
 namespace Needle.Tests;
 
+[CollectionDefinition(nameof(SpeechTests), DisableParallelization = true)]
+public sealed class SpeechTestCollection;
+
+[Collection(nameof(SpeechTests))]
 public sealed class SpeechTests : IDisposable
 {
     static string Whistle => Path.Combine(Assets.Root, "ref/hf/whistle/whistle.cact");
@@ -96,11 +100,11 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Theory]
-    [InlineData(5, 1f)]
-    [InlineData(5, 0.995f)]
-    [InlineData(5, 1.005f)]
-    [InlineData(6, 1f)]
-    [InlineData(6, 0.98f)]
+    [InlineData(3, 0.935f)]
+    [InlineData(4, 1f)]
+    [InlineData(4, 0.976f)]
+    [InlineData(5, 0.958f)]
+    [InlineData(6, 0.966f)]
     public void BeamSearchRecoversWordsGreedyDecodingMisses(int beamWidth, float gain)
     {
         var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate).ToArray();
@@ -239,6 +243,44 @@ public sealed class SpeechTests : IDisposable
         Assert.Equal(windowSamples, oversized.BufferedSamples);
         const int oneWindowOfSampleBytes = windowSamples * sizeof(float);
         Assert.True(oversizedBytes - windowBytes < oneWindowOfSampleBytes / 16, $"one window allocated {windowBytes} bytes, oversized chunk allocated {oversizedBytes}");
+    }
+
+    [Fact]
+    public void StreamingRejectsReentryBeforeChangingTheWindow()
+    {
+        var pcm = Clip("record.wav");
+        var stream = whistle.Stream("en");
+        var checkedReentry = false;
+        whistle.Observer = (_, _) =>
+        {
+            if (checkedReentry) return;
+            checkedReentry = true;
+            Assert.Throws<InvalidOperationException>(() => stream.Process(pcm.AsSpan(0, 1)));
+            Assert.Throws<InvalidOperationException>(() => stream.Stop());
+            Assert.Throws<InvalidOperationException>(() => whistle.Dispose());
+        };
+        var step = stream.Process(pcm);
+        Assert.True(checkedReentry);
+        Assert.Equal(pcm.Length / (double)Wav.SampleRate, step.Received);
+        Assert.Equal(step.Received, stream.Stop().Received);
+    }
+
+    [Fact]
+    public void WarmStreamingDoesNotCopyTheRetainedPcmOnProcessOrStop()
+    {
+        var silence = new float[Needle.Whistle.MaxSeconds * Wav.SampleRate];
+        var stream = whistle.Stream("en");
+        _ = stream.Process(silence);
+        _ = stream.Process(silence.AsSpan(0, 1));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var step = stream.Process(silence.AsSpan(0, 1));
+        var tail = stream.Stop();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(silence.Length, stream.BufferedSamples);
+        Assert.Equal(step.Received, tail.Received);
+        Assert.Empty(step.Pending);
+        Assert.Empty(tail.Text);
+        Assert.True(bytes < 16 * 1024, $"warm Process + Stop allocated {bytes} bytes");
     }
 
     [Fact]
@@ -449,9 +491,19 @@ public sealed class SpeechTests : IDisposable
         var pcm = new float[48000];
         var resampled = new float[Wav.ResampledLength(pcm.Length, 48000, Wav.SampleRate)];
         Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.True(GC.TryStartNoGCRegion(1024 * 1024), "Could not reserve a no-GC region for the resampler allocation check.");
+        long allocated;
+        try
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        finally
+        {
+            GC.EndNoGCRegion();
+        }
+        Assert.Equal(0, allocated);
         Assert.Throws<ArgumentException>(() => Wav.Resample(pcm, 48000, Wav.SampleRate, new float[10]));
     }
 

@@ -25,14 +25,10 @@ internal readonly struct WideningNeonDot : INeonDot
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<int> Dot(Vector128<int> sum, Vector128<sbyte> weights, Vector128<sbyte> values)
     {
-        var weightLow = AdvSimd.SignExtendWideningLower(weights.GetLower());
-        var weightHigh = AdvSimd.SignExtendWideningUpper(weights);
-        var valueLow = AdvSimd.SignExtendWideningLower(values.GetLower());
-        var valueHigh = AdvSimd.SignExtendWideningUpper(values);
-        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, valueLow.GetLower(), weightLow.GetLower());
-        sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, valueLow, weightLow);
-        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, valueHigh.GetLower(), weightHigh.GetLower());
-        return AdvSimd.MultiplyWideningUpperAndAdd(sum, valueHigh, weightHigh);
+        var low = AdvSimd.MultiplyWideningLower(weights.GetLower(), values.GetLower());
+        var high = AdvSimd.MultiplyWideningUpper(weights, values);
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, low);
+        return AdvSimd.AddPairwiseWideningAndAdd(sum, high);
     }
 }
 
@@ -98,8 +94,73 @@ internal static unsafe class NeonGemv
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Tables Center(in Tables t)
+    {
+        var bias = Vector128.Create((byte)Codebook.Bias);
+        Tables centered;
+        centered.First = AdvSimd.Subtract(t.First, bias);
+        centered.Second = AdvSimd.Subtract(t.Second, bias);
+        centered.Nibble = t.Nibble;
+        return centered;
+    }
+
+    static void BiasDots(sbyte* values, int groups, int* biasDots)
+    {
+        for (var g = 0; g < groups; g++)
+        {
+            var x = values + g * Cq.GroupSize;
+            var sums = AdvSimd.AddPairwiseWidening(AdvSimd.LoadVector128(x));
+            for (var k = 16; k < Cq.GroupSize; k += 16) sums = AdvSimd.AddPairwiseWideningAndAdd(sums, AdvSimd.LoadVector128(x + k));
+            biasDots[g] = Codebook.Bias * AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Vector128<sbyte> Look(Vector128<byte> table, Vector128<byte> index) =>
         AdvSimd.Arm64.VectorTableLookup(table, index).AsSByte();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<short> ShortDot(Vector128<sbyte> first, Vector128<sbyte> firstValues, Vector128<sbyte> second, Vector128<sbyte> secondValues)
+    {
+        var sum = AdvSimd.MultiplyWideningUpper(first, firstValues);
+        sum = AdvSimd.MultiplyWideningLowerAndAdd(sum, first.GetLower(), firstValues.GetLower());
+        sum = AdvSimd.MultiplyWideningUpperAndAdd(sum, second, secondValues);
+        return AdvSimd.MultiplyWideningLowerAndAdd(sum, second.GetLower(), secondValues.GetLower());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<int> CenteredRow2(byte* packed, in Tables centered,
+        Vector128<sbyte> x0, Vector128<sbyte> x1, Vector128<sbyte> x2, Vector128<sbyte> x3,
+        Vector128<sbyte> x4, Vector128<sbyte> x5, Vector128<sbyte> x6, Vector128<sbyte> x7)
+    {
+        var s0 = AdvSimd.LoadVector128(packed);
+        var s1 = AdvSimd.LoadVector128(packed + 16);
+        var lo0 = AdvSimd.And(s0, centered.Nibble);
+        var hi0 = AdvSimd.ShiftRightLogical(s0, 4);
+        var lo1 = AdvSimd.And(s1, centered.Nibble);
+        var hi1 = AdvSimd.ShiftRightLogical(s1, 4);
+        var sum = AdvSimd.AddPairwiseWidening(ShortDot(Look(centered.First, lo0), x0, Look(centered.Second, lo0), x2));
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(centered.First, lo1), x1, Look(centered.Second, lo1), x3));
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(centered.First, hi0), x4, Look(centered.Second, hi0), x6));
+        return AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(centered.First, hi1), x5, Look(centered.Second, hi1), x7));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<int> CenteredRow4(byte* packed, in Tables centered,
+        Vector128<sbyte> x0, Vector128<sbyte> x1, Vector128<sbyte> x2, Vector128<sbyte> x3,
+        Vector128<sbyte> x4, Vector128<sbyte> x5, Vector128<sbyte> x6, Vector128<sbyte> x7)
+    {
+        var s0 = AdvSimd.LoadVector128(packed);
+        var s1 = AdvSimd.LoadVector128(packed + 16);
+        var s2 = AdvSimd.LoadVector128(packed + 32);
+        var s3 = AdvSimd.LoadVector128(packed + 48);
+        var book = centered.First;
+        var nibble = centered.Nibble;
+        var sum = AdvSimd.AddPairwiseWidening(ShortDot(Look(book, AdvSimd.And(s0, nibble)), x0, Look(book, AdvSimd.ShiftRightLogical(s0, 4)), x2));
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(book, AdvSimd.And(s1, nibble)), x1, Look(book, AdvSimd.ShiftRightLogical(s1, 4)), x3));
+        sum = AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(book, AdvSimd.And(s2, nibble)), x4, Look(book, AdvSimd.ShiftRightLogical(s2, 4)), x6));
+        return AdvSimd.AddPairwiseWideningAndAdd(sum, ShortDot(Look(book, AdvSimd.And(s3, nibble)), x5, Look(book, AdvSimd.ShiftRightLogical(s3, 4)), x7));
+    }
 
     // One row of one 128-column group against activation registers x0..x7 (x_k = values + 16k).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -152,12 +213,18 @@ internal static unsafe class NeonGemv
         Vector128<sbyte> x4, Vector128<sbyte> x5, Vector128<sbyte> x6, Vector128<sbyte> x7)
         where TDot : struct, INeonDot
         where TBits : struct, INeonBits =>
-        TBits.Two ? Row2<TDot>(packed, t, x0, x1, x2, x3, x4, x5, x6, x7) : Row4<TDot>(packed, t, x0, x1, x2, x3, x4, x5, x6, x7);
+        typeof(TDot) == typeof(WideningNeonDot)
+            ? TBits.Two ? CenteredRow2(packed, t, x0, x1, x2, x3, x4, x5, x6, x7) : CenteredRow4(packed, t, x0, x1, x2, x3, x4, x5, x6, x7)
+            : TBits.Two ? Row2<TDot>(packed, t, x0, x1, x2, x3, x4, x5, x6, x7) : Row4<TDot>(packed, t, x0, x1, x2, x3, x4, x5, x6, x7);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<int> Sums(Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3) =>
+        AdvSimd.Arm64.AddPairwise(AdvSimd.Arm64.AddPairwise(s0, s1), AdvSimd.Arm64.AddPairwise(s2, s3));
 
     // Lane i of the result is the total of lane-vector si: four exact integer sums, one per input.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Vector128<float> Totals(Vector128<int> s0, Vector128<int> s1, Vector128<int> s2, Vector128<int> s3) =>
-        AdvSimd.ConvertToSingle(AdvSimd.Arm64.AddPairwise(AdvSimd.Arm64.AddPairwise(s0, s1), AdvSimd.Arm64.AddPairwise(s2, s3)));
+        AdvSimd.ConvertToSingle(Sums(s0, s1, s2, s3));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static float Total(Vector128<int> s) => AdvSimd.Arm64.AddAcross(s).ToScalar();
@@ -266,19 +333,28 @@ internal static unsafe class NeonGemv
                 for (var token = 0; token < full; token += 4)
                     Tile<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, y + (long)token * ldy + n, ldy, t);
         }
+        if (typeof(TDot) == typeof(WideningNeonDot) && tokens - full >= 2)
+        {
+            for (var n = rowStart; n < rowEnd; n++)
+                Tile2<TBits>(w, n, a, full, rowFactors, scaled, y + (long)full * ldy + n, ldy, t);
+            full += 2;
+        }
+        var rowTables = typeof(TDot) == typeof(WideningNeonDot) ? Center(t) : t;
+        var biasDots = stackalloc int[stride];
         for (var token = full; token < tokens; token++)
         {
             var yToken = y + (long)token * ldy;
+            if (typeof(TDot) == typeof(WideningNeonDot)) BiasDots(a.Values + (long)token * a.Cols, w.Groups, biasDots);
             var n = rowStart;
             for (; n + 4 <= rowEnd; n += 4)
-                Block<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, yToken + n, t);
+                Block<TDot, TBits>(w, n, a, token, rowFactors, scaled, quads, yToken + n, rowTables, biasDots);
             for (; n < rowEnd; n++)
-                yToken[n] = Single<TDot, TBits>(w, n, a, token, rowFactors, scaled, t);
+                yToken[n] = Single<TDot, TBits>(w, n, a, token, rowFactors, scaled, rowTables, biasDots);
         }
     }
 
     // Four rows by one token: the decode GEMV.
-    static void Block<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, in Tables t)
+    static void Block<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* quads, float* y, in Tables t, int* biasDots)
         where TDot : struct, INeonDot
         where TBits : struct, INeonBits
     {
@@ -313,12 +389,14 @@ internal static unsafe class NeonGemv
             var s1 = Row<TDot, TBits>(p1 + offset, t, x0, x1, x2, x3, x4, x5, x6, x7);
             var s2 = Row<TDot, TBits>(p2 + offset, t, x0, x1, x2, x3, x4, x5, x6, x7);
             var s3 = Row<TDot, TBits>(p3 + offset, t, x0, x1, x2, x3, x4, x5, x6, x7);
-            accumulator = AdvSimd.Add(accumulator, AdvSimd.Multiply(Totals(s0, s1, s2, s3), AdvSimd.LoadVector128(quads + g * 4)));
+            var sums = Sums(s0, s1, s2, s3);
+            if (typeof(TDot) == typeof(WideningNeonDot)) sums = AdvSimd.Add(sums, Vector128.Create(biasDots[g]));
+            accumulator = AdvSimd.Add(accumulator, AdvSimd.Multiply(AdvSimd.ConvertToSingle(sums), AdvSimd.LoadVector128(quads + g * 4)));
         }
         AdvSimd.Store(y, AdvSimd.Subtract(accumulator, bias));
     }
 
-    static float Single<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, in Tables t)
+    static float Single<TDot, TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, in Tables t, int* biasDots)
         where TDot : struct, INeonDot
         where TBits : struct, INeonBits
     {
@@ -337,7 +415,9 @@ internal static unsafe class NeonGemv
             var sum = Row<TDot, TBits>(packed + g * groupBytes, t,
                 AdvSimd.LoadVector128(x), AdvSimd.LoadVector128(x + 16), AdvSimd.LoadVector128(x + 32), AdvSimd.LoadVector128(x + 48),
                 AdvSimd.LoadVector128(x + 64), AdvSimd.LoadVector128(x + 80), AdvSimd.LoadVector128(x + 96), AdvSimd.LoadVector128(x + 112));
-            accumulator += (float)Total(sum) * scaled[g];
+            var total = AdvSimd.Arm64.AddAcross(sum).ToScalar();
+            if (typeof(TDot) == typeof(WideningNeonDot)) total += biasDots[g];
+            accumulator += total * scaled[g];
         }
         return accumulator - bias;
     }
@@ -447,6 +527,67 @@ internal static unsafe class NeonGemv
         s11 = TDot.Dot(s11, w1, a1);
         s12 = TDot.Dot(s12, w1, a2);
         s13 = TDot.Dot(s13, w1, a3);
+    }
+
+    static void Tile2<TBits>(in Cq w, int row, in Activations a, int token, float* rowFactors, float* scaled, float* y, int ldy, in Tables t)
+        where TBits : struct, INeonBits
+    {
+        var groups = w.Groups;
+        var stride = a.Stride;
+        Neon.LoadFactors(w.Norms + (long)row * groups, groups, w.Book->ByteScale, rowFactors);
+        var scales = a.Scales + token * stride;
+        var offsets = a.Offsets + token * stride;
+        var scaled1 = scaled + stride;
+        var bias0 = Neon.ScaleFactors(rowFactors, scaled, scales, offsets, a.Groups);
+        var bias1 = Neon.ScaleFactors(rowFactors, scaled1, scales + stride, offsets + stride, a.Groups);
+        var packed = w.Indices + (long)row * w.RowBytes;
+        var groupBytes = w.RowBytes / groups;
+        var values0 = a.Values + (long)token * a.Cols;
+        var values1 = values0 + a.Cols;
+        var acc0 = 0f;
+        var acc1 = 0f;
+        for (var g = 0; g < groups; g++)
+        {
+            var sum0 = Vector128<int>.Zero;
+            var sum1 = Vector128<int>.Zero;
+            var source = packed + g * groupBytes;
+            var x0 = values0 + g * Cq.GroupSize;
+            var x1 = values1 + g * Cq.GroupSize;
+            if (TBits.Two)
+            {
+                for (var half = 0; half < 32; half += 16)
+                {
+                    var indices = AdvSimd.LoadVector128(source + half);
+                    var low = AdvSimd.And(indices, t.Nibble);
+                    var high = AdvSimd.ShiftRightLogical(indices, 4);
+                    Dot2(Look(t.First, low), x0 + half, x1 + half, ref sum0, ref sum1);
+                    Dot2(Look(t.Second, low), x0 + half + 32, x1 + half + 32, ref sum0, ref sum1);
+                    Dot2(Look(t.First, high), x0 + half + 64, x1 + half + 64, ref sum0, ref sum1);
+                    Dot2(Look(t.Second, high), x0 + half + 96, x1 + half + 96, ref sum0, ref sum1);
+                }
+            }
+            else
+            {
+                for (var q = 0; q < 4; q++)
+                {
+                    var indices = AdvSimd.LoadVector128(source + q * 16);
+                    var column = (q >> 1) * 64 + (q & 1) * 16;
+                    Dot2(Look(t.First, AdvSimd.And(indices, t.Nibble)), x0 + column, x1 + column, ref sum0, ref sum1);
+                    Dot2(Look(t.First, AdvSimd.ShiftRightLogical(indices, 4)), x0 + column + 32, x1 + column + 32, ref sum0, ref sum1);
+                }
+            }
+            acc0 += Total(sum0) * scaled[g];
+            acc1 += Total(sum1) * scaled1[g];
+        }
+        y[0] = acc0 - bias0;
+        y[ldy] = acc1 - bias1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Dot2(Vector128<sbyte> weights, sbyte* x0, sbyte* x1, ref Vector128<int> sum0, ref Vector128<int> sum1)
+    {
+        sum0 = WideningNeonDot.Dot(sum0, weights, AdvSimd.LoadVector128(x0));
+        sum1 = WideningNeonDot.Dot(sum1, weights, AdvSimd.LoadVector128(x1));
     }
 
     // One row by four tokens: the odd row left over by the prefill pairs.
