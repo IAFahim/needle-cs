@@ -100,11 +100,11 @@ public sealed class SpeechTests : IDisposable
     }
 
     [Theory]
-    [InlineData(5, 1f)]
-    [InlineData(5, 0.995f)]
-    [InlineData(5, 1.005f)]
-    [InlineData(6, 1f)]
-    [InlineData(6, 0.98f)]
+    [InlineData(3, 0.935f)]
+    [InlineData(4, 1f)]
+    [InlineData(4, 0.976f)]
+    [InlineData(5, 0.958f)]
+    [InlineData(6, 0.966f)]
     public void BeamSearchRecoversWordsGreedyDecodingMisses(int beamWidth, float gain)
     {
         var clip = Clip("test_long.wav").AsSpan(0, 24 * Wav.SampleRate).ToArray();
