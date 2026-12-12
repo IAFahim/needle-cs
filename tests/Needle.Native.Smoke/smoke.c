@@ -45,6 +45,14 @@ int main(int argc, char **argv) {
         puts(out);
         if (i == 1 && (needle_complete(queries[0], NULL, 0, 512, out, (int32_t)sizeof(out)) >= 0 || out[0])) return 11;
     }
+    char guarded[10];
+    memset(guarded, 'z', sizeof(guarded));
+    if (needle_complete(queries[1], NULL, 0, 512, guarded + 1, 8) != -1 || guarded[1] != 0) return 12;
+    for (size_t i = 0; i < sizeof(guarded); i++)
+        if (i != 1 && guarded[i] != 'z') return 13;
+    int32_t replay = needle_complete(queries[0], NULL, 0, 512, out, (int32_t)sizeof(out));
+    if (replay < 1 || replay >= (int32_t)sizeof(out) || out[replay] != 0 || memchr(out, 0, (size_t)replay)) return 14;
+    puts(out);
     needle_cs_unload();
     needle_cs_unload();
     return needle_complete(queries[0], NULL, 0, 512, out, (int32_t)sizeof(out)) >= 0 ? 10 : 0;
