@@ -127,6 +127,12 @@ internal static unsafe class BenchKernels
         for (var i = 0; i < count; i++) x[i] = MathF.Sin(i * 0.37f);
     }
 
+    internal static KernelRow MeasureQProjection(Model model, int tokens)
+    {
+        var weights = Enumerable.Range(0, model.Geometry.Layers).Select(layer => model.Blocks[layer].Q).ToArray();
+        return MatMulSerial("q_proj", weights, tokens);
+    }
+
     static KernelRow MatMulSerial(string name, Cq[] weights, int tokens)
     {
         var w = weights[0];
