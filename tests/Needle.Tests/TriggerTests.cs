@@ -9,6 +9,10 @@ using Xunit;
 
 namespace Needle.Tests;
 
+[CollectionDefinition(nameof(TriggerTests), DisableParallelization = true)]
+public sealed class TriggerTestCollection;
+
+[Collection(nameof(TriggerTests))]
 public sealed unsafe class TriggerTests
 {
     const string Tools = """
@@ -57,15 +61,24 @@ public sealed unsafe class TriggerTests
             Assert.Equal(1UL, match("Please SWITCH the porch light ON"u8));
             Assert.Equal(0UL, match("wake me at 7"u8));
         }
-        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.True(GC.TryStartNoGCRegion(1024 * 1024), "Could not reserve a no-GC region for the trigger allocation check.");
+        long allocated;
         var matching = 0UL;
         var missing = 0UL;
-        for (var i = 0; i < 10_000; i++)
+        try
         {
-            matching += match("Please SWITCH the porch light ON"u8);
-            missing += match("wake me at 7"u8);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 10_000; i++)
+            {
+                matching += match("Please SWITCH the porch light ON"u8);
+                missing += match("wake me at 7"u8);
+            }
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        finally
+        {
+            GC.EndNoGCRegion();
+        }
         if (allocated != 0) ReportWarmMatchAllocation(match, allocated);
         Assert.Equal(0L, allocated);
         Assert.Equal(10_000UL, matching);
