@@ -342,7 +342,7 @@ jobs:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
 
-      - name: Run the attention tests and check GroupVnni bit for bit where the host has AVX-VNNI (a skip elsewhere)
+      - name: Run native attention parity tests
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
           dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
@@ -366,12 +366,24 @@ jobs:
           test "$result" = "$expected"
           printf '%s\n' "$result" > native-parity.txt
 
+          wide_test='Needle.Tests.AttentionTileTests.WideFourHeadValuesMatchAvx2BitForBit'
+          wide_pattern=${wide_test//./\\.}
+          wide_passed=$(grep -Ec "^[[:space:]]*Passed ${wide_pattern}\(" attention-vnni.txt || true)
+          wide_skipped=$(grep -Ec "^[[:space:]]*Skipped ${wide_pattern}([[:space:]]|\()" attention-vnni.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AVX-512 four-head parity, $wide_passed passed, $wide_skipped skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$wide_passed $wide_skipped" in
+            '7 0'|'0 1') printf '%s %s\n' "$wide_passed" "$wide_skipped" > avx512-parity.txt ;;
+            *) echo '::error::Expected seven passing four-head AVX-512 cases or one hardware skip.'; exit 1 ;;
+          esac
+
       - name: Publish native parity coverage
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         uses: actions/upload-artifact@v4
         with:
           name: avx-vnni-parity-${{ matrix.name }}-${{ matrix.shard }}
-          path: native-parity.txt
+          path: |
+            native-parity.txt
+            avx512-parity.txt
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -456,3 +468,14 @@ jobs:
             echo '::error::No x64 runner with AVX-VNNI landed in this run. Use "Re-run all jobs" to get new runners.'
             exit 1
           fi
+
+      - name: Require four-head AVX-512 parity on a capable host
+        shell: bash
+        run: |
+          shopt -s nullglob
+          receipts=(avx-vnni-parity/*/avx512-parity.txt)
+          if (( ${#receipts[@]} > 0 )) && grep -xH '7 0' "${receipts[@]}"; then
+            exit 0
+          fi
+          echo '::error::No AVX-512 host passed all seven four-head parity cases with zero skips.'
+          exit 1
