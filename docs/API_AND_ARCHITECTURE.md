@@ -89,8 +89,9 @@ flowchart LR
 
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**
    - The engine dispatches 27 hot kernels through `Kernels.Active` (`KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
+   - For archives with 4-bit projections, .NET NEON rounds activation and attention-cache values to nearest even, matching x64 and scalar rounding. The scalar CQ matmul removes the codebook bias before scaling each group and accumulates the centered products in double precision. Floating-point reductions can still differ across tiers.
    - **Priority order in `netstandard2.1` / Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
-     1. **`net10-unmanaged` sidecar**: Under CoreCLR (Unity 7 Editor/CoreCLR Player), `Kernels.TryInstallSidecar()` dynamically loads `Needle.Inference.Net10.dll` (`Net10KernelExports.Fill` & `FillTeam`), unlocking full `.NET 10` `AvxVnniInt8` / `AvxVnni` / `Avx2` / `NeonDot` intrinsics plus coarse team dispatch.
+     1. **`net10-unmanaged` sidecar**: Under CoreCLR (Unity 7 Editor/CoreCLR Player), `Kernels.TryInstallSidecar()` dynamically loads `Needle.Inference.Net10.dll` for `.NET 10` intrinsics and coarse team dispatch. `Fill` supports the original fine-grained kernel layout. A matching `FillProjectionAbi` supplies the 4-bit arithmetic entry points, and `FillTeamAbi` requires a matching team ABI and `DecodeJob` size.
      2. **Unity Burst 2.0 (`BurstKernelInstaller`)**: Compiles Burst AVX2/FMA (x86) or NEON (ARM64) unmanaged pointers (`BurstGemvTileX86`, `BurstGemvNeon`, `BurstPrepare`, `BurstRowOps`, `BurstAttention`, `BurstMlp`, `BurstMisc`, `BurstSoftmax`). Essential on **IL2CPP** players where `System.Runtime.Intrinsics` reports unsupported.
      3. **`PortableKernels` (`Vector<float>`) / Scalar fallback**: Guarantees bit-exact portable execution anywhere.
 
@@ -126,7 +127,7 @@ flowchart LR
 | `NEEDLE_PIN=0` | Disable thread-to-core affinity pinning (`ThreadPolicy` `PerformanceCores`/`EfficiencyCores`/`Explicit`) |
 | `NEEDLE_HUGEPAGES=1` | Linux `MADV_HUGEPAGE` hint on mapped `.cact` weights and `>= 2 MiB` arenas |
 | `NEEDLE_FORCE_BURST=1` | Skip `Needle.Inference.Net10.dll` sidecar loading in Unity so Burst handles kernels |
-| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse team entrypoints (`FillTeam`) from the Net10 sidecar |
+| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse team entrypoints (`FillTeamAbi`) from the Net10 sidecar |
 
 ---
 
@@ -488,7 +489,7 @@ public readonly struct HostOptions
     public int RequestCapacity { get; init; }
     public int ReplyCapacity { get; init; }
     public bool StatelessQueries { get; init; }
-    public int MaxBatchSize { get; init; }          // Enables BatchedSession if >= 2 and Stateless
+    public int MaxBatchSize { get; init; }          // Untyped stateless host: 0 defaults to 16; 1 skips batching; 2–16 cap each drain
 }
 
 public sealed unsafe class NeedleHost : IDisposable
