@@ -9,14 +9,69 @@ namespace Needle.Tests;
 
 internal static unsafe class MallocProbe
 {
-    static readonly nint Counter = Find();
+    static readonly nint Counter = Find("needle_malloc_count");
+    static readonly nint BeginScope = Find("needle_malloc_scope_begin");
+    static readonly nint EndScope = Find("needle_malloc_scope_end");
 
     public static bool Available => Counter != 0;
 
     public static long Count => Counter == 0 ? 0 : ((delegate* unmanaged<long>)Counter)();
 
-    static nint Find() =>
-        NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "needle_malloc_count", out var address) ? address : 0;
+    static bool HasScope => BeginScope != 0 && EndScope != 0;
+
+    public static long BeginMeasurement()
+    {
+        if (!HasScope) return Count;
+        ((delegate* unmanaged<void>)BeginScope)();
+        return 0;
+    }
+
+    public static (long Calls, long Runtime, long Outside) EndMeasurement(long baseline, ReadOnlySpan<int> threadIds)
+    {
+        if (!HasScope) return (Count - baseline, 0, 0);
+        long runtime, outside;
+        fixed (int* ids = threadIds)
+        {
+            var total = ((delegate* unmanaged<int*, int, long*, long*, long>)EndScope)(ids, threadIds.Length, &runtime, &outside);
+            return (total, runtime, outside);
+        }
+    }
+
+    static nint Find(string name) =>
+        NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), name, out var address) ? address : 0;
+}
+
+internal static unsafe class WorkerAllocationProbe
+{
+    public static void Sample(Pool pool, Span<long> samples)
+    {
+        if (samples.IsEmpty) return;
+        var barrier = default(TeamBarrier);
+        fixed (long* values = samples)
+        {
+            var snapshot = new WorkerSnapshot(values, samples.Length);
+            pool.RunTeam(&SampleWorker, &snapshot, &barrier);
+        }
+    }
+
+    readonly struct WorkerSnapshot(long* values, int workers)
+    {
+        public readonly long* Values = values;
+        public readonly int Workers = workers;
+    }
+
+    static void SampleWorker(void* context, int member)
+    {
+        var snapshot = (WorkerSnapshot*)context;
+        if (member < snapshot->Workers) snapshot->Values[member] = GC.GetAllocatedBytesForCurrentThread();
+    }
+
+    public static long Difference(ReadOnlySpan<long> before, ReadOnlySpan<long> after)
+    {
+        var bytes = 0L;
+        for (var i = 0; i < before.Length; i++) bytes += after[i] - before[i];
+        return bytes;
+    }
 }
 
 internal static class AllocationProbe
@@ -25,7 +80,16 @@ internal static class AllocationProbe
     static int WarmUpRounds => Tiers.Active == CpuTier.Scalar ? 4 : 20;
     static int MeasuredRounds => Tiers.Active == CpuTier.Scalar ? 20 : 100;
 
-    public readonly record struct Measurement(long CallerThread, long WholeProcess, long NativeCalls, bool NativeCounted, int Unexpected);
+    public readonly record struct Measurement(long CallerThread, long WholeProcess, long NativeCalls, bool NativeCounted, int Unexpected,
+        long WorkerThreads = 0, long NativeRuntime = 0, long NativeOutside = 0)
+    {
+        public long UnattributedNativeCalls => NativeCalls - NativeRuntime - NativeOutside;
+
+        public bool Passed => CallerThread == 0 && WorkerThreads == 0 && UnattributedNativeCalls == 0 && Unexpected == 0;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "engine")]
+    static extern ref Engine SessionEngine(NeedleSession session);
 
     public static Measurement Measure(string mode, int threads)
     {
@@ -37,20 +101,44 @@ internal static class AllocationProbe
         var calls = new byte[4096];
         var reasoning = new byte[4096];
         var response = new byte[4096];
+        var pool = SessionEngine(session).SharedPool;
+        if (pool.WorkerCount > 0)
+        {
+            for (var members = pool.Members; members > 0; members /= 2)
+            {
+                pool.PinTeamMembers(members);
+                for (var round = 0; round < 2; round++) Round(session, retrieval, round, calls, reasoning, response);
+            }
+            pool.PinTeamMembers(0);
+        }
         for (var round = 0; round < WarmUpRounds; round++) Round(session, retrieval, round, calls, reasoning, response);
+        Span<long> workersBefore = stackalloc long[pool.WorkerCount];
+        Span<long> workersAfter = stackalloc long[workersBefore.Length];
+        WorkerAllocationProbe.Sample(pool, workersBefore);
+        Span<int> threadIds = stackalloc int[pool.WorkerCount + 1];
+        pool.NativeWorkerIds.AsSpan().CopyTo(threadIds);
+        threadIds[^1] = OsThreads.CurrentThreadId();
+        var warmNative = MallocProbe.BeginMeasurement();
+        _ = MallocProbe.EndMeasurement(warmNative, threadIds);
+        _ = GC.GetAllocatedBytesForCurrentThread();
+        _ = GC.GetTotalAllocatedBytes(true);
         GC.Collect();
         GC.WaitForPendingFinalizers();
 
         var unexpected = 0;
-        var nativeBefore = MallocProbe.Count;
+        WorkerAllocationProbe.Sample(pool, workersBefore);
+        var nativeBefore = MallocProbe.BeginMeasurement();
         var threadBefore = GC.GetAllocatedBytesForCurrentThread();
         var processBefore = GC.GetTotalAllocatedBytes(true);
         for (var round = 0; round < MeasuredRounds; round++)
             if (Round(session, retrieval, round, calls, reasoning, response) == ReplyStatus.Failed) unexpected++;
         var processAfter = GC.GetTotalAllocatedBytes(true);
         var threadAfter = GC.GetAllocatedBytesForCurrentThread();
-        var nativeAfter = MallocProbe.Count;
-        return new Measurement(threadAfter - threadBefore, processAfter - processBefore, nativeAfter - nativeBefore, MallocProbe.Available, unexpected);
+        WorkerAllocationProbe.Sample(pool, workersAfter);
+        var native = MallocProbe.EndMeasurement(nativeBefore, threadIds);
+        var workerBytes = WorkerAllocationProbe.Difference(workersBefore, workersAfter);
+        return new Measurement(threadAfter - threadBefore, processAfter - processBefore, native.Calls, MallocProbe.Available, unexpected,
+            workerBytes, native.Runtime, native.Outside);
     }
 
     static ReplyStatus Round(NeedleSession session, bool retrieval, int round, byte[] calls, byte[] reasoning, byte[] response)
@@ -83,9 +171,9 @@ internal static class AllocationProbeEntry
 
     internal static int Report(TextWriter output, AllocationProbe.Measurement measurement, int requested)
     {
-        output.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected} requested={requested} effective={Assets.ThreadsFor(requested)}");
+        output.WriteLine($"probe caller={measurement.CallerThread} process={measurement.WholeProcess} native={measurement.NativeCalls} nativeCounted={measurement.NativeCounted} unexpected={measurement.Unexpected} requested={requested} effective={Assets.ThreadsFor(requested)} workers={measurement.WorkerThreads} nativeRuntime={measurement.NativeRuntime} nativeOutside={measurement.NativeOutside}");
         output.Flush();
-        return measurement.CallerThread == 0 && measurement.WholeProcess == 0 && measurement.NativeCalls == 0 && measurement.Unexpected == 0 ? 0 : 1;
+        return measurement.Passed ? 0 : 1;
     }
 }
 
@@ -115,27 +203,61 @@ public sealed class ZeroAllocationTests
         Assert.True(line.StartsWith("probe ", StringComparison.Ordinal), $"{line} {errorTask.Result}");
         var fields = line[6..].Split(' ');
         long Field(int index) => long.Parse(fields[index][(fields[index].IndexOf('=') + 1)..]);
-        var measurement = new AllocationProbe.Measurement(Field(0), Field(1), Field(2), fields[3].EndsWith("True", StringComparison.Ordinal), (int)Field(4));
-        Assert.Equal(measurement is { CallerThread: 0, WholeProcess: 0, NativeCalls: 0, Unexpected: 0 } ? 0 : 1, process.ExitCode);
+        var measurement = new AllocationProbe.Measurement(Field(0), Field(1), Field(2), fields[3].EndsWith("True", StringComparison.Ordinal), (int)Field(4),
+            Field(7), Field(8), Field(9));
+        Assert.Equal(measurement.Passed ? 0 : 1, process.ExitCode);
         return measurement;
     }
 
     [Theory]
-    [InlineData(1, 0L, 0L, 0L, false, 0, 0)]
-    [InlineData(0, 0L, 0L, 0L, true, 0, 0)]
-    [InlineData(int.MaxValue, 0L, 0L, 0L, true, 0, 0)]
-    [InlineData(1, 32L, 0L, 0L, true, 0, 1)]
-    [InlineData(1, 0L, 32L, 0L, true, 0, 1)]
-    [InlineData(1, 0L, 0L, 1L, true, 0, 1)]
-    [InlineData(1, 0L, 0L, 0L, true, 1, 1)]
-    public void ProbeReportsThreadCountsAndExitStatus(int requested, long caller, long wholeProcess, long native, bool nativeCounted, int unexpected, int exitCode)
+    [InlineData(1, 0L, 0L, 0L, false, 0, 0L, 0L, 0L, 0)]
+    [InlineData(0, 0L, 0L, 0L, true, 0, 0L, 0L, 0L, 0)]
+    [InlineData(int.MaxValue, 0L, 0L, 0L, true, 0, 0L, 0L, 0L, 0)]
+    [InlineData(1, 32L, 32L, 0L, true, 0, 0L, 0L, 0L, 1)]
+    [InlineData(4, 0L, 32L, 0L, true, 0, 32L, 0L, 0L, 1)]
+    [InlineData(4, 0L, 32L, 0L, true, 0, 0L, 0L, 0L, 0)]
+    [InlineData(1, 0L, 0L, 3L, true, 0, 0L, 1L, 1L, 1)]
+    [InlineData(1, 0L, 0L, 2L, true, 0, 0L, 1L, 1L, 0)]
+    [InlineData(1, 0L, 0L, 0L, true, 1, 0L, 0L, 0L, 1)]
+    public void ProbeReportsThreadCountsAndExitStatus(int requested, long caller, long wholeProcess, long native, bool nativeCounted,
+        int unexpected, long workers, long nativeRuntime, long nativeOutside, int exitCode)
     {
         using var output = new StringWriter();
-        var measurement = new AllocationProbe.Measurement(caller, wholeProcess, native, nativeCounted, unexpected);
-        var effective = requested == int.MaxValue ? Environment.ProcessorCount : 1;
+        var measurement = new AllocationProbe.Measurement(caller, wholeProcess, native, nativeCounted, unexpected, workers, nativeRuntime, nativeOutside);
+        var effective = Assets.ThreadsFor(requested);
 
         Assert.Equal(exitCode, AllocationProbeEntry.Report(output, measurement, requested));
-        Assert.Equal($"probe caller={caller} process={wholeProcess} native={native} nativeCounted={nativeCounted} unexpected={unexpected} requested={requested} effective={effective}{output.NewLine}", output.ToString());
+        Assert.Equal($"probe caller={caller} process={wholeProcess} native={native} nativeCounted={nativeCounted} unexpected={unexpected} requested={requested} effective={effective} workers={workers} nativeRuntime={nativeRuntime} nativeOutside={nativeOutside}{output.NewLine}", output.ToString());
+    }
+
+    static void AssertNoAllocations(AllocationProbe.Measurement measurement)
+    {
+        Assert.Equal(0, measurement.Unexpected);
+        Assert.Equal(0, measurement.CallerThread);
+        Assert.Equal(0, measurement.WorkerThreads);
+        Assert.True(measurement.UnattributedNativeCalls == 0, $"Native calls [{measurement.NativeCalls} total, {measurement.NativeRuntime} runtime, {measurement.NativeOutside} outside measured threads].");
+    }
+
+    [Fact]
+    public unsafe void AllocationOnPoolWorkerFailsTheProbe()
+    {
+        using var pool = new Pool(2);
+        Span<long> before = stackalloc long[pool.WorkerCount];
+        Span<long> after = stackalloc long[pool.WorkerCount];
+        var barrier = default(TeamBarrier);
+        pool.RunTeam(&AllocateOnFirstWorker, null, &barrier);
+        WorkerAllocationProbe.Sample(pool, before);
+        pool.RunTeam(&AllocateOnFirstWorker, null, &barrier);
+        WorkerAllocationProbe.Sample(pool, after);
+        var workerBytes = WorkerAllocationProbe.Difference(before, after);
+        var measurement = new AllocationProbe.Measurement(0, workerBytes, 0, false, 0, workerBytes);
+        Assert.True(workerBytes > 0);
+        Assert.False(measurement.Passed);
+    }
+
+    static unsafe void AllocateOnFirstWorker(void* context, int member)
+    {
+        if (member == 0) GC.KeepAlive(new byte[1]);
     }
 
     [Theory]
@@ -143,11 +265,7 @@ public sealed class ZeroAllocationTests
     [InlineData(4)]
     public void HundredWarmSpanCallsAllocateNothingManagedOrNative(int threads)
     {
-        var measurement = RunInQuietProcess("plain", threads);
-        Assert.Equal(0, measurement.Unexpected);
-        Assert.Equal(0, measurement.CallerThread);
-        Assert.Equal(0, measurement.WholeProcess);
-        if (measurement.NativeCounted) Assert.Equal(0, measurement.NativeCalls);
+        AssertNoAllocations(RunInQuietProcess("plain", threads));
     }
 
     [Theory]
@@ -155,21 +273,13 @@ public sealed class ZeroAllocationTests
     [InlineData(4)]
     public void HundredWarmJumpForwardCallsAllocateNothingManagedOrNative(int threads)
     {
-        var measurement = RunInQuietProcess("jumpforward", threads);
-        Assert.Equal(0, measurement.Unexpected);
-        Assert.Equal(0, measurement.CallerThread);
-        Assert.Equal(0, measurement.WholeProcess);
-        if (measurement.NativeCounted) Assert.Equal(0, measurement.NativeCalls);
+        AssertNoAllocations(RunInQuietProcess("jumpforward", threads));
     }
 
     [Fact]
     public void HundredWarmSpanCallsWithToolRetrievalAllocateNothingManagedOrNative()
     {
-        var measurement = RunInQuietProcess("retrieval", 1);
-        Assert.Equal(0, measurement.Unexpected);
-        Assert.Equal(0, measurement.CallerThread);
-        Assert.Equal(0, measurement.WholeProcess);
-        if (measurement.NativeCounted) Assert.Equal(0, measurement.NativeCalls);
+        AssertNoAllocations(RunInQuietProcess("retrieval", 1));
     }
 
     [Fact]
