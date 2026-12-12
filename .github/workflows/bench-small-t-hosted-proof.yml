@@ -69,20 +69,25 @@ jobs:
               expected = {('matmul ' + x, n, t) for x in families for n in counts for t in (1, 2)}
               assert len(keys) == len(expected) and set(keys) == expected
               assert all(math.isfinite(r['ns'][s]) and r['ns'][s] > 0 for r in rows for s in ('best', 'median'))
-              return {k: r['shape'] for k, r in zip(keys, rows)}
+              assert all(r['ns']['best'] <= r['ns']['median'] for r in rows)
+              shapes = {k: r['shape'] for k, r in zip(keys, rows)}
+              assert all(shape == shapes[k, 4, t] for (k, n, t), shape in shapes.items() if n in (5, 6, 7))
+              return shapes
 
           stock, candidate = (json.loads(Path('receipts/' + s + '.json').read_text()) for s in ('stock', 'candidate'))
           a, b = validate(stock, old), validate(candidate, new)
           assert all(b[k] == v for k, v in a.items())
           assert len(set(b) - set(a)) == 66
           i = next(i for i, r in enumerate(candidate['rows']) if r['kernel'] == 'matmul q_proj' and r['tokens'] == 6 and r['threads'] == 2)
-          for kind in ('stock', 'missing', 'duplicate', 'wrong-thread', 'nonfinite', 'wrong-label'):
+          for kind in ('stock', 'missing', 'duplicate', 'wrong-thread', 'nonfinite', 'wrong-label', 'wrong-new-shape', 'median-below-best'):
               mutant = copy.deepcopy(candidate)
               if kind == 'stock': mutant = stock
               elif kind == 'missing': del mutant['rows'][i]
               elif kind == 'duplicate': mutant['rows'].append(mutant['rows'][i])
               elif kind == 'wrong-thread': mutant['rows'][i]['threads'] = 3
               elif kind == 'nonfinite': mutant['rows'][i]['ns']['median'] = float('nan')
+              elif kind == 'wrong-new-shape': mutant['rows'][i]['shape'] = '0x0 0b'
+              elif kind == 'median-below-best': mutant['rows'][i]['ns']['median'] = mutant['rows'][i]['ns']['best'] / 2
               else: mutant['rows'][i]['kernel'] = 'matmul wrong'
               try:
                   validate(mutant, new)
@@ -91,7 +96,7 @@ jobs:
               else:
                   raise SystemExit('false pass: ' + kind)
           print('runner:', candidate['machine'])
-          print(f'{len(a)} baseline → {len(b)} candidate unique finite matmul rows; 66 additive; 6/6 bad receipts rejected')
+          print(f'{len(a)} baseline → {len(b)} candidate unique finite matmul rows; 66 additive; 8/8 bad receipts rejected')
           PY
           sha256sum receipts/*.json
       - name: Save the emitted JSON and coverage receipt
