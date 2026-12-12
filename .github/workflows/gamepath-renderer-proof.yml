@@ -1,0 +1,55 @@
+name: Game-path renderer proof
+on:
+  push:
+    branches: [dot/gamepath-renderer-proof]
+    paths: [.github/workflows/gamepath-renderer-proof.yml]
+permissions:
+  contents: read
+jobs:
+  report-check:
+    if: github.repository == 'IAFahim/needle-cs' && github.ref == 'refs/heads/dot/gamepath-renderer-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 52b69b03433247086cb088100cc783db2984e2c7
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prove the named renderer test and reject a p99-to-max swap
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show -s --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = 52b69b03433247086cb088100cc783db2984e2c7
+          test "$(git rev-parse 'HEAD^{tree}')" = aa75c25e5bf29979a954ca51c6695a336618464a
+          test "$(git ls-tree HEAD tools/unity-bench-compare.py | cut -d ' ' -f 1)" = 100755
+          ./tools/unity-bench-compare.py --help >/dev/null
+          python --version
+          name=test_all_polls_row_never_redefines_the_legacy_target
+          suite="test_unity_bench_compare.UnityBenchCompareTests.$name"
+          scratch="$(mktemp -d)"
+          cp tools/{unity-bench-compare.py,test_unity_bench_compare.py} "$scratch/"
+          python -B - "$scratch/unity-bench-compare.py" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          original = '("p50", "p99", "max")'
+          if text.count(original) != 1:
+              raise ValueError("Expected one all-poll statistics selector")
+          path.write_text(text.replace(original, '("p50", "max", "max")'))
+          PY
+          python -B -m unittest discover -v -s tools -p test_unity_bench_compare.py |& tee "$scratch/green.log"
+          grep -Fx "$name ($suite) ... ok" "$scratch/green.log"
+          grep -Fx 'OK' "$scratch/green.log"
+          rc=0
+          python -B -m unittest discover -v -s "$scratch" -p test_unity_bench_compare.py >"$scratch/red.log" 2>&1 || rc=$?
+          cat "$scratch/red.log"
+          test "$rc" = 1
+          grep -Fx "FAIL: $name ($suite)" "$scratch/red.log"
+          grep -F ' 8 | 80 | 80 | |' "$scratch/red.log"
+          grep -F ' 8 | 35 | 80 | |' "$scratch/red.log"
+          grep -Fx 'FAILED (failures=1)' "$scratch/red.log"
