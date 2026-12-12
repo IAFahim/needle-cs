@@ -179,9 +179,10 @@ internal static class BenchMachine
             .Field("runtime", RuntimeInformation.FrameworkDescription)
             .Field("simd", SimdTier)
             .Field("cpu_tier", Tiers.Active.ToString())
+            .Field("wide_ops", Simd.Wide)
             .Field("native_alloc_counters", Mem.CountersEnabled)
             .EndObject();
 
     public static string Describe() =>
-        $"{RuntimeInformation.ProcessArchitecture} {RuntimeInformation.FrameworkDescription} simd={SimdTier} cores={Environment.ProcessorCount} alloc-counters={(Mem.CountersEnabled ? "on" : "off")}";
+        $"{RuntimeInformation.ProcessArchitecture} {RuntimeInformation.FrameworkDescription} simd={SimdTier} cpu-tier={Tiers.Active} wide-ops={(Simd.Wide ? "on" : "off")} cores={Environment.ProcessorCount} alloc-counters={(Mem.CountersEnabled ? "on" : "off")}";
 }
