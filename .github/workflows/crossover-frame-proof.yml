@@ -13,12 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 35f512612135f5ea8c3808c6eaf9014cb6235885
+          ref: 5907e96c5d842b42a06258f7b66d6fbf0355f2bd
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: a5c0ca07075003ce16764113e731b8d3e701c875
+          ref: 371cce79cbd17c7d86908bf18b859e8ff6b36494
           path: stock
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -31,24 +31,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stock rev-parse HEAD)" = a5c0ca07075003ce16764113e731b8d3e701c875
-          test "$(git -C candidate rev-parse HEAD)" = 35f512612135f5ea8c3808c6eaf9014cb6235885
+          test "$(git -C stock rev-parse HEAD)" = 371cce79cbd17c7d86908bf18b859e8ff6b36494
+          test "$(git -C candidate rev-parse HEAD)" = 5907e96c5d842b42a06258f7b66d6fbf0355f2bd
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = ec18a1c338d0ef954e2839af0f9acfa9c1971d59
           test "$(git -C candidate ls-tree HEAD tools/native_crossover.py | cut -d ' ' -f 1)" = 100755
           cp candidate/tools/test_native_crossover.py stock/tools/
           mkdir -p receipts
           python --version
           python -c 'import numpy, sentencepiece; print(numpy.__version__, sentencepiece.__version__)'
+          partial=test_managed_dump_rejects_partial_frame_bytes_before_report
           for mode in normal O OO; do
             flags=()
             if [[ "$mode" != normal ]]; then flags+=("-$mode"); fi
             rc=0
-            python -B "${flags[@]}" -m unittest discover -s stock/tools -p test_native_crossover.py >"receipts/stock-$mode.log" 2>&1 || rc=$?
+            python -B "${flags[@]}" -m unittest discover -v -s stock/tools -p test_native_crossover.py >"receipts/stock-$mode.log" 2>&1 || rc=$?
             cat "receipts/stock-$mode.log"
             test "$rc" = 1
-            test "$(grep -Ec '^(FAIL|ERROR):' "receipts/stock-$mode.log")" = 9
-            python -B "${flags[@]}" -m unittest discover -s candidate/tools -p test_native_crossover.py >"receipts/candidate-$mode.log" 2>&1
+            test "$(grep -Ec '^(FAIL|ERROR):' "receipts/stock-$mode.log")" = 12
+            for bytes in 1 2 3; do
+              grep -Fx "FAIL: $partial (test_native_crossover.NativeCrossoverTests.$partial) (trailing=$bytes)" "receipts/stock-$mode.log"
+            done
+            python -B "${flags[@]}" -m unittest discover -v -s candidate/tools -p test_native_crossover.py >"receipts/candidate-$mode.log" 2>&1
             cat "receipts/candidate-$mode.log"
-            grep -F 'Ran 3 tests' "receipts/candidate-$mode.log"
+            grep -Fx "$partial (test_native_crossover.NativeCrossoverTests.$partial) ... ok" "receipts/candidate-$mode.log"
+            grep -F 'Ran 4 tests' "receipts/candidate-$mode.log"
             grep -xF 'OK' "receipts/candidate-$mode.log"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
