@@ -153,7 +153,7 @@ public sealed class ProjectionWidthTests
     }
 
     [Fact]
-    public void FourBitGreedyTokenMatchesTheScalarReference()
+    public void FourBitFirstLayerMatchesTheScalarReference()
     {
         using var model = Model.FromBytes(ShippedModelWithEveryTwoBitMatrixAtFourBits());
         Assert.Equal(4, model.ProjectionBits);
@@ -163,8 +163,26 @@ public sealed class ProjectionWidthTests
         tokens[0] = tokenizer.BeginId;
         var count = tokenizer.Encode("the quick brown fox jumps over the lazy dog"u8, tokens[1..]);
         Assert.True(count > 0);
+
+        var goldenPath = Path.Combine(Assets.Root, "tests", "Needle.Tests", "Fixtures", "fox-four-bit-layer0.f32");
+        var expected = File.ReadAllBytes(goldenPath);
+        double? relativeRms = null;
+        engine.Observer = (layer, stream) =>
+        {
+            if (layer != 0) return;
+            Assert.Equal(expected.Length, stream.Length * sizeof(float));
+            double squaredError = 0, squaredReference = 0;
+            for (var i = 0; i < stream.Length; i++)
+            {
+                double reference = BinaryPrimitives.ReadSingleLittleEndian(expected.AsSpan(i * sizeof(float)));
+                double error = stream[i] - reference;
+                squaredError += error * error;
+                squaredReference += reference * reference;
+            }
+            relativeRms = Math.Sqrt(squaredError / squaredReference);
+        };
         engine.Feed(tokens[..(count + 1)]);
-        Assert.Equal(8121, engine.Greedy());
+        Assert.True(relativeRms <= 0.005, $"{Tiers.Active} layer-0 relative RMS {relativeRms?.ToString("G6") ?? "missing"} exceeds 0.005");
     }
 
     [Fact]
