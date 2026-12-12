@@ -18,6 +18,8 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   NEEDLE_LATENCY_GATES: "0"
+  AVX_VNNI_PARITY_STEP: Verify and record native AVX-VNNI parity
+  AVX512_PARITY_STEP: Verify and record four-head AVX-512 parity
 
 jobs:
   fixtures:
@@ -110,6 +112,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.expected-fail }}
     timeout-minutes: 90
+    env:
+      AVX_VNNI_PARITY_TEST: Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit
+      AVX512_PARITY_TEST: Needle.Tests.AttentionTileTests.WideFourHeadValuesMatchAvx2BitForBit
     # Per-job policy (never a blanket flag; originally for issue #32). Every
     # leg below is required-green; expected-fail returns only for new,
     # unobserved probes, and only with an issue link. Evidence is completed
@@ -298,6 +303,78 @@ jobs:
         if: matrix.noavx512
         run: printf 'FILTER=%s|FullyQualifiedName~ProjectionWidthTests\n' "$FILTER" >> "$GITHUB_ENV"
 
+      - name: Prepare the native attention parity tests
+        id: parity-setup
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        run: |
+          capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
+          if [[ "$capability" != True && "$capability" != False ]]; then
+            echo '::error::Could not determine AVX-VNNI capability for this runner.'
+            exit 1
+          fi
+          wide_support=$(sed -nE 's/^vector512 +: (True|False) \(Avx512F (True|False),.*/\1 \2/p' "$RUNNER_TEMP/needle-cpu.txt")
+          if [[ ! "$wide_support" =~ ^(True|False)\ (True|False)$ ]]; then
+            echo '::error::Could not determine AVX-512 capability for this runner.'
+            exit 1
+          fi
+          wide_capability=False
+          if [[ "$wide_support" == 'True True' && ! -v NEEDLE_NOAVX512 ]] && grep -Eq '^active tier +: Avx(2|Vnni|VnniInt8|512Bw|512Vnni)[[:space:]]*$' "$RUNNER_TEMP/needle-cpu.txt"; then
+            wide_capability=True
+          fi
+          dotnet build tests/Needle.Tests -c Release
+          echo "capability=$capability" >> "$GITHUB_OUTPUT"
+          echo "wide-capability=$wide_capability" >> "$GITHUB_OUTPUT"
+          echo "FILTER=($FILTER)&FullyQualifiedName!=$AVX_VNNI_PARITY_TEST&FullyQualifiedName!=$AVX512_PARITY_TEST" >> "$GITHUB_ENV"
+
+      - name: ${{ steps.parity-setup.outputs.capability == 'True' && env.AVX_VNNI_PARITY_STEP || 'Verify and record the AVX-VNNI skip' }}
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        timeout-minutes: 10
+        env:
+          AVX_VNNI_CAPABILITY: ${{ steps.parity-setup.outputs.capability }}
+        run: |
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$AVX_VNNI_PARITY_TEST" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
+          test_pattern=${AVX_VNNI_PARITY_TEST//./\\.}
+          passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-vnni.txt || true)
+          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-vnni.txt || true)
+          assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $AVX_VNNI_CAPABILITY, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
+          result="AVX-VNNI $AVX_VNNI_CAPABILITY $passed $skipped $assertions"
+          expected='AVX-VNNI False 0 1 0'
+          if [[ "$AVX_VNNI_CAPABILITY" == True ]]; then
+            case_count=$(dotnet test tests/Needle.Tests -c Release --no-build --list-tests --filter "FullyQualifiedName=$AVX_VNNI_PARITY_TEST" -- xUnit.PreEnumerateTheories=true | grep -Ec "^[[:space:]]*${test_pattern}\(")
+            expected="AVX-VNNI True $case_count 0 $case_count"
+          fi
+          test "$result" = "$expected"
+          printf '%s\n' "$result" > native-parity.txt
+
+      - name: ${{ steps.parity-setup.outputs.wide-capability == 'True' && env.AVX512_PARITY_STEP || 'Verify and record the four-head AVX-512 skip' }}
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        timeout-minutes: 10
+        env:
+          AVX512_CAPABILITY: ${{ steps.parity-setup.outputs.wide-capability }}
+        run: |
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$AVX512_PARITY_TEST" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-avx512.txt
+          test_pattern=${AVX512_PARITY_TEST//./\\.}
+          passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-avx512.txt || true)
+          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-avx512.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AVX-512 four-head parity, capable $AVX512_CAPABILITY, $passed passed, $skipped skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$AVX512_CAPABILITY $passed $skipped" in
+            'True 7 0'|'False 0 1') printf '%s %s\n' "$passed" "$skipped" > avx512-parity.txt ;;
+            *) echo '::error::Expected seven passing four-head AVX-512 cases on a capable runner or one hardware skip elsewhere.'; exit 1 ;;
+          esac
+
+      - name: Publish native parity coverage
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: avx-vnni-parity-${{ matrix.name }}-${{ matrix.shard }}
+          path: |
+            native-parity.txt
+            avx512-parity.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
       # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
       # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
       # time, 11 spinning needle-* threads). Run test collections one at a time.
@@ -349,51 +426,10 @@ jobs:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
 
-      - name: Run native attention parity tests
+      - name: Run the remaining attention tests
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
-          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
-
-      - name: Verify and record native parity coverage
-        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
-        run: |
-          capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
-          test_name='Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit'
-          test_pattern=${test_name//./\\.}
-          passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-vnni.txt || true)
-          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-vnni.txt || true)
-          assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
-          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $capability, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
-          result="AVX-VNNI $capability $passed $skipped $assertions"
-          expected='AVX-VNNI False 0 1 0'
-          if [[ "$capability" == True ]]; then
-            case_count=$(dotnet test tests/Needle.Tests -c Release --no-build --list-tests --filter "FullyQualifiedName=$test_name" -- xUnit.PreEnumerateTheories=true | grep -Ec "^[[:space:]]*${test_pattern}\(")
-            expected="AVX-VNNI True $case_count 0 $case_count"
-          fi
-          test "$result" = "$expected"
-          printf '%s\n' "$result" > native-parity.txt
-
-          wide_test='Needle.Tests.AttentionTileTests.WideFourHeadValuesMatchAvx2BitForBit'
-          wide_pattern=${wide_test//./\\.}
-          wide_passed=$(grep -Ec "^[[:space:]]*Passed ${wide_pattern}\(" attention-vnni.txt || true)
-          wide_skipped=$(grep -Ec "^[[:space:]]*Skipped ${wide_pattern}([[:space:]]|\()" attention-vnni.txt || true)
-          echo "${{ matrix.name }} / ${{ matrix.shard }}: AVX-512 four-head parity, $wide_passed passed, $wide_skipped skipped" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$wide_passed $wide_skipped" in
-            '7 0'|'0 1') printf '%s %s\n' "$wide_passed" "$wide_skipped" > avx512-parity.txt ;;
-            *) echo '::error::Expected seven passing four-head AVX-512 cases or one hardware skip.'; exit 1 ;;
-          esac
-
-      - name: Publish native parity coverage
-        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: avx-vnni-parity-${{ matrix.name }}-${{ matrix.shard }}
-          path: |
-            native-parity.txt
-            avx512-parity.txt
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "(FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests)&FullyQualifiedName!=$AVX_VNNI_PARITY_TEST&FullyQualifiedName!=$AVX512_PARITY_TEST" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false
 
       - name: Run exact allocation checks in separate test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
@@ -442,21 +478,61 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Require a successful test matrix
+        env:
+          TEST_MATRIX_RESULT: ${{ needs.test.result }}
+        run: |
+          if [[ "$TEST_MATRIX_RESULT" != success ]]; then
+            echo "::error::Test matrix result: $TEST_MATRIX_RESULT. See the Test jobs for details."
+            exit 1
+          fi
+
+      - name: Reject native parity failures across all attempts
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            if jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100") && [[ -n "$jobs" ]]; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo '::error::Could not read AVX-VNNI parity job history.'
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          failed=false
+          for parity in AVX-VNNI AVX-512; do
+            step=$AVX_VNNI_PARITY_STEP
+            if [[ "$parity" == AVX-512 ]]; then step=$AVX512_PARITY_STEP; fi
+            failures=$(jq -r --arg step "$step" '.jobs[] | select(any(.steps[]?; .name == $step and .conclusion == "failure")) |
+                "attempt \(.run_attempt), \(.name): \(.html_url)"' <<< "$jobs")
+            if [[ -n "$failures" ]]; then
+              echo "::error::Native $parity parity failed in this workflow run. Start a new workflow run after investigating."
+              printf '%s\n' "$failures"
+              failed=true
+            fi
+          done
+          if [[ "$failed" == true ]]; then exit 1; fi
+
       - uses: actions/download-artifact@v4
-        if: needs.test.result == 'success'
         with:
           pattern: avx-vnni-parity-*
           path: avx-vnni-parity
 
       - name: Require native parity on a capable host
-        shell: bash
         run: |
-          parity_failure='::error::No AVX-VNNI host passed all seven native parity cases with zero skips.'
           shopt -s nullglob
           receipts=(avx-vnni-parity/*/native-parity.txt)
-          if [[ '${{ needs.test.result }}' != success || ${#receipts[@]} == 0 ]]; then
-            echo "$parity_failure"
+          if [[ ${#receipts[@]} == 0 ]]; then
+            echo '::error::No AVX-VNNI parity receipts were found.'
             exit 1
           fi
           passed_receipt='^AVX-VNNI True ([1-9][0-9]*) 0 \1$'
@@ -467,7 +543,7 @@ jobs:
               printf '%s:%s\n' "$receipt" "$result"
               capable=true
             elif [[ "$result" != 'AVX-VNNI False 0 1 0' ]]; then
-              echo "$parity_failure"
+              echo "::error::Invalid AVX-VNNI parity receipt: $receipt. A capable runner must pass every discovered native parity case with zero skips."
               exit 1
             fi
           done
@@ -477,12 +553,28 @@ jobs:
           fi
 
       - name: Require four-head AVX-512 parity on a capable host
-        shell: bash
         run: |
           shopt -s nullglob
-          receipts=(avx-vnni-parity/*/avx512-parity.txt)
-          if (( ${#receipts[@]} > 0 )) && grep -xH '7 0' "${receipts[@]}"; then
-            exit 0
+          lanes=(avx-vnni-parity/*/)
+          if [[ ${#lanes[@]} == 0 ]]; then
+            echo '::error::No four-head AVX-512 parity receipts were found.'
+            exit 1
           fi
-          echo '::error::No AVX-512 host passed all seven four-head parity cases with zero skips.'
-          exit 1
+          capable=false
+          for lane in "${lanes[@]}"; do
+            receipt="${lane}avx512-parity.txt"
+            if [[ ! -f "$receipt" ]]; then
+              echo "::error::Missing four-head AVX-512 parity receipt: $receipt."
+              exit 1
+            fi
+            result=$(<"$receipt")
+            case "$result" in
+              '7 0') printf '%s:%s\n' "$receipt" "$result"; capable=true ;;
+              '0 1') ;;
+              *) echo "::error::Invalid four-head AVX-512 parity receipt: $receipt."; exit 1 ;;
+            esac
+          done
+          if [[ "$capable" == false ]]; then
+            echo '::error::No AVX-512 host passed all seven four-head parity cases with zero skips. Use "Re-run all jobs" to get new runners.'
+            exit 1
+          fi
