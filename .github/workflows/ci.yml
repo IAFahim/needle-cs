@@ -347,16 +347,20 @@ jobs:
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
           capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
-          test_name='Needle\.Tests\.AttentionTileTests\.VnniTileMatchesAvx2BitForBit'
-          passed=$(grep -Ec "^[[:space:]]*Passed ${test_name}\(" attention-vnni.txt || true)
-          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_name}([[:space:]]|\()" attention-vnni.txt || true)
+          test_name='Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit'
+          test_pattern=${test_name//./\\.}
+          passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-vnni.txt || true)
+          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-vnni.txt || true)
           assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
           echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $capability, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
           result="AVX-VNNI $capability $passed $skipped $assertions"
-          case "$result" in
-            'AVX-VNNI True 7 0 7'|'AVX-VNNI False 0 1 0') printf '%s\n' "$result" > native-parity.txt ;;
-            *) exit 1 ;;
-          esac
+          expected='AVX-VNNI False 0 1 0'
+          if [[ "$capability" == True ]]; then
+            case_count=$(dotnet test tests/Needle.Tests -c Release --no-build --list-tests --filter "FullyQualifiedName=$test_name" -- xUnit.PreEnumerateTheories=true | grep -Ec "^[[:space:]]*${test_pattern}\(")
+            expected="AVX-VNNI True $case_count 0 $case_count"
+          fi
+          test "$result" = "$expected"
+          printf '%s\n' "$result" > native-parity.txt
 
       - name: Publish native parity coverage
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
@@ -366,6 +370,7 @@ jobs:
           path: native-parity.txt
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
       - name: Run exact allocation checks in separate test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
@@ -415,17 +420,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require a successful test matrix
-        run: test '${{ needs.test.result }}' = success
-
       - uses: actions/download-artifact@v4
+        if: needs.test.result == 'success'
         with:
           pattern: avx-vnni-parity-*
           path: avx-vnni-parity
 
-      - name: Require seven native parity cases on a capable host
+      - name: Require native parity on a capable host
+        shell: bash
         run: |
-          if ! grep -rFx --include=native-parity.txt 'AVX-VNNI True 7 0 7' avx-vnni-parity; then
-            echo '::error::No AVX-VNNI host passed all seven native parity cases with zero skips.'
+          parity_failure='::error::No AVX-VNNI host passed all seven native parity cases with zero skips.'
+          shopt -s nullglob
+          receipts=(avx-vnni-parity/*/native-parity.txt)
+          if [[ '${{ needs.test.result }}' != success || ${#receipts[@]} == 0 ]]; then
+            echo "$parity_failure"
+            exit 1
+          fi
+          passed_receipt='^AVX-VNNI True ([1-9][0-9]*) 0 \1$'
+          capable=false
+          for receipt in "${receipts[@]}"; do
+            result=$(<"$receipt")
+            if [[ "$result" =~ $passed_receipt ]]; then
+              printf '%s:%s\n' "$receipt" "$result"
+              capable=true
+            elif [[ "$result" != 'AVX-VNNI False 0 1 0' ]]; then
+              echo "$parity_failure"
+              exit 1
+            fi
+          done
+          if [[ "$capable" == false ]]; then
+            echo '::error::No x64 runner with AVX-VNNI landed in this run. Use "Re-run all jobs" to get new runners.'
             exit 1
           fi
