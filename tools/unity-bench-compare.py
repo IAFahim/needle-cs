@@ -114,6 +114,19 @@ def gamepath(path):
         value = (report.get(name) or {}).get(key)
         return "n/a" if value is None else f"{value:g}"
 
+    poll_rows = []
+    breakdown = report.get("poll_breakdown")
+    metric = "submit_and_all_polls_us_per_ask"
+    if isinstance(breakdown, dict) and metric in breakdown:
+        stats = breakdown[metric]
+        asks = report.get("asks")
+        values = [stats.get(k) for k in ("p50", "p99", "max")] if isinstance(stats, dict) else []
+        valid = (values and type(asks) is int and asks > 0 and type(stats.get("n")) is int and stats["n"] == asks
+                 and all(type(v) in (int, float) for v in values)
+                 and 0 <= values[0] <= values[1] <= values[2] <= sys.float_info.max)
+        cells = " | ".join(f"{v:g}" for v in values) if valid else "n/a | n/a | n/a"
+        poll_rows.append(f"| submit + all polls, us per ask | {cells} | |")
+
     targets = report.get("targets", {})
 
     def met(name):
@@ -125,6 +138,7 @@ def gamepath(path):
         "| measure | p50 | p99 | max | target |",
         "|---|---:|---:|---:|---|",
         f"| main-thread us per ask | {p('main_thread_us_per_ask')} | {p('main_thread_us_per_ask', 'p99')} | {p('main_thread_us_per_ask', 'max')} | p99 at most 20 us: {met('main_thread_us_per_ask_p99')} |",
+        *poll_rows,
         f"| main-thread managed bytes | {report.get('main_thread_alloc_bytes')} | | | zero: {met('zero_main_thread_alloc')} |",
         f"| frame work idle, ms | {p('frame_work_idle_ms')} | {p('frame_work_idle_ms', 'p99')} | {p('frame_work_idle_ms', 'max')} | |",
         f"| frame work while inferring, ms | {p('frame_work_busy_ms')} | {p('frame_work_busy_ms', 'p99')} | {p('frame_work_busy_ms', 'max')} | p99 within 1.1x of idle: {met('frame_work_p99_busy_over_idle')} |",
