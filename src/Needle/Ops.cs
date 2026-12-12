@@ -39,16 +39,6 @@ internal static unsafe class Ops
         return Avx.Divide(one, Avx.Add(one, Exp(Avx.Subtract(Vector256<float>.Zero, x))));
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> FastSigmoid(Vector256<float> x)
-    {
-        x = Avx.Max(x, Vector256.Create(-87.3f));
-        var one = Vector256.Create(1f);
-        var denom = Avx.Add(one, Exp(Avx.Subtract(Vector256<float>.Zero, x)));
-        var r = Avx.Reciprocal(denom);
-        return Avx.Multiply(r, Fma.MultiplyAddNegated(denom, r, Vector256.Create(2f)));
-    }
-
     internal static void ApplyGateAndHeadPeaks(float* output, float* gate, int heads, int vDim, float* peaks)
     {
         if (Simd.UseNeon) { Neon.ApplyGateAndHeadPeaks(output, gate, heads, vDim, peaks); return; }

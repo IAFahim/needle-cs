@@ -6,6 +6,21 @@ using System.Runtime.Intrinsics.Arm;
 
 namespace Needle;
 
+internal interface INeonRounding
+{
+    static abstract Vector128<int> ToInt32(Vector128<float> values);
+}
+
+internal readonly struct NeonRoundToZero : INeonRounding
+{
+    public static Vector128<int> ToInt32(Vector128<float> values) => AdvSimd.ConvertToInt32RoundToZero(values);
+}
+
+internal readonly struct NeonRoundToEven : INeonRounding
+{
+    public static Vector128<int> ToInt32(Vector128<float> values) => AdvSimd.ConvertToInt32RoundToEven(values);
+}
+
 internal static unsafe class Neon
 {
     const float HadamardScale = 0.08838834764831845f;
@@ -380,7 +395,10 @@ internal static unsafe class Neon
         for (; i < n; i++) x[i] = MathF.Min(MathF.Max(MathF.Round(x[i] * inverse), -128f), 127f) * scale;
     }
 
-    public static float QuantizeInt8(float* x, int n, sbyte* destination)
+    public static float QuantizeInt8(float* x, int n, sbyte* destination, bool roundToNearest = false) =>
+        roundToNearest ? QuantizeInt8<NeonRoundToEven>(x, n, destination) : QuantizeInt8<NeonRoundToZero>(x, n, destination);
+
+    static float QuantizeInt8<TRounding>(float* x, int n, sbyte* destination) where TRounding : struct, INeonRounding
     {
         var peak = AbsMax(x, n);
         var scale = peak > 0f ? peak / 127f : 1f;
@@ -389,7 +407,7 @@ internal static unsafe class Neon
         var i = 0;
         for (; i + 4 <= n; i += 4)
         {
-            var wide = AdvSimd.ConvertToInt32RoundToZero(AdvSimd.Multiply(AdvSimd.LoadVector128(x + i), inv));
+            var wide = TRounding.ToInt32(AdvSimd.Multiply(AdvSimd.LoadVector128(x + i), inv));
             var narrow = AdvSimd.ExtractNarrowingSaturateLower(wide).ToVector128();
             var bytes = AdvSimd.ExtractNarrowingSaturateLower(narrow);
             *(int*)(destination + i) = bytes.AsInt32().ToScalar();

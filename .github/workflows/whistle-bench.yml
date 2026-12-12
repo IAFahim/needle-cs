@@ -8,6 +8,16 @@ on:
       - "src/Needle.Cli/**"
       - ".github/workflows/whistle-bench.yml"
   workflow_dispatch:
+    inputs:
+      avx_vnni_ab:
+        description: Compare Whistle attention on native AVX-VNNI with a5c0ca0
+        type: boolean
+        default: false
+      runner:
+        description: Hosted x64 runner for the AVX-VNNI comparison
+        type: choice
+        options: [ubuntu-latest, windows-latest]
+        default: ubuntu-latest
 
 concurrency:
   group: whistle-bench-${{ github.ref }}
@@ -21,8 +31,42 @@ env:
   DOTNET_NOLOGO: "1"
 
 jobs:
+  avx-vnni-ab:
+    name: Whistle native AVX-VNNI A/B
+    if: inputs.avx_vnni_ab
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Require native AVX-VNNI
+        run: |
+          grep -m1 'model name' /proc/cpuinfo 2>/dev/null || powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
+          dotnet run -c Release --project src/Needle.Cli -- cpu | tee cpu.txt
+          grep -Eq '^x86 int8 dot: .*AvxVnni True,' cpu.txt
+
+      - name: Fetch pinned fixtures
+        run: bash tools/fetch.sh
+
+      - name: Alternate baseline and head on the same clip
+        run: python tools/whistle_vnni_ab.py
+
   bench:
     name: Whistle bench (${{ matrix.name }})
+    if: ${{ !inputs.avx_vnni_ab }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -109,6 +153,7 @@ jobs:
 
   parity:
     name: Whistle thread parity (${{ matrix.name }})
+    if: ${{ !inputs.avx_vnni_ab }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

@@ -420,7 +420,8 @@ public sealed unsafe partial class NeedleSession : IDisposable
     }
 
     const int PrefixMagic = 0x3150444E;
-    const int PrefixVersion = 2;
+    const int TwoBitPrefixVersion = 2;
+    const int PrefixVersion = 3;
     const int PrefixHeaderInts = 10;
     const int PrefixKeyBytes = PrefixHeaderInts * sizeof(int);
     const int PrefixHeaderBytes = PrefixKeyBytes + 32;
@@ -436,7 +437,7 @@ public sealed unsafe partial class NeedleSession : IDisposable
     {
         var ints = MemoryMarshal.Cast<byte, int>(destination[..PrefixKeyBytes]);
         ints[0] = PrefixMagic;
-        ints[1] = PrefixVersion;
+        ints[1] = model.ProjectionBits == 2 ? TwoBitPrefixVersion : PrefixVersion;
         ints[2] = model.Geometry.Dim;
         ints[3] = model.Geometry.Layers;
         ints[4] = model.VocabSize;
@@ -461,7 +462,9 @@ public sealed unsafe partial class NeedleSession : IDisposable
         if (primedPrefix.Length < 2 * sizeof(int)) throw new ArgumentException("primed prefix is truncated");
         var ints = MemoryMarshal.Cast<byte, int>(primedPrefix[..Math.Min(primedPrefix.Length, PrefixKeyBytes)]);
         if (ints[0] != PrefixMagic) throw new ArgumentException("primed prefix format is not recognized");
-        if (ints[1] != PrefixVersion) throw new ArgumentException($"unsupported primed prefix version {ints[1]}; rebake the prefix with this version of Needle");
+        if (ints[1] == TwoBitPrefixVersion && model.ProjectionBits != 2)
+            throw new ArgumentException($"primed prefix version {TwoBitPrefixVersion} was baked before {model.ProjectionBits}-bit projection matrices ran correctly; rebake the prefix with this version of Needle");
+        if (ints[1] != PrefixVersion && ints[1] != TwoBitPrefixVersion) throw new ArgumentException($"unsupported primed prefix version {ints[1]}; rebake the prefix with this version of Needle");
         if (primedPrefix.Length < PrefixHeaderBytes) throw new ArgumentException("primed prefix is truncated");
         if (ints[2] != model.Geometry.Dim || ints[3] != model.Geometry.Layers || ints[4] != model.VocabSize ||
             ints[5] != contextCapacity || ints[6] != (int)PrefixHash(allTools.Render()) || ints[7] != (int)PrefixHash(system) ||
