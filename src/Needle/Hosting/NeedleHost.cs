@@ -193,14 +193,10 @@ public sealed unsafe class NeedleHost : IDisposable
 
     void RunBatchQueries(ReadOnlySpan<int> lanes, Span<ChannelRequest> requests, ReadOnlySpan<ulong> tickets, Span<Reply> results)
     {
-        var inputs = new byte[lanes.Length][];
         Span<ulong> batchTickets = stackalloc ulong[lanes.Length];
         for (var j = 0; j < lanes.Length; j++)
-        {
-            inputs[j] = RequestBytes(ref requests[lanes[j]]);
             batchTickets[j] = tickets[lanes[j]];
-        }
-        batch!.RunHostBatch(inputs, batchTickets, channel);
+        batch!.RunHostBatch(requests, lanes, batchTickets, channel);
         lastBatchLane = -1;
         for (var j = 0; j < lanes.Length; j++)
         {
