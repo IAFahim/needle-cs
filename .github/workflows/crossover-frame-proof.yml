@@ -25,7 +25,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install exact offline-fixture test dependencies
-        run: python -m pip install --only-binary=:all: numpy==2.5.5 sentencepiece==0.2.3
+        run: |
+          python -m pip install --only-binary=:all: numpy==2.5.5 sentencepiece==0.2.3
       - name: Require stock failures and candidate passes in all three modes
         shell: bash
         run: |
