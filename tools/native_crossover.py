@@ -170,6 +170,7 @@ def main():
             nat = native_frames(lib, probe).astype(np.float64)
             report["synth"][name] = compare(name, ref, nat)
 
+    report_json = json.dumps(report, indent=2, allow_nan=False)
     for name, entry in list(report["clips"].items()) + list(report["synth"].items()):
         print(f"{name:<10} frames={entry['frames']:<5} rel={entry['rel_err_pct']:.2f}% "
               f"cos={entry['mean_cosine']:.6f} worst={entry['worst_frames']} "
@@ -184,7 +185,7 @@ def main():
     print(f"native embed twice: max abs diff {det['max_abs_diff']:.3e} over {det['frames']} frames")
     if options.out:
         with open(options.out, "w") as handle:
-            json.dump(report, handle, indent=2)
+            handle.write(report_json)
 
 if __name__ == "__main__":
     main()
