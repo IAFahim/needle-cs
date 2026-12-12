@@ -31,6 +31,15 @@ class UnityBenchCompareTests(unittest.TestCase):
                     row = f"| submit + all polls, us per ask | {cells} | |"
                     self.assertEqual(render(), legacy.replace(target, target + "\n" + row))
 
+            report["asks"] = 104
+            report["main_thread_us_per_ask"]["n"] = 104
+            del report["poll_breakdown"]
+            legacy = render()
+            stats = {"p50": 8, "p99": 35, "max": 80, "n": 104}
+            report["poll_breakdown"] = {"submit_and_all_polls_us_per_ask": stats}
+            row = "| submit + all polls, us per ask | 8 | 35 | 80 | |"
+            self.assertEqual(render(), legacy.replace(target, target + "\n" + row))
+
 
 if __name__ == "__main__":
     unittest.main()
