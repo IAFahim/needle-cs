@@ -155,6 +155,8 @@ def main():
     if test_pcm is None:
         test_pcm = read_wav(os.path.join(ROOT, "ref/audio", "test.wav"), None)
     twice = [native_frames(lib, test_pcm) for _ in range(2)]
+    if twice[0].shape != twice[1].shape:
+        raise ValueError(f"native_determinism: shape {twice[0].shape} vs {twice[1].shape}")
     report["native_determinism"] = {
         "max_abs_diff": float(np.abs(twice[0] - twice[1]).max()),
         "frames": int(twice[0].shape[0]),
