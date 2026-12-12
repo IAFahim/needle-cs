@@ -27,10 +27,24 @@ FLOAT_ENCODER = frozenset(["stem", "route", "attn_in", "attn_out", "pw1_in", "pw
 RELATIVE_FLOOR = 1e-8
 
 def read_wav(path, limit=None):
-    with wave.open(str(path)) as w:
+    with open(path, "rb") as source, wave.open(source) as w:
         rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
-        raw = w.readframes(w.getnframes())
-    assert width == 2
+        if width != 2:
+            raise ValueError(f"{path}: expected 2-byte sample width, got {width}")
+        frames = w.getnframes()
+        stride = channels * width
+        expected = frames * stride
+        data_start = source.tell()
+        source.seek(data_start - 8)
+        chunk = source.read(8)
+        if chunk[:4] != b"data" or len(chunk) != 8:
+            raise ValueError(f"{path}: missing PCM data header")
+        declared = int.from_bytes(chunk[4:], "little")
+        if declared != expected:
+            raise ValueError(f"{path}: PCM bytes {declared} do not make complete frames of {stride} bytes")
+        raw = w.readframes(frames)
+        if len(raw) != expected:
+            raise ValueError(f"{path}: expected {expected} PCM bytes, got {len(raw)}")
     pcm = np.frombuffer(raw, "<i2").reshape(-1, channels).mean(axis=1, dtype=np.float32) / np.float32(32768.0)
     if rate != SAMPLE_RATE:
         import soxr
