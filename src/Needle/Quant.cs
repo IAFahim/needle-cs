@@ -16,8 +16,9 @@ internal readonly unsafe struct Activations
     public readonly int Cols;
     public readonly int Groups;
     public readonly int Stride;
+    public readonly bool FourBitModel;
 
-    public Activations(sbyte* values, float* scales, float* offsets, int cols)
+    public Activations(sbyte* values, float* scales, float* offsets, int cols, bool fourBitModel = false)
     {
         Values = values;
         Scales = scales;
@@ -25,16 +26,18 @@ internal readonly unsafe struct Activations
         Cols = cols;
         Groups = cols / Cq.GroupSize;
         Stride = (Groups + 7) & ~7;
+        FourBitModel = fourBitModel;
     }
 
     public Activations Slice(int token) =>
-        new(Values + (long)token * Cols, Scales + token * Stride, Offsets + token * Stride, Cols);
+        new(Values + (long)token * Cols, Scales + token * Stride, Offsets + token * Stride, Cols, FourBitModel);
 
-    public Activations(ref Arena arena, int tokens, int cols)
+    public Activations(ref Arena arena, int tokens, int cols, bool fourBitModel = false)
     {
         Cols = cols;
         Groups = cols / Cq.GroupSize;
         Stride = (Groups + 7) & ~7;
+        FourBitModel = fourBitModel;
         Values = arena.Take<sbyte>((nuint)(tokens * cols));
         Scales = arena.Take<float>((nuint)(tokens * Stride));
         Offsets = arena.Take<float>((nuint)(tokens * Stride));
@@ -100,12 +103,13 @@ internal static unsafe class Quant
 #endif
     }
 
-    public static float QuantizeInt8(float* x, int n, sbyte* destination)
+    public static float QuantizeInt8(float* x, int n, sbyte* destination, bool roundToNearest = false)
     {
         #if NEEDLE_SIMD
-        if (Simd.UseNeon) { return Neon.QuantizeInt8(x, n, destination); }
+        if (Simd.UseNeon) { return Neon.QuantizeInt8(x, n, destination, roundToNearest); }
 #endif
         var kernelFp = Kernels.Active.QuantizeInt8;
+        if (roundToNearest && Kernels.SidecarQuantizeInt8Nearest != 0) kernelFp = Kernels.SidecarQuantizeInt8Nearest;
         if ((void*)kernelFp != null)
         {
             return InvokeQuantizeInt8(kernelFp, x, n, destination);
@@ -461,7 +465,7 @@ internal static unsafe class Quant
             if (groupStart == 0 && groupCount == a.Groups) Neon.Prepare(x, tokens, cols, bits, a);
             else if (tokens == 1)
             {
-                var slice = new Activations(a.Values + groupStart * Cq.GroupSize, a.Scales + groupStart, a.Offsets + groupStart, groupCount * Cq.GroupSize);
+                var slice = new Activations(a.Values + groupStart * Cq.GroupSize, a.Scales + groupStart, a.Offsets + groupStart, groupCount * Cq.GroupSize, a.FourBitModel);
                 Neon.Prepare(x + groupStart * Cq.GroupSize, 1, groupCount * Cq.GroupSize, bits, slice);
             }
             return;
@@ -474,7 +478,7 @@ internal static unsafe class Quant
                 InvokePrepare(kernelFp, x, tokens, cols, bits, a);
             else if (tokens == 1)
             {
-                var slice = new Activations(a.Values + groupStart * Cq.GroupSize, a.Scales + groupStart, a.Offsets + groupStart, groupCount * Cq.GroupSize);
+                var slice = new Activations(a.Values + groupStart * Cq.GroupSize, a.Scales + groupStart, a.Offsets + groupStart, groupCount * Cq.GroupSize, a.FourBitModel);
                 InvokePrepare(kernelFp, x + groupStart * Cq.GroupSize, 1, groupCount * Cq.GroupSize, bits, slice);
             }
             return;
