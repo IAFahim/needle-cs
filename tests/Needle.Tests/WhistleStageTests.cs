@@ -43,13 +43,13 @@ public sealed class WhistleStageTests : IDisposable
         model.Dispose();
     }
 
-    static float[] ReadFloats(string path)
+    internal static float[] ReadFloats(string path)
     {
         if (!File.Exists(path)) throw new InvalidOperationException($"missing {path}; run tools/golden_whistle.py");
         return MemoryMarshal.Cast<byte, float>(File.ReadAllBytes(path)).ToArray();
     }
 
-    static double MeanRowCosine(float[] actual, float[] expected, int width)
+    internal static double MeanRowCosine(float[] actual, float[] expected, int width)
     {
         Assert.Equal(expected.Length, actual.Length);
         var rows = expected.Length / width;

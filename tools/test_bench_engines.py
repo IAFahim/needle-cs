@@ -109,6 +109,37 @@ class StrictBenchTests(unittest.TestCase):
         self.assertIn("| 1 | game | 1/1 | 9.0 | 30.0 | 0.30x |", matched(text))
         self.assertIn("| game | go | 9 | 9.0 | 9.0 | 9 | 30.0 | 8.0 | yes | yes |", text)
 
+    def test_strict_secondary_rate_requires_all_rounds_per_prompt(self):
+        def at(rate):
+            doc = report()
+            p = doc["runs"][0]["sets"][0]["prompts"][0]
+            p["prefill_tps"] = {"best": rate}
+            return doc
+
+        for rates, strict, expected in [
+            ([1000, None, None], True, "n/a | n/a"),
+            ([None, None, None], True, "n/a | n/a"),
+            ([1000, 500, 500], True, "500.0 | 1.00x"),
+            ([1000, None, None], False, "1000.0 | 2.00x"),
+        ]:
+            with self.subTest(rates=rates, strict=strict):
+                a, b, c = map(at, rates)
+                text, _ = compare([report(), a, b, report(), report(), c], strict=strict, rounds=3)
+                self.assertEqual("not metric coverage" in text, strict)
+                rates_table = text.split("### prefill_tps", 1)[1].split("###", 1)[0]
+                self.assertIn(f"| 1 | game | 1/1 | 500.0 | {expected} |", rates_table)
+                self.assertIn("| 1 | game | 1/1 | 2.0 | 2.0 | 1.00x |", matched(text))
+
+    def test_strict_malformed_rate_slot_preserves_matched_total(self):
+        for value in (123, [500], "500", True):
+            with self.subTest(value=value):
+                bad = report()
+                bad["runs"][0]["sets"][0]["prompts"][0]["prefill_tps"] = value
+                text, _ = compare([report(), bad])
+                rates_table = text.split("### prefill_tps", 1)[1].split("###", 1)[0]
+                self.assertIn("| 1 | game | 1/1 | 500.0 | n/a | n/a |", rates_table)
+                self.assertIn("| 1 | game | 1/1 | 2.0 | 2.0 | 1.00x |", matched(text))
+
     def test_only_measured_equal_stable_completed_work_matches(self):
         text, _ = compare([report(), report()])
         self.assertIn("| 1 | game | 1/1 |", matched(text))
