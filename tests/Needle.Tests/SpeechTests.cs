@@ -450,6 +450,7 @@ public sealed class SpeechTests : IDisposable
         Assert.Contains("speed of sound", spare.Transcribe(Clip("record.wav")).Text);
         spare.Dispose();
         spare.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => spare.Embed(ReadOnlySpan<float>.Empty));
         Assert.Throws<ObjectDisposedException>(() => spare.Transcribe(Clip("record.wav")));
         Assert.Throws<ObjectDisposedException>(() => spare.TranscribeUtf8(Clip("record.wav"), new byte[64], new WordSlice[4]));
     }
