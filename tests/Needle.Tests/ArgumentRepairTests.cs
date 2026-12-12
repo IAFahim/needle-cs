@@ -21,15 +21,16 @@ public sealed class ArgumentRepairTests
 
     sealed class Rig
     {
-        readonly ToolSet set = new(Home);
+        readonly ToolSet set;
         readonly RepairPlan plan;
         readonly RepairScratch scratch = new(16, 64, 4096);
         readonly RepairText request = new(1024);
         readonly RepairText history = new(8192);
 
-        public Rig(string system = "")
+        public Rig(string system = "", string tools = Home)
         {
-            plan = new RepairPlan(set, Home);
+            set = new ToolSet(tools);
+            plan = new RepairPlan(set, tools);
             history.Load(Encoding.UTF8.GetBytes(system));
         }
 
@@ -110,6 +111,187 @@ public sealed class ArgumentRepairTests
     {
         var (json, _, _) = new Rig().Run("switch the thermostat to cool", Call("set_thermostat", """{"mode":"heat"}"""));
         Assert.Equal(Call("set_thermostat", """{"mode":"cool"}"""), json);
+    }
+
+
+    static string ItemCall(string item, int count = 3, string to = "Lyra") =>
+        Call("give_item", $$"""{"item":"{{item}}","count":{{count}},"to":"{{to}}"}""");
+
+    [Theory]
+    [InlineData("give Lyra 3 potions", "potion", 3)]
+    [InlineData("give Lyra 2 arrows", "arrow", 2)]
+    [InlineData("give Lyra 7 shields", "shield", 7)]
+    [InlineData("Please GIVE Lyra 7 SHIELDS!", "shield", 7)]
+    public void InventoryPluralRefinesOneExplicitEnum(string query, string item, int count)
+    {
+        var (json, outcome, _) = new Rig(tools: Needle.Cli.BenchPrompts.GameToolsJson).Run(query, ItemCall("sword", count));
+        Assert.Equal(ItemCall(item, count), json);
+        Assert.Equal(RepairOutcome.Repaired, outcome);
+    }
+
+    [Fact]
+    public void InventoryPluralMatchesOneWholeDecodedRecipientWord()
+    {
+        var tools = Needle.Cli.BenchPrompts.GameToolsJson;
+        var (json, outcome, _) = new Rig(tools: tools).Run("please\tGIVE  Lyra 3 potions.", ItemCall("sword"));
+        Assert.Equal(ItemCall("potion"), json);
+        Assert.Equal(RepairOutcome.Repaired, outcome);
+    }
+
+    [Theory]
+    [InlineData("give Lyra instead of Jax 3 potions", "Lyra instead of Jax")]
+    [InlineData("give Captain Lyra 3 potions", "Captain Lyra")]
+    [InlineData("give Lyran 3 potions", "Lyra")]
+    [InlineData("give Lyra 3 potions", "Lyra ")]
+    [InlineData("give Ly-ra 3 potions", "Ly-ra")]
+    [InlineData("give Lyra2 3 potions", "Lyra2")]
+    [InlineData("give lyra 3 potions", "Lyra")]
+    [InlineData("GIVE LYRA 3 POTIONS", "Lyra")]
+    public void InventoryPluralRejectsMalformedOrMismatchedDecodedRecipient(string query, string to)
+    {
+        var call = ItemCall("sword", to: to);
+        var (json, outcome, _) = new Rig(tools: Needle.Cli.BenchPrompts.GameToolsJson).Run(query, call);
+        Assert.Equal(call, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Repaired));
+    }
+
+    [Theory]
+    [InlineData("give Lyra 3 potions or sword", 3)]
+    [InlineData("give Lyra 3 potions near shields", 3)]
+    [InlineData("give Lyra 3 potions from the potions bag", 3)]
+    [InlineData("give Lyra 3 potions and 2 shields", 3)]
+    [InlineData("give Lyra 3 potions near 2 others", 3)]
+    [InlineData("give Lyra 3 potions instead of shields", 3)]
+    [InlineData("give Lyra 3 health potions", 3)]
+    [InlineData("give Lyra 3-pot ions", 3)]
+    [InlineData("give Lyra 3-potions", 3)]
+    [InlineData("give Lyra 3 potions-pack", 3)]
+    [InlineData("give Lyra 3 potions/handbook", 3)]
+    [InlineData("give Lyra at least 3 potions", 3)]
+    [InlineData("give Lyra about 3 potions", 3)]
+    [InlineData("give Lyra up to 3 potions", 3)]
+    [InlineData("give Lyra -3 potions", 3)]
+    [InlineData("give Lyra 3.0 potions", 3)]
+    [InlineData("give Lyra 1 potions", 1)]
+    [InlineData("give Lyra 3 potions", 2)]
+    [InlineData("give Lyra three potions", 3)]
+    [InlineData("give Lyra \"3 potions\"", 3)]
+    [InlineData("give Lyra “3 potions”", 3)]
+    [InlineData("give Lyra ‘3 potions’", 3)]
+    [InlineData("give Lyra '3 potions", 3)]
+    [InlineData("give to Lyra never 3 potions", 3)]
+    [InlineData("give Lyra 3 potions if possible", 3)]
+    [InlineData("give Lyra at most 3 potions", 3)]
+    [InlineData("give a report about Lyra having 3 potions", 3)]
+    [InlineData("give Lyra anything besides 3 potions", 3)]
+    [InlineData("give Lyra any item other than 3 potions", 3)]
+    [InlineData("give Lyra anything apart from 3 potions", 3)]
+    [InlineData("give Lyra 3 potions after she confirms", 3)]
+    [InlineData("give Lyra 3 potions once the quest finishes", 3)]
+    [InlineData("give Lyra 3 potions only upon payment", 3)]
+    [InlineData("give Lyra 3 potions provided she asks", 3)]
+    [InlineData("give Lyra the quest titled Give Lyra 3 potions", 3)]
+    [InlineData("give Lyra 3 potions to Rhea", 3)]
+    [InlineData("give Rhea 3 potions", 3)]
+    [InlineData("give Lyra-2 3 potions", 3)]
+    [InlineData("Lyra held 3 potions", 3)]
+    [InlineData("report give Lyra 3 potions", 3)]
+    [InlineData("give Lyra 『about 3 potions』", 3)]
+    public void InventoryPluralLeavesAmbiguityAndUnsupportedCountsUnchanged(string query, int count)
+    {
+        var call = ItemCall("sword", count);
+        var (json, outcome, _) = new Rig(tools: Needle.Cli.BenchPrompts.GameToolsJson).Run(query, call);
+        Assert.Equal(call, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Repaired));
+    }
+
+    [Theory]
+    [InlineData("""{"item":"sword","item":"arrow","count":3,"to":"Lyra"}""")]
+    [InlineData("""{"item":"sword","count":3,"count":4,"to":"Lyra"}""")]
+    [InlineData("""{"item":"sword","count":3,"to":"Lyra","to":"Mara"}""")]
+    public void InventoryPluralLeavesDuplicateFieldsUnchanged(string args)
+    {
+        var call = Call("give_item", args);
+        var (result, outcome, _) = new Rig(tools: Needle.Cli.BenchPrompts.GameToolsJson).Run("give Lyra 3 potions", call);
+        Assert.Equal(call, result);
+        Assert.False(outcome.HasFlag(RepairOutcome.Repaired));
+    }
+
+    [Theory]
+    [InlineData("nobody")]
+    [InlineData("none")]
+    [InlineData("NOONE")]
+    [InlineData("anybody")]
+    [InlineData("everyone")]
+    [InlineData("up")]
+    [InlineData("away")]
+    [InlineData("back")]
+    [InlineData("out")]
+    [InlineData("over")]
+    [InlineData("the")]
+    [InlineData("THE")]
+    [InlineData("These")]
+    [InlineData("That")]
+    [InlineData("roughly")]
+    [InlineData("About")]
+    [InlineData("Exactly")]
+    [InlineData("Only")]
+    [InlineData("quickly")]
+    [InlineData("gently")]
+    [InlineData("ANOTHER")]
+    [InlineData("Another")]
+    [InlineData("MAYBE")]
+    [InlineData("Maybe")]
+    [InlineData("Simply")]
+    [InlineData("Perhaps")]
+    public void InventoryPluralDoesNotGroundNonRecipientWords(string recipient)
+    {
+        var call = ItemCall("sword", to: recipient);
+        var (json, outcome, _) = new Rig(tools: Needle.Cli.BenchPrompts.GameToolsJson).Run($"give {recipient} 3 potions", call);
+        Assert.Equal(call, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Repaired));
+    }
+
+    [Fact]
+    public void InventoryPluralPreservesExactAndNegatedBehavior()
+    {
+        var tools = Needle.Cli.BenchPrompts.GameToolsJson;
+        var exact = new Rig(tools: tools).Run("give Lyra 3 shields or sword", ItemCall("sword"));
+        Assert.Equal(ItemCall("sword"), exact.Json);
+        var singular = new Rig(tools: tools).Run("give Lyra 3 shield", ItemCall("sword"));
+        Assert.Equal(ItemCall("shield"), singular.Json);
+        var negated = new Rig(tools: tools).Run("don't give Lyra 3 potions", ItemCall("sword"));
+        Assert.Equal("[]", negated.Json);
+        Assert.Equal(RepairOutcome.Negated, negated.Outcome);
+    }
+
+    [Theory]
+    [InlineData("\"count\":{\"type\":\"integer\"", "\"count\":{\"type\":\"number\"", false)]
+    [InlineData("\"item\",\"count\",\"to\"", "\"item\",\"to\"", false)]
+    [InlineData("\"item\",\"count\",\"to\"", "\"count\",\"to\"", true)]
+    [InlineData("\"item\",\"count\",\"to\"", "\"item\",\"count\"", false)]
+    public void InventoryPluralRequiresAnUnambiguousRequiredSchema(string from, string to, bool dropped)
+    {
+        var tools = Needle.Cli.BenchPrompts.GameToolsJson;
+        var json = tools.Replace(from, to);
+        Assert.NotEqual(tools, json);
+        var call = ItemCall("sword");
+        var (result, outcome, _) = new Rig(tools: json).Run("give Lyra 3 potions", call);
+        Assert.Equal(dropped ? Call("give_item", """{"count":3,"to":"Lyra"}""") : call, result);
+        Assert.Equal(dropped, outcome.HasFlag(RepairOutcome.Repaired));
+    }
+
+    [Theory]
+    [InlineData("generate_summary", "generate Lyra 3 potions")]
+    [InlineData("give_hint", "give Lyra 3 potions")]
+    [InlineData("giveItem", "give Lyra 3 potions")]
+    public void InventoryPluralDoesNotGeneralizeToOtherToolNames(string tool, string query)
+    {
+        var schema = Needle.Cli.BenchPrompts.GameToolsJson.Replace("\"give_item\"", "\"" + tool + "\"");
+        const string args = """{"item":"sword","count":3,"to":"Lyra"}""";
+        var (json, outcome, _) = new Rig(tools: schema).Run(query, Call(ToolSet.SnakeCase(tool), args));
+        Assert.Equal(Call(tool, args), json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Repaired));
     }
 
     [Fact]
