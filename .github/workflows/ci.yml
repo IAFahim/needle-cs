@@ -357,7 +357,7 @@ jobs:
         if: matrix.neon
         env:
           NEEDLE_NODP: "1"
-        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
+        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
 
       - name: Build netstandard2.1 library (Release)
         if: matrix.netstandard
