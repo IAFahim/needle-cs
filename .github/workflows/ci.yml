@@ -292,7 +292,7 @@ jobs:
           if [ "${{ matrix.noavx512 }}" = "true" ]; then echo 'DOTNET_EnableAVX512F=0' >> $GITHUB_ENV; echo 'DOTNET_EnableAVX512=0' >> $GITHUB_ENV; fi
 
       - name: Log the kernel tier this runner selects
-        run: dotnet run -c Release --project src/Needle.Cli -- cpu
+        run: dotnet run -c Release --project src/Needle.Cli -- cpu | tee "$RUNNER_TEMP/needle-cpu.txt"
 
       - name: Add projection tests to the no-AVX512 shard
         if: matrix.noavx512
@@ -320,8 +320,10 @@ jobs:
       - name: Run shard tests (Release)
         run: |
           BLAME=""
+          verbosity=normal
           if [ "${{ matrix.shard }}" != "unit" ]; then BLAME="--blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type full"; fi
-          dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=normal" $BLAME -- xUnit.ParallelizeTestCollections=false
+          if [ "${{ matrix.shard }}" = "heavy" ]; then verbosity=detailed; fi
+          dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=$verbosity" $BLAME -- xUnit.ParallelizeTestCollections=false
 
       - name: Upload hang dumps and blame sequence
         if: failure()
@@ -339,6 +341,40 @@ jobs:
         env:
           NEEDLE_SCALAR: "1"
         run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
+
+      - name: Run the attention tests and check GroupVnni bit for bit where the host has AVX-VNNI (a skip elsewhere)
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        run: |
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
+
+      - name: Verify and record native parity coverage
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        run: |
+          capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
+          test_name='Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit'
+          test_pattern=${test_name//./\\.}
+          passed=$(grep -Ec "^[[:space:]]*Passed ${test_pattern}\(" attention-vnni.txt || true)
+          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_pattern}([[:space:]]|\()" attention-vnni.txt || true)
+          assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $capability, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
+          result="AVX-VNNI $capability $passed $skipped $assertions"
+          expected='AVX-VNNI False 0 1 0'
+          if [[ "$capability" == True ]]; then
+            case_count=$(dotnet test tests/Needle.Tests -c Release --no-build --list-tests --filter "FullyQualifiedName=$test_name" -- xUnit.PreEnumerateTheories=true | grep -Ec "^[[:space:]]*${test_pattern}\(")
+            expected="AVX-VNNI True $case_count 0 $case_count"
+          fi
+          test "$result" = "$expected"
+          printf '%s\n' "$result" > native-parity.txt
+
+      - name: Publish native parity coverage
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: avx-vnni-parity-${{ matrix.name }}-${{ matrix.shard }}
+          path: native-parity.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
       - name: Run exact allocation checks in separate test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
@@ -361,7 +397,7 @@ jobs:
         if: matrix.neon
         env:
           NEEDLE_NODP: "1"
-        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" -- xUnit.ParallelizeTestCollections=false
+        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
 
       - name: Build netstandard2.1 library (Release)
         if: matrix.netstandard
@@ -380,3 +416,43 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then exe=out/aot/needle.exe; fi
           "$exe" run ref/hf/needle3.cact tools/tools.json "what's it like in Lagos right now?" 1 | tee smoke.txt
           grep -q "get_weather" smoke.txt
+
+  native-parity:
+    name: AVX-VNNI native parity
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        if: needs.test.result == 'success'
+        with:
+          pattern: avx-vnni-parity-*
+          path: avx-vnni-parity
+
+      - name: Require native parity on a capable host
+        shell: bash
+        run: |
+          parity_failure='::error::No AVX-VNNI host passed all seven native parity cases with zero skips.'
+          shopt -s nullglob
+          receipts=(avx-vnni-parity/*/native-parity.txt)
+          if [[ '${{ needs.test.result }}' != success || ${#receipts[@]} == 0 ]]; then
+            echo "$parity_failure"
+            exit 1
+          fi
+          passed_receipt='^AVX-VNNI True ([1-9][0-9]*) 0 \1$'
+          capable=false
+          for receipt in "${receipts[@]}"; do
+            result=$(<"$receipt")
+            if [[ "$result" =~ $passed_receipt ]]; then
+              printf '%s:%s\n' "$receipt" "$result"
+              capable=true
+            elif [[ "$result" != 'AVX-VNNI False 0 1 0' ]]; then
+              echo "$parity_failure"
+              exit 1
+            fi
+          done
+          if [[ "$capable" == false ]]; then
+            echo '::error::No x64 runner with AVX-VNNI landed in this run. Use "Re-run all jobs" to get new runners.'
+            exit 1
+          fi
