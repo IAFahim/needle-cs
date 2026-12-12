@@ -77,7 +77,10 @@ def frame_cosine(a, b):
     return (a * b).sum(-1) / np.maximum(denom, 1e-30)
 
 def compare(name, ref, nat):
-    assert ref.shape == nat.shape, f"{name}: shape {ref.shape} vs {nat.shape}"
+    if ref.shape != nat.shape:
+        raise ValueError(f"{name}: shape {ref.shape} vs {nat.shape}")
+    if ref.ndim != 2 or ref.shape[0] < 3 or ref.shape[1] == 0:
+        raise ValueError(f"{name}: need at least three nonempty frames for terciles, got {ref.shape}")
     diff = ref - nat
     rel = float(np.sqrt((diff * diff).sum()) / max(np.sqrt((nat * nat).sum()), 1e-30))
     cos = frame_cosine(ref, nat)
@@ -132,7 +135,12 @@ def main():
     report = {"clips": {}, "synth": {}, "native_determinism": {}}
     managed = None
     if options.managed:
-        managed = np.fromfile(options.managed, np.float32).reshape(-1, DIM).astype(np.float64)
+        raw = np.fromfile(options.managed, np.uint8)
+        frame_bytes = DIM * np.dtype(np.float32).itemsize
+        if raw.size % frame_bytes:
+            raise ValueError(f"managed dump has a partial float32 frame: {raw.size} bytes for {frame_bytes}-byte rows")
+        managed = raw.view(np.float32).reshape(-1, DIM).astype(np.float64)
+        del raw
     pcm_cache = {}
     for name in [c for c in options.clips.split(",") if c.strip()]:
         filename, limit = CLIPS[name]
