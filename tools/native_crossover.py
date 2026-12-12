@@ -77,7 +77,10 @@ def frame_cosine(a, b):
     return (a * b).sum(-1) / np.maximum(denom, 1e-30)
 
 def compare(name, ref, nat):
-    assert ref.shape == nat.shape, f"{name}: shape {ref.shape} vs {nat.shape}"
+    if ref.shape != nat.shape:
+        raise ValueError(f"{name}: shape {ref.shape} vs {nat.shape}")
+    if ref.ndim != 2 or ref.shape[0] < 3 or ref.shape[1] == 0:
+        raise ValueError(f"{name}: need at least three nonempty frames for terciles, got {ref.shape}")
     diff = ref - nat
     rel = float(np.sqrt((diff * diff).sum()) / max(np.sqrt((nat * nat).sum()), 1e-30))
     cos = frame_cosine(ref, nat)
