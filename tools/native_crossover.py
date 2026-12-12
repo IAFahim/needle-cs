@@ -134,12 +134,23 @@ def main():
     if options.managed:
         managed = np.fromfile(options.managed, np.float32).reshape(-1, DIM).astype(np.float64)
     pcm_cache = {}
+    test_frame_counts = {}
+
+    def observe_test_pcm(pcm, *counts):
+        key = np.ascontiguousarray(pcm, np.float32).tobytes()
+        expected = test_frame_counts.setdefault(key, counts[0])
+        for count in counts:
+            if count != expected:
+                raise ValueError(f"native_determinism: same test PCM returned {expected} and {count} frames")
+
     for name in [c for c in options.clips.split(",") if c.strip()]:
         filename, limit = CLIPS[name]
         pcm = read_wav(os.path.join(ROOT, "ref/audio", filename), limit)
         pcm_cache[name] = pcm
         ref = reference.encode(pcm)["encoder"].astype(np.float64)
         nat = native_frames(lib, pcm).astype(np.float64)
+        if name == "test":
+            observe_test_pcm(pcm, len(nat))
         report["clips"][name] = compare(name, ref, nat)
     if managed is not None:
         name = options.managed_clip
@@ -148,6 +159,8 @@ def main():
             pcm_cache[name] = read_wav(os.path.join(ROOT, "ref/audio", filename), limit)
         clip_ref = reference.encode(pcm_cache[name])["encoder"].astype(np.float64)
         clip_nat = native_frames(lib, pcm_cache[name]).astype(np.float64)
+        if name == "test":
+            observe_test_pcm(pcm_cache[name], len(clip_nat))
         report["managed_vs_numpy"] = compare("managed_vs_numpy", clip_ref, managed)
         report["managed_vs_native"] = compare("managed_vs_native", clip_nat, managed)
 
@@ -155,6 +168,8 @@ def main():
     if test_pcm is None:
         test_pcm = read_wav(os.path.join(ROOT, "ref/audio", "test.wav"), None)
     twice = [native_frames(lib, test_pcm) for _ in range(2)]
+    if test_frame_counts:
+        observe_test_pcm(test_pcm, len(twice[0]), len(twice[1]))
     report["native_determinism"] = {
         "max_abs_diff": float(np.abs(twice[0] - twice[1]).max()),
         "frames": int(twice[0].shape[0]),
