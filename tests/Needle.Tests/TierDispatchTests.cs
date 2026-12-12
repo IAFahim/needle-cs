@@ -35,6 +35,16 @@ public sealed class TierDispatchTests
     }
 
     [Fact]
+    public void EvexOverrideMatchesAutoWithoutVector512Acceleration()
+    {
+        var cpu = CpuFeatures.Zen4 with { Avx512 = false };
+        Assert.Equal(CpuTier.Avx512Vnni, Tiers.Resolve(null, cpu, None));
+        Assert.Equal(CpuTier.Avx512Vnni, Tiers.Resolve("avx512vnni", cpu, None));
+        Assert.Throws<InvalidOperationException>(() => Tiers.Resolve("avx512bw", cpu, None));
+        Assert.Throws<InvalidOperationException>(() => Tiers.Resolve("avx512vnni", cpu, new TierSwitches { NoEvex = true }));
+    }
+
+    [Fact]
     public void VnniInt8OutranksEveryOtherX86Tier()
     {
         var arrowLake = new CpuFeatures { Avx2 = true, AvxVnni = true, AvxVnniInt8 = true };
