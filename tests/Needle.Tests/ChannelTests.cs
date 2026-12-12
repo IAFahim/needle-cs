@@ -260,9 +260,12 @@ public sealed class ChannelTests : IDisposable
         }
     }
 
+    static string WorkerLabel(int worker, int consumers) =>
+        worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+
     static string WorkerStallReport(int worker, int consumers, int capacity, int total, int remaining, long milliseconds)
     {
-        var waiting = worker < consumers ? $"consumer[{worker}]" : $"producer[{worker - consumers}]";
+        var waiting = WorkerLabel(worker, consumers);
         var state = remaining == 0 ? "all tickets received, waiting for worker shutdown" : "no ticket progress observed";
         return $"{state} for {milliseconds} ms: waiting={waiting}, capacity={capacity}, received={total - remaining}/{total}, remaining={remaining}";
     }
@@ -272,6 +275,37 @@ public sealed class ChannelTests : IDisposable
     [InlineData(5, 256, 1_048_576, 0, 60_029, "all tickets received, waiting for worker shutdown for 60029 ms: waiting=producer[1], capacity=256, received=1048576/1048576, remaining=0")]
     public void WorkerStallReportDistinguishesPendingTicketsFromWorkerExit(int worker, int capacity, int total, int remaining, long milliseconds, string expected) =>
         Assert.Equal(expected, WorkerStallReport(worker, 4, capacity, total, remaining, milliseconds));
+
+    static string WithWorkerStates(string report, Thread[] workers, int consumers)
+    {
+        try
+        {
+            var text = new StringBuilder(report).Append("; sampled managed threads:");
+            for (var i = 0; i < workers.Length; i++)
+                text.Append($" {WorkerLabel(i, consumers)}#{workers[i].ManagedThreadId}={workers[i].ThreadState};");
+            return text.ToString();
+        }
+        catch (Exception error)
+        {
+            return $"{report}; worker sample unavailable: {error.GetType().Name}";
+        }
+    }
+
+    static void AssertWorkersSucceeded(string? failure)
+    {
+        if (failure != null) Assert.Fail(failure);
+    }
+
+    [Fact]
+    public void WorkerFailureKeepsTheEntireStallReport()
+    {
+        var consumer = new Thread(static () => { });
+        var producer = new Thread(static () => { });
+        var report = WorkerStallReport(0, 1, 1, 32_768, 8_192, 60_001);
+        var sample = WithWorkerStates(report, [consumer, producer], 1);
+        var error = Assert.Throws<Xunit.Sdk.FailException>(() => AssertWorkersSucceeded(sample));
+        Assert.Equal($"{report}; sampled managed threads: consumer[0]#{consumer.ManagedThreadId}=Unstarted; producer[0]#{producer.ManagedThreadId}=Unstarted;", error.Message);
+    }
 
     [Theory]
     [InlineData(256, 262_144)]
@@ -383,11 +417,14 @@ public sealed class ChannelTests : IDisposable
                     }
                     var stalledFor = now - lastProgress;
                     if (stalledFor >= stallMilliseconds)
-                        Fail(WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor));
+                    {
+                        var report = WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor);
+                        Fail(WithWorkerStates(report, threads, consumers));
+                    }
                 }
             }
 
-            Assert.Null(Volatile.Read(ref failure));
+            AssertWorkersSucceeded(Volatile.Read(ref failure));
             Assert.Equal(0, Volatile.Read(ref remaining));
             for (var index = 0; index < total; index++)
                 Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);
