@@ -116,7 +116,7 @@ public readonly unsafe struct VoiceChannel
         Volatile.Write(ref *(nint*)(block + 72), (nint)state);
     }
 
-    internal void SetSleeping(long value) => Volatile.Write(ref *sleeping, value);
+    internal void SetSleeping(long value) => Interlocked.Exchange(ref *sleeping, value);
 
     public bool WriteAudio(ReadOnlySpan<float> pcm)
     {
@@ -178,6 +178,8 @@ public readonly unsafe struct VoiceChannel
     public bool HasCompletedReply => RingOps.HasItems<VoiceReply>(replies);
 
     public bool HasDirectReply => RingOps.HasItems<ChannelReply>(direct);
+
+    internal bool HasPendingWork => RingOps.HasItems<VoiceWork>(work);
 
     internal bool TryTakeWork(out VoiceWork job, out long position) => RingOps.TryDequeue(work, out job, out position);
 
@@ -452,7 +454,7 @@ public sealed unsafe class VoiceHost : IDisposable
         {
             channel.SetSleeping(1);
             var idle = 0;
-            while (Volatile.Read(ref stopping) == 0 && !channel.HasCompletedReply)
+            while (Volatile.Read(ref stopping) == 0 && !channel.HasCompletedReply && !channel.HasPendingWork)
             {
                 Monitor.Wait(gate, 5);
                 DrainReplies();
