@@ -676,6 +676,8 @@ public sealed class SpeechService : IDisposable
 }
 ```
 
+For `VoiceHostOptions`, zero selects the defaults (8 work entries and 64 reply entries). Requesting one work or reply entry uses two queue cells; larger supported capacities are unchanged. At most two audio clips can occupy the PCM slots at once, regardless of the work ring size.
+
 ### 3.7 Telemetry, Kernels & Unity Runtime
 
 ```csharp

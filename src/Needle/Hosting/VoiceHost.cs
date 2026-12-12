@@ -78,8 +78,8 @@ public readonly unsafe struct VoiceChannel
 
     internal static VoiceChannel Allocate(int workCapacity, int replyCapacity)
     {
-        var workCells = PowerOfTwo(Math.Max(1, workCapacity));
-        var replyCells = PowerOfTwo(Math.Max(1, replyCapacity));
+        var workCells = PowerOfTwo(Math.Max(2, workCapacity));
+        var replyCells = PowerOfTwo(Math.Max(2, replyCapacity));
         var at = 128;
         var workHeader = at; at += Align(sizeof(RingOps.Header));
         var workCellOffset = at; at += workCells * sizeof(RingOps.Cell<VoiceWork>);
