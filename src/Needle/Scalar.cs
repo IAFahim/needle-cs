@@ -151,6 +151,7 @@ internal static unsafe class Scalar
         var groups = w.Groups;
         var table = w.Book->Bytes;
         var byteScale = w.Book->ByteScale;
+        var centerBeforeScaling = a.FourBitModel && w.Bits == 4;
         for (var t = 0; t < tokens; t++)
         {
             var values = a.Values + (long)t * a.Cols;
@@ -162,10 +163,12 @@ internal static unsafe class Scalar
                 var norms = (ushort*)w.Norms + (long)n * groups;
                 var accumulator = 0f;
                 var bias = 0f;
+                var centered = 0d;
                 for (var g = 0; g < groups; g++)
                 {
                     var x = values + g * Cq.GroupSize;
                     var dot = 0;
+                    var scaled = HalfToSingle(norms[g]) * byteScale * scales[g];
                     if (w.Bits == 2)
                     {
                         var p = packed + g * 32;
@@ -185,11 +188,15 @@ internal static unsafe class Scalar
                                 dot += table[b & 15] * x[2 * half * 32 + j] + table[b >> 4] * x[(2 * half + 1) * 32 + j];
                             }
                     }
-                    var scaled = HalfToSingle(norms[g]) * byteScale * scales[g];
-                    accumulator += scaled * dot;
-                    bias += scaled * offsets[g];
+                    if (centerBeforeScaling)
+                        centered += (double)scaled * (dot - offsets[g]);
+                    else
+                    {
+                        accumulator += scaled * dot;
+                        bias += scaled * offsets[g];
+                    }
                 }
-                y[(long)t * ldy + n] = accumulator - bias;
+                y[(long)t * ldy + n] = centerBeforeScaling ? (float)centered : accumulator - bias;
             }
         }
     }
