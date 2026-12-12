@@ -328,34 +328,41 @@ public sealed unsafe class VoiceHost : IDisposable
         }
         channel.FreeSlot(job.Slot);
         var transcript = new ReadOnlySpan<byte>(textScratch!, 0, speech.Utf8Length);
-        var length = Utf8Boundary(transcript, ChannelLimits.QueryCapacity);
-        var ticket = 0ul;
 #if NETSTANDARD2_1
         var spin = new Spinner();
 #else
         var spin = new SpinWait();
 #endif
-        while (!hubChannel.TrySubmitQuery(new ReadOnlySpan<byte>(textScratch!, 0, length), out ticket))
+        while (true)
         {
             if (Volatile.Read(ref stopping) != 0) return;
+            if (TryAdmitTranscript(job.Utterance, transcript)) break;
 #if NETSTANDARD2_1
             spin.SpinOnce();
 #else
             spin.SpinOnce(-1);
 #endif
         }
+        DrainReplies();
+    }
+
+    internal bool TryAdmitTranscript(ulong utterance, ReadOnlySpan<byte> transcript)
+    {
+        if (pendingCount >= PendingCapacity ||
+            !hubChannel.TrySubmitQuery(transcript.Slice(0, Utf8Boundary(transcript, ChannelLimits.QueryCapacity)), out var ticket))
+        {
+            DrainReplies();
+            return false;
+        }
         var stored = Utf8Boundary(transcript, 2048);
         var slot = (pendingHead + pendingCount) % PendingCapacity;
-        if (pendingCount < PendingCapacity)
-        {
-            pendingUtterance![slot] = job.Utterance;
-            pendingTicket![slot] = ticket;
-            new ReadOnlySpan<byte>(textScratch!, 0, stored).CopyTo(pendingText!.AsSpan(slot * 2048));
-            pendingLength![slot] = stored;
-            pendingTotal![slot] = speech.Utf8Length;
-            pendingCount++;
-        }
-        DrainReplies();
+        pendingUtterance![slot] = utterance;
+        pendingTicket![slot] = ticket;
+        transcript.Slice(0, stored).CopyTo(pendingText!.AsSpan(slot * 2048));
+        pendingLength![slot] = stored;
+        pendingTotal![slot] = transcript.Length;
+        pendingCount++;
+        return true;
     }
 
     void DrainReplies()
