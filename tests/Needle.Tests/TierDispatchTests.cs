@@ -223,6 +223,32 @@ public sealed unsafe class EvexVnniKernelTests : IDisposable
             }
     }
 
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void EvexTwoTokenTilesMatchSeparateCallsBitForBit(int bits, int rows, int cols)
+    {
+        if (!EvexVnni.Ready) return;
+        var random = new Random(rows * 131 + cols * 7 + bits);
+        var weights = Weights(random, rows, cols, bits);
+        const int tokens = 3;
+        const int firstToken = 1;
+        var activations = Prepared(random, tokens, cols, bits);
+        var outputStride = rows + 1;
+        var size = tokens * outputStride;
+        var expected = (float*)Allocate((nuint)size * sizeof(float));
+        var actual = (float*)Allocate((nuint)size * sizeof(float));
+        foreach (var (start, end) in new[] { (0, rows), (1, rows), (0, rows - rows / 3), (rows / 2, rows) })
+        {
+            new Span<float>(expected, size).Fill(7777f);
+            new Span<float>(actual, size).Fill(7777f);
+            for (var token = firstToken; token < tokens; token++)
+                Gemv.RowsForTest(weights, activations, token, expected + token * outputStride, start, end, evex: true);
+            Gemv.Tile2Evex(weights, activations, firstToken, actual + firstToken * outputStride, outputStride, start, end);
+            for (var i = 0; i < size; i++)
+                Assert.Equal(BitConverter.SingleToInt32Bits(expected[i]), BitConverter.SingleToInt32Bits(actual[i]));
+        }
+    }
+
     void* Allocate(nuint bytes)
     {
         var p = (nint)NativeMemory.AlignedAlloc(bytes + 64, 64);
