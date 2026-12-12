@@ -135,6 +135,8 @@ def main():
         managed = np.fromfile(options.managed, np.float32).reshape(-1, DIM).astype(np.float64)
     pcm_cache = {}
     for name in [c for c in options.clips.split(",") if c.strip()]:
+        if name in report["clips"]:
+            json.dumps(report["clips"][name], allow_nan=False)
         filename, limit = CLIPS[name]
         pcm = read_wav(os.path.join(ROOT, "ref/audio", filename), limit)
         pcm_cache[name] = pcm

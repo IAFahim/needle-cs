@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+from itertools import product
 import json
 from pathlib import Path
 import sys
@@ -34,15 +35,25 @@ class NativeReportTests(unittest.TestCase):
                     crossover.main()
                 original = report.read_bytes()
                 self.assertEqual(json.loads(original)["native_determinism"]["max_abs_diff"], 0.25)
+                args[2] = "test,test"
+                frames = iter((repeat, rows, rows, repeat))
+                with redirect_stdout(io.StringIO()):
+                    crossover.main()
+                self.assertEqual(report.read_bytes(), original)
                 for prior in (None, original):
-                    for value in (np.nan, np.inf, -np.inf):
-                        with self.subTest(existing=prior is not None, value=value), redirect_stdout(io.StringIO()) as output:
+                    for clips, value in product(("test", "test,test"), (np.nan, np.inf, -np.inf)):
+                        with (
+                            self.subTest(existing=prior is not None, value=value, clips=clips),
+                            redirect_stdout(io.StringIO()) as output,
+                            np.errstate(invalid="ignore"),
+                        ):
                             if prior is None:
                                 report.unlink(missing_ok=True)
                             else:
                                 report.write_bytes(prior)
                             repeat[0, 0] = value
-                            frames = iter((rows, rows, repeat))
+                            args[2] = clips
+                            frames = iter((rows, rows, repeat) if clips == "test" else (repeat, rows, rows, rows))
                             with self.assertRaisesRegex(ValueError, "Out of range float"):
                                 crossover.main()
                             self.assertEqual(output.getvalue(), "")
