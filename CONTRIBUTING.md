@@ -68,11 +68,15 @@ After building the Release tests, choose two CPUs allowed by `taskset -pc $$` (t
 ```bash
 dotnet build tests/Needle.Tests -c Release
 mkdir -p out/alloc
-cc -shared -fPIC -O2 tools/malloc_counter.c -o out/alloc/counter.so
+cc -shared -fPIC -O2 tools/malloc_counter.c -o out/alloc/counter.so -ldl
 taskset -c 0,1 env DOTNET_PROCESSOR_COUNT=4 LD_PRELOAD="$PWD/out/alloc/counter.so" NEEDLE_ALLOCATION_PROBE=jumpforward:4 dotnet tests/Needle.Tests/bin/Release/net10.0/Needle.Tests.dll
 ```
 
-The probe exits nonzero for any measured allocation or unsuccessful call. Check `effective=4` and `nativeCounted=True`. Both the process byte count and native call count include runtime activity; a nonzero count needs attribution. Repeat with `plain:4` for the non-jump path. A clean probe is not a clean full suite.
+Check `effective=4` and `nativeCounted=True`. The probe requires zero managed bytes across the process and reports separate totals for the caller and inference pool workers.
+
+The Linux interposer counts calls to the C allocator entry points across the process. It exempts calls attributed to CoreCLR's C++ `new (nothrow)`, including PAL and synchronization object allocations. `nativeOutside` counts calls outside the caller and pool workers for diagnostics. Unclassified calls and calls beyond the capture capacity must be zero. Repeat with `plain:4` for the non-jump path.
+
+Linux heavy CI jobs set `NEEDLE_MALLOC_COUNTER` to the compiled interposer path. `ZeroAllocationTests` preloads it in each probe child and fails if the counter is unavailable.
 
 ## Refreshing the upstream model
 
