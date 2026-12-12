@@ -292,7 +292,7 @@ jobs:
           if [ "${{ matrix.noavx512 }}" = "true" ]; then echo 'DOTNET_EnableAVX512F=0' >> $GITHUB_ENV; echo 'DOTNET_EnableAVX512=0' >> $GITHUB_ENV; fi
 
       - name: Log the kernel tier this runner selects
-        run: dotnet run -c Release --project src/Needle.Cli -- cpu
+        run: dotnet run -c Release --project src/Needle.Cli -- cpu | tee "$RUNNER_TEMP/needle-cpu.txt"
 
       # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
       # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
@@ -316,8 +316,10 @@ jobs:
       - name: Run shard tests (Release)
         run: |
           BLAME=""
+          verbosity=normal
           if [ "${{ matrix.shard }}" != "unit" ]; then BLAME="--blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type full"; fi
-          dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=normal" $BLAME -- xUnit.ParallelizeTestCollections=false
+          if [ "${{ matrix.shard }}" = "heavy" ]; then verbosity=detailed; fi
+          dotnet test tests/Needle.Tests -c Release --filter "$FILTER" --logger "console;verbosity=$verbosity" $BLAME -- xUnit.ParallelizeTestCollections=false
 
       - name: Upload hang dumps and blame sequence
         if: failure()
@@ -339,13 +341,31 @@ jobs:
       - name: Run the attention tests and check GroupVnni bit for bit where the host has AVX-VNNI (a skip elsewhere)
         if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
         run: |
-          cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- || true)
-          if [ -z "$cpu" ]; then cpu=$(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' 2>/dev/null || true); fi
           dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false | tee attention-vnni.txt
-          passed=$(grep -c 'Passed Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit' attention-vnni.txt || true)
-          skipped=$(grep -c 'Skipped Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit' attention-vnni.txt || true)
-          echo "${{ matrix.name }} / ${{ matrix.shard }} on $(echo $cpu | tr -d '\r'): VnniTileMatchesAvx2BitForBit $passed passed, $skipped skipped" | tee -a "$GITHUB_STEP_SUMMARY"
-          test $((passed + skipped)) -gt 0
+
+      - name: Verify and record native parity coverage
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        run: |
+          capability=$(sed -nE 's/^x86 int8 dot: .*AvxVnni (True|False),.*/\1/p' "$RUNNER_TEMP/needle-cpu.txt")
+          test_name='Needle\.Tests\.AttentionTileTests\.VnniTileMatchesAvx2BitForBit'
+          passed=$(grep -Ec "^[[:space:]]*Passed ${test_name}\(" attention-vnni.txt || true)
+          skipped=$(grep -Ec "^[[:space:]]*Skipped ${test_name}([[:space:]]|\()" attention-vnni.txt || true)
+          assertions=$(grep -Ec '^[[:space:]]*AvxVnni True: GroupVnni matched GroupAvx2 bit for bit on ' attention-vnni.txt || true)
+          echo "${{ matrix.name }} / ${{ matrix.shard }}: AvxVnni $capability, $passed passed, $skipped skipped, $assertions native assertion receipts" | tee -a "$GITHUB_STEP_SUMMARY"
+          result="AVX-VNNI $capability $passed $skipped $assertions"
+          case "$result" in
+            'AVX-VNNI True 7 0 7'|'AVX-VNNI False 0 1 0') printf '%s\n' "$result" > native-parity.txt ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Publish native parity coverage
+        if: startsWith(matrix.name, 'linux-x64') || matrix.name == 'windows-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: avx-vnni-parity-${{ matrix.name }}-${{ matrix.shard }}
+          path: native-parity.txt
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Run exact allocation checks in separate test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
@@ -387,3 +407,25 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then exe=out/aot/needle.exe; fi
           "$exe" run ref/hf/needle3.cact tools/tools.json "what's it like in Lagos right now?" 1 | tee smoke.txt
           grep -q "get_weather" smoke.txt
+
+  native-parity:
+    name: AVX-VNNI native parity
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a successful test matrix
+        run: test '${{ needs.test.result }}' = success
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: avx-vnni-parity-*
+          path: avx-vnni-parity
+
+      - name: Require seven native parity cases on a capable host
+        run: |
+          if ! grep -rFx --include=native-parity.txt 'AVX-VNNI True 7 0 7' avx-vnni-parity; then
+            echo '::error::No AVX-VNNI host passed all seven native parity cases with zero skips.'
+            exit 1
+          fi

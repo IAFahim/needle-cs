@@ -181,7 +181,7 @@ public sealed class BatchedHostTests
         var calls = CallsOf(reply);
         var givesLyraThreePotions = reply.Reply.Status == ReplyStatus.Called && IsGiveLyraThreePotions(calls);
         var refused = reply.Reply.Status == ReplyStatus.Refused;
-        var outcome = givesLyraThreePotions ? "correct call" : refused ? "refused" : "wrong action";
+        var outcome = givesLyraThreePotions ? "exact give_item call" : refused ? "refused" : "wrong action";
         output.WriteLine($"{potionRequest} -> {outcome}: status {reply.Reply.Status}, head {reply.Reply.HeadConfidence:0.###}, " +
             $"confidence {reply.Reply.Confidence:0.###}, calls {calls}");
         Assert.True(givesLyraThreePotions || refused,
