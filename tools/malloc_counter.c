@@ -108,7 +108,7 @@ long long needle_malloc_scope_end(const int *thread_ids, int thread_count, long 
     {
         const struct allocation *entry = &allocations[i];
         if (!measured_thread(entry->thread_id, thread_ids, thread_count)) ++*outside;
-        else if (from_coreclr_nothrow_new(entry)) ++*runtime;
+        if (from_coreclr_nothrow_new(entry)) ++*runtime;
     }
     return total;
 }

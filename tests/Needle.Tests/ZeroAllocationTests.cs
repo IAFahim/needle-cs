@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Xunit;
 
 namespace Needle.Tests;
@@ -83,9 +84,9 @@ internal static class AllocationProbe
     public readonly record struct Measurement(long CallerThread, long WholeProcess, long NativeCalls, bool NativeCounted, int Unexpected,
         long WorkerThreads = 0, long NativeRuntime = 0, long NativeOutside = 0)
     {
-        public long UnattributedNativeCalls => NativeCalls - NativeRuntime - NativeOutside;
+        public long UnattributedNativeCalls => NativeCalls - NativeRuntime;
 
-        public bool Passed => CallerThread == 0 && WorkerThreads == 0 && UnattributedNativeCalls == 0 && Unexpected == 0;
+        public bool Passed => CallerThread == 0 && WholeProcess == 0 && WorkerThreads == 0 && UnattributedNativeCalls == 0 && Unexpected == 0;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "engine")]
@@ -93,6 +94,7 @@ internal static class AllocationProbe
 
     public static Measurement Measure(string mode, int threads)
     {
+        if (mode == "extra-thread") return MeasureExtraThread();
         Assets.Require();
         using var model = Model.Open(Assets.Model);
         var retrieval = mode == "retrieval";
@@ -141,6 +143,46 @@ internal static class AllocationProbe
             workerBytes, native.Runtime, native.Outside);
     }
 
+    static Measurement MeasureExtraThread()
+    {
+        using var wake = new AutoResetEvent(false);
+        using var completed = new AutoResetEvent(false);
+        var extraThread = new Thread(() =>
+        {
+            for (var round = 0; round < 2; round++)
+            {
+                wake.WaitOne();
+                Marshal.FreeHGlobal(Marshal.AllocHGlobal(40));
+                GC.KeepAlive(new byte[32]);
+                completed.Set();
+            }
+            wake.WaitOne();
+        }) { IsBackground = true, Name = "needle-extra" };
+        extraThread.Start();
+        wake.Set();
+        completed.WaitOne();
+
+        Span<int> threadIds = stackalloc int[] { OsThreads.CurrentThreadId() };
+        var warmNative = MallocProbe.BeginMeasurement();
+        _ = MallocProbe.EndMeasurement(warmNative, threadIds);
+        _ = GC.GetAllocatedBytesForCurrentThread();
+        _ = GC.GetTotalAllocatedBytes(true);
+
+        var nativeBefore = MallocProbe.BeginMeasurement();
+        var threadBefore = GC.GetAllocatedBytesForCurrentThread();
+        var processBefore = GC.GetTotalAllocatedBytes(true);
+        wake.Set();
+        completed.WaitOne();
+        var processAfter = GC.GetTotalAllocatedBytes(true);
+        var threadAfter = GC.GetAllocatedBytesForCurrentThread();
+        var native = MallocProbe.EndMeasurement(nativeBefore, threadIds);
+        wake.Set();
+        extraThread.Join();
+
+        return new Measurement(threadAfter - threadBefore, processAfter - processBefore, native.Calls, MallocProbe.Available, 0,
+            NativeRuntime: native.Runtime, NativeOutside: native.Outside);
+    }
+
     static ReplyStatus Round(NeedleSession session, bool retrieval, int round, byte[] calls, byte[] reasoning, byte[] response)
     {
         session.Reset();
@@ -181,13 +223,14 @@ public sealed class ZeroAllocationTests
 {
     static AllocationProbe.Measurement RunInQuietProcess(string mode, int threads)
     {
-        Assets.Require();
         var host = Environment.ProcessPath is { } path && Path.GetFileNameWithoutExtension(path) == "dotnet" ? path : Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
         var assembly = typeof(ZeroAllocationTests).Assembly.Location;
         var stem = Path.Combine(Path.GetDirectoryName(assembly)!, Path.GetFileNameWithoutExtension(assembly));
         var start = new ProcessStartInfo(host) { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "exec", "--runtimeconfig", stem + ".runtimeconfig.json", "--depsfile", stem + ".deps.json", assembly }) start.ArgumentList.Add(argument);
         start.Environment[AllocationProbe.Variable] = $"{mode}:{threads}";
+        var counterPath = Environment.GetEnvironmentVariable("NEEDLE_MALLOC_COUNTER");
+        if (counterPath is not null) start.Environment["LD_PRELOAD"] = counterPath;
         using var process = Process.Start(start)!;
         var errorTask = process.StandardError.ReadToEndAsync();
         var outputTask = process.StandardOutput.ReadToEndAsync();
@@ -205,6 +248,7 @@ public sealed class ZeroAllocationTests
         long Field(int index) => long.Parse(fields[index][(fields[index].IndexOf('=') + 1)..]);
         var measurement = new AllocationProbe.Measurement(Field(0), Field(1), Field(2), fields[3].EndsWith("True", StringComparison.Ordinal), (int)Field(4),
             Field(7), Field(8), Field(9));
+        Assert.True(counterPath is null || measurement.NativeCounted, $"The probe did not load the native allocator counter. {line} {errorTask.Result}");
         Assert.Equal(measurement.Passed ? 0 : 1, process.ExitCode);
         return measurement;
     }
@@ -215,9 +259,10 @@ public sealed class ZeroAllocationTests
     [InlineData(int.MaxValue, 0L, 0L, 0L, true, 0, 0L, 0L, 0L, 0)]
     [InlineData(1, 32L, 32L, 0L, true, 0, 0L, 0L, 0L, 1)]
     [InlineData(4, 0L, 32L, 0L, true, 0, 32L, 0L, 0L, 1)]
-    [InlineData(4, 0L, 32L, 0L, true, 0, 0L, 0L, 0L, 0)]
+    [InlineData(4, 0L, 32L, 0L, true, 0, 0L, 0L, 0L, 1)]
     [InlineData(1, 0L, 0L, 3L, true, 0, 0L, 1L, 1L, 1)]
-    [InlineData(1, 0L, 0L, 2L, true, 0, 0L, 1L, 1L, 0)]
+    [InlineData(1, 0L, 0L, 1L, true, 0, 0L, 0L, 1L, 1)]
+    [InlineData(1, 0L, 0L, 1L, true, 0, 0L, 1L, 1L, 0)]
     [InlineData(1, 0L, 0L, 0L, true, 1, 0L, 0L, 0L, 1)]
     public void ProbeReportsThreadCountsAndExitStatus(int requested, long caller, long wholeProcess, long native, bool nativeCounted,
         int unexpected, long workers, long nativeRuntime, long nativeOutside, int exitCode)
@@ -235,6 +280,7 @@ public sealed class ZeroAllocationTests
         Assert.Equal(0, measurement.Unexpected);
         Assert.Equal(0, measurement.CallerThread);
         Assert.Equal(0, measurement.WorkerThreads);
+        Assert.Equal(0, measurement.WholeProcess);
         Assert.True(measurement.UnattributedNativeCalls == 0, $"Native calls [{measurement.NativeCalls} total, {measurement.NativeRuntime} runtime, {measurement.NativeOutside} outside measured threads].");
     }
 
@@ -258,6 +304,21 @@ public sealed class ZeroAllocationTests
     static unsafe void AllocateOnFirstWorker(void* context, int member)
     {
         if (member == 0) GC.KeepAlive(new byte[1]);
+    }
+
+    [Fact]
+    public void AllocationsOnExtraNeedleThreadFailTheProbe()
+    {
+        var measurement = RunInQuietProcess("extra-thread", 1);
+        Assert.Equal(0, measurement.CallerThread);
+        Assert.Equal(0, measurement.WorkerThreads);
+        Assert.True(measurement.WholeProcess > 0);
+        Assert.False(measurement.Passed);
+        if (measurement.NativeCounted)
+        {
+            Assert.True(measurement.NativeOutside > 0);
+            Assert.True(measurement.UnattributedNativeCalls > 0);
+        }
     }
 
     [Theory]

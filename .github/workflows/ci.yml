@@ -317,6 +317,13 @@ jobs:
           printf 'FILTER=%s\n' "$filter" >> "$GITHUB_ENV"
           printf 'ALLOCATION_TESTS=%s\n' "${allocation_tests[*]}" >> "$GITHUB_ENV"
 
+      - name: Build the native allocation counter
+        if: runner.os == 'Linux' && matrix.shard == 'heavy'
+        run: |
+          counter="$RUNNER_TEMP/needle-malloc-counter.so"
+          cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/malloc_counter.c -o "$counter" -ldl
+          printf 'NEEDLE_MALLOC_COUNTER=%s\n' "$counter" >> "$GITHUB_ENV"
+
       - name: Run shard tests (Release)
         run: |
           BLAME=""
