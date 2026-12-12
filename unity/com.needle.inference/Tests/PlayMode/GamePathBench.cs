@@ -99,11 +99,13 @@ namespace Needle.Unity.PlayMode.Tests
             var askMainUs = new List<double>();
             var engineMs = new List<double>();
             var askFrames = new List<double>();
+            var timeline = new List<(double SubmitAtMs, double SubmitUs, double SuccessfulPollUs)>();
             var worstAsk = (Index: -1, SubmitUs: 0.0, SuccessfulPollUs: 0.0);
             long allocatedBytes = 0;
             int failed = 0;
             var failures = new StringBuilder();
             double tickUs = 1e6 / Stopwatch.Frequency;
+            long timelineStart = Stopwatch.GetTimestamp();
 
             for (int round = 0; round < rounds; round++)
             {
@@ -114,6 +116,7 @@ namespace Needle.Unity.PlayMode.Tests
                     bool submitted = channel.TrySubmitQuery(encoded[q], out ulong ticket);
                     long t1 = Stopwatch.GetTimestamp();
                     allocatedBytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                    double submitAtMs = (t0 - timelineStart) * tickUs / 1000.0;
                     Assert.IsTrue(submitted, "the request ring refused " + Queries[q]);
                     double askUs = (t1 - t0) * tickUs;
                     submitUs.Add(askUs);
@@ -138,6 +141,7 @@ namespace Needle.Unity.PlayMode.Tests
                     }
 
                     double mainUs = askUs + lastPoll;
+                    timeline.Add((submitAtMs, askUs, lastPoll));
                     if (worstAsk.Index < 0 || mainUs > worstAsk.SubmitUs + worstAsk.SuccessfulPollUs)
                         worstAsk = (askMainUs.Count, askUs, lastPoll);
                     askMainUs.Add(mainUs);
@@ -151,7 +155,7 @@ namespace Needle.Unity.PlayMode.Tests
                 }
             }
 
-            string json = Report(threads, rounds, idleWork, busyWork, submitUs, pollUs, askMainUs, engineMs, askFrames, allocatedBytes, failed, worstAsk);
+            string json = Report(threads, rounds, idleWork, busyWork, submitUs, pollUs, askMainUs, engineMs, askFrames, allocatedBytes, failed, worstAsk, timeline);
             UnityEngine.Debug.Log("[needle-gamepath] " + json);
             string outPath = Environment.GetEnvironmentVariable("NEEDLE_GAMEPATH_OUT");
             if (!string.IsNullOrEmpty(outPath))
@@ -179,7 +183,8 @@ namespace Needle.Unity.PlayMode.Tests
 
         static string Report(int threads, int rounds, List<double> idle, List<double> busy, List<double> submitUs, List<double> pollUs,
             List<double> askMainUs, List<double> engineMs, List<double> askFrames, long allocatedBytes, int failed,
-            (int Index, double SubmitUs, double SuccessfulPollUs) worstAsk)
+            (int Index, double SubmitUs, double SuccessfulPollUs) worstAsk,
+            List<(double SubmitAtMs, double SubmitUs, double SuccessfulPollUs)> timeline)
         {
             double idleP50 = Percentile(idle, 50), idleP99 = Percentile(idle, 99);
             double busyP50 = Percentile(busy, 50), busyP99 = Percentile(busy, 99);
@@ -199,6 +204,17 @@ namespace Needle.Unity.PlayMode.Tests
             b.Append(",\"worst_main_thread_ask\":{\"index_zero_based\":").Append(worstAsk.Index.ToString(CultureInfo.InvariantCulture))
                 .Append(",\"submit_us\":").Append(Num(worstAsk.SubmitUs))
                 .Append(",\"successful_poll_us\":").Append(Num(worstAsk.SuccessfulPollUs)).Append('}');
+            b.Append(",\"ask_timeline\":[");
+            for (int index = 0; index < timeline.Count; index++)
+            {
+                if (index != 0) b.Append(',');
+                var ask = timeline[index];
+                b.Append("{\"index_zero_based\":").Append(index.ToString(CultureInfo.InvariantCulture))
+                    .Append(",\"submit_at_ms\":").Append(Num(ask.SubmitAtMs))
+                    .Append(",\"submit_us\":").Append(Num(ask.SubmitUs))
+                    .Append(",\"successful_poll_us\":").Append(Num(ask.SuccessfulPollUs)).Append('}');
+            }
+            b.Append(']');
             Stats(b, "frames_per_ask", askFrames);
             Stats(b, "engine_ms", engineMs);
             Stats(b, "frame_work_idle_ms", idle);
