@@ -13,12 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 5a14d4932248b22ecd7614d7af866e19eff977ee
+          ref: 0747e382b6773b3190a2e79bd639d00736f59d61
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 5dc5d45b605fc433c737d3fa4e2db53ab5972fb5
+          ref: f8b85182789f0986c95fdfaf9a61f81758c9ec0d
           path: stock
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -31,9 +31,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stock rev-parse HEAD)" = 5dc5d45b605fc433c737d3fa4e2db53ab5972fb5
-          test "$(git -C candidate rev-parse HEAD)" = 5a14d4932248b22ecd7614d7af866e19eff977ee
-          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = 67c76c495cbc864160d83a8b89411f214ddbdbad
+          test "$(git -C stock rev-parse HEAD)" = f8b85182789f0986c95fdfaf9a61f81758c9ec0d
+          test "$(git -C candidate rev-parse HEAD)" = 0747e382b6773b3190a2e79bd639d00736f59d61
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = 5c5c8a663d52bc184a0c5021c6909e5fef3a126d
           test "$(git -C candidate ls-tree HEAD tools/native_crossover.py | cut -d ' ' -f 1)" = 100755
           cp candidate/tools/test_native_determinism.py stock/tools/
           mkdir -p receipts
