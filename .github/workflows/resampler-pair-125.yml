@@ -1,0 +1,272 @@
+name: Needle #125 ARM64 resampler pair
+on:
+  push:
+    branches: [dot/diagnose-resampler-125]
+    paths: [.github/workflows/resampler-pair-125.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pair:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 48
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+      NEEDLE_LATENCY_GATES: "0"
+      STOCK: 5dc5d45b605fc433c737d3fa4e2db53ab5972fb5
+      STOCK_TREE: 832b0ec494a041a6275dd28f4e02159ebcedd6ee
+      CANDIDATE: 11f372cd942bdef8cc5cf4a2ab6aca9b5296c982
+      CANDIDATE_TREE: 527811d0d2a871953b90c54afdec49cf0b893c86
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.STOCK }}
+          path: stock
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: "48959262296"
+          artifact-ids: "16610556335"
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          path: ref
+      - name: Prepare pinned original inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir proof
+          test "$(uname -m)" = aarch64
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet --info | tee proof/dotnet.txt
+          sha256sum "$(dirname "$(readlink -f "$(command -v dotnet)")")/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so" | tee proof/clr.sha256
+          test "$(find ref -type f | wc -l)" = 107
+          test "$(find ref -type f -printf '%s\n' | awk '{s+=$1} END {print s}')" = 166025055
+          find ref -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > proof/fixtures.sha256
+          printf '%s\n' '44a67abca45b853a4f875291767dd03f9a63fa8f8cd24f097fff083e2747accf  proof/fixtures.sha256' | sha256sum -c -
+          cmp stock/.github/workflows/ci.yml candidate/.github/workflows/ci.yml
+          filter=$(sed -n "s/^ *heavy) echo 'FILTER=\([^']*\)'.*/\1/p" stock/.github/workflows/ci.yml)
+          test -n "$filter"
+          printf '%s\n' "$filter" > proof/filter.txt
+          cat > "$RUNNER_TEMP/prepare125.sh" <<'SH'
+          set -euo pipefail
+          side=$1
+          expected_commit=$2
+          expected_tree=$3
+          profile=$4
+          cd "$side"
+          test "$(git rev-parse HEAD)" = "$expected_commit"
+          test "$(git rev-parse HEAD^{tree})" = "$expected_tree"
+          test "$(git rev-parse HEAD:src/Needle/Wav.cs)" = c7fa09a0f5df6c31b8d44722b5562c202836af98
+          test "$(git rev-parse HEAD:tests/Needle.Tests/SpeechTests.cs)" = e0e1cf9f54177bda40d27289cafd975c64e30b78
+          test "$(dotnet --version)" = 10.0.405
+          git diff --exit-code HEAD --
+          git log -1 --format='%H %T' > "$GITHUB_WORKSPACE/proof/$side.rev"
+          cp -a "$GITHUB_WORKSPACE/ref" .
+          sha256sum --check --quiet "$GITHUB_WORKSPACE/proof/fixtures.sha256"
+          if [[ "$profile" = overlay ]]; then
+            python3 "$RUNNER_TEMP/needle125-overlay.py" .
+            test "$(git diff --name-only HEAD --)" = $'src/Needle/Wav.cs\ntests/Needle.Tests/SpeechTests.cs'
+            git diff --check HEAD --
+            git diff HEAD -- > "$GITHUB_WORKSPACE/proof/$side.diff"
+          fi
+          dotnet run -c Release --project src/Needle.Cli -- cpu | tee "$GITHUB_WORKSPACE/proof/$side.cpu"
+          grep -Eq '^active tier *: NeonDot$' "$GITHUB_WORKSPACE/proof/$side.cpu"
+          dotnet build tests/Needle.Tests -c Release 2>&1 | tee "$GITHUB_WORKSPACE/proof/$side.build"
+          cd tests/Needle.Tests/bin/Release/net10.0
+          sha256sum Needle.Tests.dll Needle.Inference.dll netstandard2.1/Needle.Inference.dll > "$GITHUB_WORKSPACE/proof/$side.sha256"
+          SH
+          cat > "$RUNNER_TEMP/run125.sh" <<'SH'
+          set -euo pipefail
+          side=$1
+          name=$2
+          profile=$3
+          proof="$GITHUB_WORKSPACE/proof"
+          cd "$side"
+          unset NEEDLE125_SPLIT_PATH
+          if [[ "$profile" = overlay ]]; then export NEEDLE125_SPLIT_PATH="$proof/$name.split"; fi
+          filter=$(<"$proof/filter.txt")
+          rc=0
+          timeout --kill-after=15s 360s dotnet test tests/Needle.Tests -c Release --no-build --filter "$filter" \
+            --logger 'console;verbosity=detailed' --logger "trx;LogFileName=$name.trx" \
+            --results-directory "$proof" \
+            --blame-hang --blame-hang-timeout 1500s --blame-hang-dump-type full \
+            -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false \
+            > "$proof/$name.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$proof/$name.exit"
+          echo "$name: exit=$rc"
+          grep -E 'VSTest Adapter|Total tests:|Passed:|Failed:|Skipped:|PolyphaseResamplingMatchesTheDirectWindowedSinc' "$proof/$name.log" || true
+          sha256sum --check --quiet "$proof/fixtures.sha256"
+          cd tests/Needle.Tests/bin/Release/net10.0
+          sha256sum --check --quiet "$proof/$side.sha256"
+          SH
+          bash "$RUNNER_TEMP/prepare125.sh" stock "$STOCK" "$STOCK_TREE" raw
+          bash "$RUNNER_TEMP/prepare125.sh" candidate "$CANDIDATE" "$CANDIDATE_TREE" raw
+      - name: Run four unchanged normal heavy shards
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NEEDLE_NODP NEEDLE_SCALAR NEEDLE_TIER
+          for v in DOTNET_gcConcurrent COMPlus_gcConcurrent; do
+            test -z "$(printenv "$v" || true)"
+          done
+          bash "$RUNNER_TEMP/run125.sh" stock 1-raw-stock raw
+          bash "$RUNNER_TEMP/run125.sh" candidate 2-raw-candidate raw
+          bash "$RUNNER_TEMP/run125.sh" candidate 3-raw-candidate raw
+          bash "$RUNNER_TEMP/run125.sh" stock 4-raw-stock raw
+      - name: Run the guarded split on separate copies after raw
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NEEDLE_NODP NEEDLE_SCALAR NEEDLE_TIER
+          for n in 1-raw-stock 2-raw-candidate 3-raw-candidate 4-raw-stock; do
+            test -s "proof/$n.exit"
+            test -s "proof/$n.log"
+          done
+          cat > "$RUNNER_TEMP/needle125-overlay.py" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import sys
+          
+          root = Path(sys.argv[1])
+          
+          def load(path, blob):
+              target = root / path
+              data = target.read_bytes()
+              data = data.replace(b'\r\n', b'\n')
+              if hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest() != blob:
+                  raise SystemExit(f'Unexpected Git blob: {path}')
+              return target, data.decode()
+          
+          def replace(text, old, new):
+              if text.count(old) != 1:
+                  raise SystemExit(f'Ambiguous anchor: {old!r}')
+              return text.replace(old, new)
+          
+          wav_path, wav = load('src/Needle/Wav.cs', 'c7fa09a0f5df6c31b8d44722b5562c202836af98')
+          test_path, test = load('tests/Needle.Tests/SpeechTests.cs', 'e0e1cf9f54177bda40d27289cafd975c64e30b78')
+          wav = replace(wav, '    public const int SampleRate = 16000;', '''    public const int SampleRate = 16000;
+              [ThreadStatic] internal static long DiagnosticBuildBytes;
+              [ThreadStatic] internal static int DiagnosticBuilds;''')
+          wav = replace(wav, '            var common = Gcd(from, to);', '''            var rebuildBefore = GC.GetAllocatedBytesForCurrentThread();
+                      var common = Gcd(from, to);''')
+          wav = replace(wav, '            return built;', '''            DiagnosticBuildBytes += GC.GetAllocatedBytesForCurrentThread() - rebuildBefore;
+                      DiagnosticBuilds++;
+                      return built;''')
+          old = '''        var before = GC.GetAllocatedBytesForCurrentThread();
+                  Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+                  Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);'''
+          new = '''        var marker = Environment.GetEnvironmentVariable("NEEDLE125_SPLIT_PATH") ?? throw new InvalidOperationException("Missing diagnostic path");
+                  var priorBytes = Wav.DiagnosticBuildBytes;
+                  var priorBuilds = Wav.DiagnosticBuilds;
+                  var before = GC.GetAllocatedBytesForCurrentThread();
+                  Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+                  var total = GC.GetAllocatedBytesForCurrentThread() - before;
+                  var rebuild = Wav.DiagnosticBuildBytes - priorBytes;
+                  var builds = Wav.DiagnosticBuilds - priorBuilds;
+                  File.WriteAllText(marker, FormattableString.Invariant($"{total},{rebuild},{total - rebuild},{builds}"));
+                  Assert.Equal(0, total);'''
+          test = replace(test, old, new)
+          wav_path.write_bytes(wav.encode())
+          test_path.write_bytes(test.encode())
+          PY
+          printf '%s  %s\n' '58015a539b9261aa367ac6a6676442efc748f69c951e1091e6ab740faebb2eeb' "$RUNNER_TEMP/needle125-overlay.py" | sha256sum -c -
+          git -C stock worktree add --detach "$GITHUB_WORKSPACE/overlay-stock" "$STOCK"
+          git -C candidate worktree add --detach "$GITHUB_WORKSPACE/overlay-candidate" "$CANDIDATE"
+          bash "$RUNNER_TEMP/prepare125.sh" overlay-stock "$STOCK" "$STOCK_TREE" overlay
+          bash "$RUNNER_TEMP/prepare125.sh" overlay-candidate "$CANDIDATE" "$CANDIDATE_TREE" overlay
+          bash "$RUNNER_TEMP/run125.sh" overlay-candidate 5-overlay-candidate overlay
+          bash "$RUNNER_TEMP/run125.sh" overlay-stock 6-overlay-stock overlay
+      - name: Check all raw and split receipts
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import hashlib
+          import re
+          import xml.etree.ElementTree as ET
+          
+          proof = Path("proof")
+          cases = ["1-raw-stock", "2-raw-candidate", "3-raw-candidate", "4-raw-stock",
+                   "5-overlay-candidate", "6-overlay-stock"]
+          inventory = "13a667efeed4fb03730974452c4c7fbfb54b65aa3e705da13215d015742670b7"
+          skip = "Needle.Tests.BatchedHostTests.PotionRequestCallsGiveItemOrIsRefusedButNeverAnotherAction"
+          target = "Needle.Tests.SpeechTests.PolyphaseResamplingMatchesTheDirectWindowedSinc"
+          seen = set()
+          problems = []
+          written = []
+          
+          for n in cases:
+              try:
+                  rc = int((proof / f"{n}.exit").read_text())
+                  log = (proof / f"{n}.log").read_text()
+                  node = ET.parse(proof / f"{n}.trx").getroot()
+                  run = node.attrib["id"]
+                  assert run and run not in seen, "missing or repeated run ID"
+                  seen.add(run)
+                  rows = node.findall("./{*}Results/{*}UnitTestResult")
+                  order = sorted((r.attrib["startTime"], r.attrib["testName"], r.attrib["outcome"]) for r in rows)
+                  (proof / f"{n}.tsv").write_text("".join("\t".join(r) + "\n" for r in order))
+                  names = hashlib.sha256(("\n".join(sorted(t for _, t, _ in order)) + "\n").encode()).hexdigest()
+                  assert names == inventory and len(order) == 122, "wrong heavy shard"
+                  counts = Counter(o for _, _, o in order)
+                  assert [t for _, t, o in order if o == "NotExecuted"] == [skip], "different skip"
+                  actual = sorted((t, o) for _, t, o in order)
+                  console = re.findall(r"^  (Passed|Skipped|Failed) (.+) \[[^\]]+\]$", log, re.M)
+                  assert sorted((t, "NotExecuted" if o == "Skipped" else o) for o,t in console) == actual, "console/TRX mismatch"
+                  assert log.count("(64-bit .NET 10.0.16)") == 1, "wrong CLR"
+                  result = [r for r in rows if r.attrib["testName"] == target]
+                  assert len(result) == 1, "strict check did not execute exactly once"
+                  match = result[0]
+                  outcome = match.attrib["outcome"]
+                  assert outcome in ("Passed", "Failed"), "strict check did not finish"
+                  positive = None
+                  if outcome == "Failed":
+                      msg = match.findtext(".//{*}ErrorInfo/{*}Message", default="")
+                      m = re.search(r"Expected:\s+0\b\s+Actual:\s+([1-9][0-9]*)\b", msg)
+                      if m: positive = int(m.group(1))
+                  state = node.find("{*}ResultSummary").attrib["outcome"]
+                  assert state == ("Completed" if rc == 0 else "Failed"), "TRX/process completion mismatch"
+                  assert rc in (0,1), "uncompleted or infrastructure failure"
+                  assert bool(counts.get("Failed")) == bool(rc), "TRX/process verdict mismatch"
+                  print(n, f"exit={rc} counts={dict(counts)} strict={outcome} positive={positive}")
+                  marker = proof / f"{n}.split"
+                  if "overlay" in n:
+                      total, rebuild, other, builds = map(int, marker.read_text().strip().split(","))
+                      assert min(total, rebuild, other, builds) >= 0
+                      assert total == rebuild + other and builds in (0, 1)
+                      assert builds or rebuild == 0
+                      assert (total == 0 and outcome == "Passed") or (total > 0 and total == positive), "split/strict mismatch"
+                      print(n, f"split total={total} rebuild={rebuild} other={other} builds={builds}")
+                  else:
+                      assert not marker.exists(), "raw process had overlay marker"
+                  written.append(f"{n}: exit {rc}; {counts['Passed']}/122 passed; strict {outcome}; positive {positive}")
+                  if rc: problems.append(n + ": test gate was red")
+              except (OSError, ValueError, KeyError, ET.ParseError, AttributeError, AssertionError) as e:
+                  print(n, f"invalid or incomplete proof: {type(e).__name__}: {e}")
+                  problems.append(n + ": invalid or incomplete evidence")
+          (proof / "verdict.txt").write_text("\n".join(written + problems) + "\n")
+          if problems:
+              raise SystemExit("Diagnostic has a red or incomplete arm; see receipts")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: resampler-pair-125
+          path: proof
+          if-no-files-found: error
+          retention-days: 3
