@@ -22,7 +22,7 @@ def parse(path, rewind_replay=False):
     if rewind_replay:
         clocks = {"time_to_first_token_ms", "prefill_tps", "decode_tps", "total_time_ms"}
         fresh, replay = ({key: value for key, value in json.loads(lines[i]).items() if key not in clocks} for i in (1, 4))
-        if fresh != replay:
+        if json.dumps(fresh, sort_keys=True) != json.dumps(replay, sort_keys=True):
             raise ValueError(f"{path}: undersized completion did not rewind the session")
     return tokens, turns
 
