@@ -1,0 +1,35 @@
+name: Whistle WAV guard
+
+on:
+  pull_request:
+    paths:
+      - tools/golden.py
+      - tools/golden_whistle.py
+      - tools/test_whistle_wav.py
+      - .github/workflows/whistle-wav.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pcm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy==2.5.5 sentencepiece==0.2.3
+      - name: Reject incomplete frames and unsupported widths in all optimization modes
+        shell: bash
+        run: |
+          for level in 0 1 2; do
+            echo "PYTHONOPTIMIZE=$level"
+            PYTHONOPTIMIZE="$level" python -m unittest discover -v -s tools -p test_whistle_wav.py \
+              2>&1 | tee "$RUNNER_TEMP/whistle-wav.log"
+            grep -q '^Ran 2 tests in ' "$RUNNER_TEMP/whistle-wav.log"
+            grep -Fxq 'OK' "$RUNNER_TEMP/whistle-wav.log"
+          done
