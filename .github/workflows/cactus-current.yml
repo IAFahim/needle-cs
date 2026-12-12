@@ -2,7 +2,7 @@ name: Current Cactus reference
 on:
   pull_request:
     branches: [master]
-    paths: [tools/resolve-cactus.py, tools/test-resolve-cactus.py, tools/eval_compare.py, tools/test_eval_compare.py, tools/ref.lock, tools/fetch-engine4.sh, tools/native_bench.py, tools/bench_engines.py, tools/test_bench_engines.py, tools/game_tools.json, tests/eval/**, .github/workflows/cactus-current.yml]
+    paths: [tools/resolve-cactus.py, tools/test-resolve-cactus.py, tools/eval_compare.py, tools/test_eval_compare.py, tools/ref.lock, tools/fetch-engine4.sh, tools/native_bench.py, tools/bench_engines.py, tools/test_bench_engines.py, tools/game_tools.json, tests/eval/**, .github/workflows/cactus-current.yml, tools/fetch.sh, tools/eval_native.py, tools/eval_rule.py, tools/tools.json]
   push:
     branches: [100x/needle-upstream-current]
   workflow_dispatch:
