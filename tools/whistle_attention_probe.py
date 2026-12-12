@@ -35,7 +35,8 @@ def prepare_variant(source, variant):
         (source / "src/Needle/Ops.cs").write_bytes(baseline_file("src/Needle/Ops.cs"))
         replace_once(blocks, "Ops.Sigmoid(v)", "Ops.FastSigmoid(v)")
     elif variant == "four-head-wide":
-        subprocess.run(["git", "apply", PATCH], cwd=source, check=True)
+        patch = PATCH.read_text(encoding="utf-8").encode("utf-8")
+        subprocess.run(["git", "apply", "-"], input=patch, cwd=source, check=True)
 
 
 def instrument(source, variant):
