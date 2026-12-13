@@ -3,10 +3,55 @@ using System.IO;
 using System.Reflection;
 using Needle;
 using NUnit.Framework;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using UnityEngine;
 
 namespace Needle.BurstKernels.Tests
 {
+    public sealed unsafe class BurstPrepareConformance
+    {
+        [Test]
+        public void FourBitConversionRoundsSignedMidpointsAndNonMidpoints()
+        {
+            v128 midpoints = BurstPrepare.ConvertScaledNeon(new v128(0.5f, 1.5f, -2.5f, -3.5f), true);
+            v128 fractions = BurstPrepare.ConvertScaledNeon(new v128(0.75f, 2.25f, -0.75f, -2.25f), true);
+
+            Assert.AreEqual((0, 2, -2, -4), (midpoints.SInt0, midpoints.SInt1, midpoints.SInt2, midpoints.SInt3));
+            Assert.AreEqual((1, 2, -1, -2), (fractions.SInt0, fractions.SInt1, fractions.SInt2, fractions.SInt3));
+        }
+
+        [Test]
+        public void TwoBitConversionPreservesTruncatedBytes()
+        {
+            v128 converted = BurstPrepare.ConvertScaledNeon(new v128(1.75f, 2.5f, -1.75f, -2.5f), false);
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 255, 254 },
+                new byte[] { (byte)converted.SInt0, (byte)converted.SInt1, (byte)converted.SInt2, (byte)converted.SInt3 });
+        }
+
+        [Test]
+        public void FourBitPreparationTransformsAnImpulseIntoEveryCoefficient()
+        {
+            const int columns = 128;
+            float* source = stackalloc float[columns];
+            new Span<float>(source, columns).Clear();
+            source[0] = 1;
+            sbyte* values = stackalloc sbyte[columns];
+            float scale = 0, offset = 0;
+            var activations = new BurstActivations
+            {
+                Values = values, Scales = &scale, Offsets = &offset, Cols = columns,
+                Groups = 1, Stride = 8, FourBitModel = true
+            };
+
+            var prepare = BurstCompiler.CompileFunctionPointer<BurstPrepare.PrepareFn>(BurstPrepare.InvokePrepare);
+            prepare.Invoke(source, 1, columns, 4, &activations);
+
+            for (int i = 0; i < columns; i++) Assert.AreEqual(127, values[i], "coefficient " + i);
+            Assert.AreEqual(127 * columns * 63, offset);
+        }
+    }
+
     public sealed unsafe class BurstSoftmaxConformance
     {
         static delegate* unmanaged[Cdecl]<float*, int, void> InstalledFp()
