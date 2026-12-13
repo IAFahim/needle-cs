@@ -135,82 +135,9 @@ internal unsafe struct FeatureJob
     static void Butterflies(Frontend* f, float* re, float* im)
     {
 #if NEEDLE_SIMD
-        if (Simd.UseAvx)
+        if (f->Fft >= 4 && !Simd.UseNeon)
         {
-            var fft = f->Fft;
-            for (var i = 0; i < fft; i += 2)
-            {
-                var ar = re[i];
-                var br = re[i + 1];
-                re[i] = ar + br;
-                re[i + 1] = ar - br;
-            }
-            var cosPtr = f->Cosines;
-            var sinPtr = f->Sines;
-            var s4 = sinPtr[fft >> 2];
-            for (var start = 0; start < fft; start += 4)
-            {
-                var r0 = re[start];
-                var r2 = re[start + 2];
-                re[start] = r0 + r2;
-                re[start + 2] = r0 - r2;
-                var r1 = re[start + 1];
-                var ti = re[start + 3] * s4;
-                re[start + 1] = r1;
-                re[start + 3] = r1;
-                im[start + 1] = ti;
-                im[start + 3] = -ti;
-            }
-            for (var size = 8; size <= fft; size <<= 1)
-            {
-                var half = size >> 1;
-                var step = fft / size;
-                if (half >= 8)
-                {
-                    for (var k = 0; k < half; k += 8)
-                    {
-                        var kv = k * step;
-                        var c = System.Runtime.Intrinsics.Vector256.Create(
-                            cosPtr[kv], cosPtr[kv + step], cosPtr[kv + 2 * step], cosPtr[kv + 3 * step],
-                            cosPtr[kv + 4 * step], cosPtr[kv + 5 * step], cosPtr[kv + 6 * step], cosPtr[kv + 7 * step]);
-                        var s = System.Runtime.Intrinsics.Vector256.Create(
-                            sinPtr[kv], sinPtr[kv + step], sinPtr[kv + 2 * step], sinPtr[kv + 3 * step],
-                            sinPtr[kv + 4 * step], sinPtr[kv + 5 * step], sinPtr[kv + 6 * step], sinPtr[kv + 7 * step]);
-                        for (var start = 0; start < fft; start += size)
-                        {
-                            var a = start + k;
-                            var b = a + half;
-                            var rb = System.Runtime.Intrinsics.X86.Avx.LoadVector256(re + b);
-                            var ib = System.Runtime.Intrinsics.X86.Avx.LoadVector256(im + b);
-                            var ra = System.Runtime.Intrinsics.X86.Avx.LoadVector256(re + a);
-                            var ia = System.Runtime.Intrinsics.X86.Avx.LoadVector256(im + a);
-                            var tr = System.Runtime.Intrinsics.X86.Fma.MultiplySubtract(rb, c, System.Runtime.Intrinsics.X86.Avx.Multiply(ib, s));
-                            var ti = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(rb, s, System.Runtime.Intrinsics.X86.Avx.Multiply(ib, c));
-                            System.Runtime.Intrinsics.X86.Avx.Store(re + b, System.Runtime.Intrinsics.X86.Avx.Subtract(ra, tr));
-                            System.Runtime.Intrinsics.X86.Avx.Store(im + b, System.Runtime.Intrinsics.X86.Avx.Subtract(ia, ti));
-                            System.Runtime.Intrinsics.X86.Avx.Store(re + a, System.Runtime.Intrinsics.X86.Avx.Add(ra, tr));
-                            System.Runtime.Intrinsics.X86.Avx.Store(im + a, System.Runtime.Intrinsics.X86.Avx.Add(ia, ti));
-                        }
-                    }
-                }
-                else
-                {
-                    for (var start = 0; start < fft; start += size)
-                        for (var k = 0; k < half; k++)
-                        {
-                            var c = cosPtr[k * step];
-                            var s = sinPtr[k * step];
-                            var a = start + k;
-                            var b = a + half;
-                            var tr = re[b] * c - im[b] * s;
-                            var ti = re[b] * s + im[b] * c;
-                            re[b] = re[a] - tr;
-                            im[b] = im[a] - ti;
-                            re[a] += tr;
-                            im[a] += ti;
-                        }
-                }
-            }
+            TransformReal(f, re, im, Simd.UseAvx);
             return;
         }
 #endif
@@ -234,4 +161,85 @@ internal unsafe struct FeatureJob
                 }
         }
     }
+
+#if NEEDLE_SIMD
+    internal static void TransformReal(Frontend* f, float* re, float* im, bool useAvx)
+    {
+        var fft = f->Fft;
+        for (var i = 0; i < fft; i += 2)
+        {
+            var ar = re[i];
+            var br = re[i + 1];
+            re[i] = ar + br;
+            re[i + 1] = ar - br;
+        }
+        var cosPtr = f->Cosines;
+        var sinPtr = f->Sines;
+        var s4 = sinPtr[fft >> 2];
+        for (var start = 0; start < fft; start += 4)
+        {
+            var r0 = re[start];
+            var r2 = re[start + 2];
+            re[start] = r0 + r2;
+            re[start + 2] = r0 - r2;
+            var r1 = re[start + 1];
+            var ti = re[start + 3] * s4;
+            re[start + 1] = r1;
+            re[start + 3] = r1;
+            im[start + 1] = ti;
+            im[start + 3] = -ti;
+        }
+        for (var size = 8; size <= fft; size <<= 1)
+        {
+            var half = size >> 1;
+            var step = fft / size;
+            var fused = half >= 8;
+            if (useAvx && fused)
+            {
+                for (var k = 0; k < half; k += 8)
+                {
+                    var kv = k * step;
+                    var c = System.Runtime.Intrinsics.Vector256.Create(
+                        cosPtr[kv], cosPtr[kv + step], cosPtr[kv + 2 * step], cosPtr[kv + 3 * step],
+                        cosPtr[kv + 4 * step], cosPtr[kv + 5 * step], cosPtr[kv + 6 * step], cosPtr[kv + 7 * step]);
+                    var s = System.Runtime.Intrinsics.Vector256.Create(
+                        sinPtr[kv], sinPtr[kv + step], sinPtr[kv + 2 * step], sinPtr[kv + 3 * step],
+                        sinPtr[kv + 4 * step], sinPtr[kv + 5 * step], sinPtr[kv + 6 * step], sinPtr[kv + 7 * step]);
+                    for (var start = 0; start < fft; start += size)
+                    {
+                        var a = start + k;
+                        var b = a + half;
+                        var rb = System.Runtime.Intrinsics.X86.Avx.LoadVector256(re + b);
+                        var ib = System.Runtime.Intrinsics.X86.Avx.LoadVector256(im + b);
+                        var ra = System.Runtime.Intrinsics.X86.Avx.LoadVector256(re + a);
+                        var ia = System.Runtime.Intrinsics.X86.Avx.LoadVector256(im + a);
+                        var tr = System.Runtime.Intrinsics.X86.Fma.MultiplySubtract(rb, c, System.Runtime.Intrinsics.X86.Avx.Multiply(ib, s));
+                        var ti = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(rb, s, System.Runtime.Intrinsics.X86.Avx.Multiply(ib, c));
+                        System.Runtime.Intrinsics.X86.Avx.Store(re + b, System.Runtime.Intrinsics.X86.Avx.Subtract(ra, tr));
+                        System.Runtime.Intrinsics.X86.Avx.Store(im + b, System.Runtime.Intrinsics.X86.Avx.Subtract(ia, ti));
+                        System.Runtime.Intrinsics.X86.Avx.Store(re + a, System.Runtime.Intrinsics.X86.Avx.Add(ra, tr));
+                        System.Runtime.Intrinsics.X86.Avx.Store(im + a, System.Runtime.Intrinsics.X86.Avx.Add(ia, ti));
+                    }
+                }
+            }
+            else
+            {
+                for (var start = 0; start < fft; start += size)
+                    for (var k = 0; k < half; k++)
+                    {
+                        var c = cosPtr[k * step];
+                        var s = sinPtr[k * step];
+                        var a = start + k;
+                        var b = a + half;
+                        var tr = fused ? MathF.FusedMultiplyAdd(re[b], c, -(im[b] * s)) : re[b] * c - im[b] * s;
+                        var ti = fused ? MathF.FusedMultiplyAdd(re[b], s, im[b] * c) : re[b] * s + im[b] * c;
+                        re[b] = re[a] - tr;
+                        im[b] = im[a] - ti;
+                        re[a] += tr;
+                        im[a] += ti;
+                    }
+            }
+        }
+    }
+#endif
 }

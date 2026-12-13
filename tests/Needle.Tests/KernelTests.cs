@@ -7,6 +7,34 @@ namespace Needle.Tests;
 
 public sealed unsafe class KernelTests
 {
+    [Theory]
+    [InlineData(0.9f, 0.2f)]
+    [InlineData(0.2f, 0.7f)]
+    public void ScalarRealFftFusesBothComponentsOfTheFirstFrequencyBin(float sampleOne, float sampleFive)
+    {
+        const int length = 16;
+        var cosines = stackalloc float[length / 2];
+        var sines = stackalloc float[length / 2];
+        for (var k = 0; k < length / 2; k++)
+        {
+            cosines[k] = (float)Math.Cos(2 * Math.PI * k / length);
+            sines[k] = (float)-Math.Sin(2 * Math.PI * k / length);
+        }
+        var front = new Frontend { Fft = length, Cosines = cosines, Sines = sines };
+        var real = stackalloc float[length];
+        var imaginary = stackalloc float[length];
+        new Span<float>(real, length).Clear();
+        new Span<float>(imaginary, length).Clear();
+        const int bitReversedOne = 0b1000, bitReversedFive = 0b1010;
+        real[bitReversedOne] = sampleOne;
+        real[bitReversedFive] = sampleFive;
+
+        FeatureJob.TransformReal(&front, real, imaginary, useAvx: false);
+
+        Assert.Equal(MathF.FusedMultiplyAdd(sampleOne, cosines[1], sampleFive * sines[1]), real[1]);
+        Assert.Equal(MathF.FusedMultiplyAdd(sampleOne, sines[1], -sampleFive * cosines[1]), imaginary[1]);
+    }
+
     [Fact]
     public void HadamardIsOrthonormalAndSelfInverse()
     {
