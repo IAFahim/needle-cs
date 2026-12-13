@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Assemblies;
 
 namespace Needle.Bench
 {
@@ -235,11 +236,10 @@ namespace Needle.Bench
             catch { }
             try
             {
-                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
-                for (int i = 0; i < assemblies.Length; i++)
+                foreach (Assembly assembly in CurrentAssemblies.GetLoadedAssemblies())
                 {
                     Type type = null;
-                    try { type = assemblies[i].GetType(fullName); } catch { }
+                    try { type = assembly.GetType(fullName); } catch { }
                     if (type != null) return type;
                 }
             }
