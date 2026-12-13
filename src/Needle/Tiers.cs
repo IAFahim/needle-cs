@@ -195,7 +195,7 @@ internal static class Tiers
         CpuTier.AvxVnni => cpu.Avx2 && cpu.AvxVnni,
         CpuTier.AvxVnniInt8 => cpu.Avx2 && cpu.AvxVnniInt8,
         CpuTier.Avx512Bw => cpu.Avx2 && cpu.Avx512,
-        CpuTier.Avx512Vnni => cpu.Avx2 && cpu.Avx512 && cpu.Avx512Vnni,
+        CpuTier.Avx512Vnni => cpu.Avx2 && cpu.Avx512Vnni,
         CpuTier.Neon => cpu.AdvSimd,
         CpuTier.NeonDot => cpu.AdvSimd && cpu.Dp,
         _ => false,
