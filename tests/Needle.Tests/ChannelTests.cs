@@ -273,6 +273,41 @@ public sealed class ChannelTests : IDisposable
     public void WorkerStallReportDistinguishesPendingTicketsFromWorkerExit(int worker, int capacity, int total, int remaining, long milliseconds, string expected) =>
         Assert.Equal(expected, WorkerStallReport(worker, 4, capacity, total, remaining, milliseconds));
 
+    static unsafe string WithRequestRingSample(string report, NeedleChannel channel)
+    {
+        var requests = channel.requests;
+        if (requests->Mask != 1) return report;
+        var first = ReadTwoCellRequestRing(requests);
+        Thread.MemoryBarrier();
+        var second = ReadTwoCellRequestRing(requests);
+        var reads = first == second ? "equal" : "changed";
+        return $"{report}; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first={first}, second={second}, reads={reads}";
+    }
+
+    static unsafe (long, long, long, long) ReadTwoCellRequestRing(RingOps.Header* requests)
+    {
+        var cells = RingOps.Cells<ChannelRequest>(requests);
+        return (Volatile.Read(ref requests->Cursors.Enqueue), Volatile.Read(ref requests->Cursors.Dequeue),
+            Volatile.Read(ref cells[0].Sequence), Volatile.Read(ref cells[1].Sequence));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void TimeoutReceiptSamplesBothSequencesOnlyForTwoCellRequestRings(int requestedCapacity)
+    {
+        using var storage = new DisposableChannel(NeedleChannel.Allocate(requestedCapacity, requestedCapacity));
+        var sample = storage.Channel;
+        Assert.True(sample.TrySubmitQuery("A"u8, out _));
+        Assert.True(sample.TrySubmitQuery("B"u8, out _));
+        var report = WorkerStallReport(0, 4, requestedCapacity, 32_768, 32_768, 60_000);
+        var expected = requestedCapacity <= 2
+            ? report + "; request ring cells=2 (enqueue,dequeue,sequence0,sequence1): first=(2, 0, 1, 2), second=(2, 0, 1, 2), reads=equal"
+            : report;
+        Assert.Equal(expected, WithRequestRingSample(report, sample));
+    }
+
     [Theory]
     [InlineData(256, 262_144)]
     [InlineData(1, 8_192)]
@@ -383,11 +418,14 @@ public sealed class ChannelTests : IDisposable
                     }
                     var stalledFor = now - lastProgress;
                     if (stalledFor >= stallMilliseconds)
-                        Fail(WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor));
+                    {
+                        var report = WorkerStallReport(worker, consumers, capacity, total, lastRemaining, stalledFor);
+                        Fail(WithRequestRingSample(report, stress));
+                    }
                 }
             }
 
-            Assert.Null(Volatile.Read(ref failure));
+            if (Volatile.Read(ref failure) is { } message) Assert.Fail(message);
             Assert.Equal(0, Volatile.Read(ref remaining));
             for (var index = 0; index < total; index++)
                 Assert.Equal((long)submittedTickets[index] + 1, claimedTickets[index]);
