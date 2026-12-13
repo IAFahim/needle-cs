@@ -1,11 +1,11 @@
 using System;
-using System.IO;
 using System.Reflection;
 using Needle;
 using NUnit.Framework;
 using Unity.Burst;
 using Unity.Burst.Intrinsics;
 using UnityEngine;
+using UnityEngine.Assemblies;
 
 namespace Needle.BurstKernels.Tests
 {
@@ -189,56 +189,33 @@ namespace Needle.BurstKernels.Tests
             }
         }
 
-        static unsafe class Net10Oracle
+        static BurstKernelInstaller.SoftmaxFn FindNet10Softmax()
         {
-            static MethodInfo softmax;
-            static bool primed;
-            public static bool TryPrime()
+            foreach (Assembly assembly in CurrentAssemblies.GetLoadedAssemblies())
             {
-                if (primed) return softmax != null;
-                primed = true;
-                try
-                {
-                    string self = typeof(Kernels).Assembly.Location;
-                    string candidate = Path.GetFullPath(Path.Combine(
-                        Path.GetDirectoryName(self), "..", "net10.0", "Needle.Inference.dll"));
-                    if (!File.Exists(candidate))
-                    {
-                        string pkg = Path.GetFullPath(Path.Combine(
-                            Application.dataPath, "..", "Packages", "com.needle.inference",
-                            "Runtime", "Plugins", "net10.0", "Needle.Inference.dll"));
-                        if (File.Exists(pkg)) candidate = pkg;
-                    }
-                    if (!File.Exists(candidate)) return false;
-                    Assembly net10 = Assembly.LoadFile(candidate);
-                    Type ops = net10.GetType("Needle.Ops");
-                    if (ops == null) return false;
-                    softmax = ops.GetMethod("Softmax",
-                        BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public,
-                        null, new Type[] { typeof(float*), typeof(int) }, null);
-                    return softmax != null;
-                }
-                catch (Exception e)
-                {
-                    Debug.Log("[needle] H7 net10 oracle unavailable: " + e.GetType().Name);
-                    softmax = null;
-                    return false;
-                }
+                if (!string.Equals(assembly.GetName().Name, "Needle.Inference.Net10", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                MethodInfo softmax = assembly.GetType("Needle.Ops")?.GetMethod("Softmax",
+                    BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public,
+                    null, new Type[] { typeof(float*), typeof(int) }, null);
+                Assert.IsNotNull(softmax, "Needle.Inference.Net10 must provide Needle.Ops.Softmax.");
+                return (BurstKernelInstaller.SoftmaxFn)softmax.CreateDelegate(typeof(BurstKernelInstaller.SoftmaxFn));
             }
-            public static void Run(float[] s)
-            {
-                fixed (float* p = s)
-                {
-                    object boxed = Pointer.Box(p, typeof(float*));
-                    softmax.Invoke(null, new object[] { boxed, s.Length });
-                }
-            }
+
+            return null;
         }
 
-        static void OracleSoftmax(float[] s, bool useNet10)
+        static void RunSoftmax(float[] values, BurstKernelInstaller.SoftmaxFn softmax)
         {
-            if (useNet10) Net10Oracle.Run(s);
-            else ReferenceSoftmax(s);
+            fixed (float* source = values)
+                softmax(source, values.Length);
+        }
+
+        static void OracleSoftmax(float[] values, BurstKernelInstaller.SoftmaxFn net10Softmax)
+        {
+            if (net10Softmax == null) ReferenceSoftmax(values);
+            else RunSoftmax(values, net10Softmax);
         }
 
         static void Accumulate(float[] a, float[] b, ref float worst, ref int exact, ref int total)
@@ -258,8 +235,9 @@ namespace Needle.BurstKernels.Tests
             int lane = BurstKernels.BurstKernelInstaller.CompiledLane();
             Debug.Log("[needle] H7-softmax lane=" + lane + " (2=x86-avx2-fma,1=arm-neon,0=scalar)");
             Assert.AreNotEqual(0, lane, "H7 probe must exercise a compiled vector lane; a scalar run proves nothing about reduction order.");
-            bool useNet10 = Net10Oracle.TryPrime();
-            Debug.Log("[needle] H7-softmax oracle=" + (useNet10 ? "net10-Ops.Softmax" : "scalar-sequential"));
+            var net10Softmax = FindNet10Softmax();
+            Debug.Log("[needle] H7-softmax oracle=" + (net10Softmax != null ? "net10-Ops.Softmax" : "scalar-sequential"));
+            var burstSoftmax = BurstCompiler.CompileFunctionPointer<BurstKernelInstaller.SoftmaxFn>(BurstSoftmax.Invoke).Invoke;
             XorShift64 rng = new XorShift64(0xB17);
             float worst = 0f;
             int exact = 0;
@@ -271,8 +249,8 @@ namespace Needle.BurstKernels.Tests
                     float[] a = new float[n];
                     float[] b = new float[n];
                     for (int i = 0; i < n; i++) a[i] = b[i] = rng.NextFloat(6f);
-                    OracleSoftmax(a, useNet10);
-                    RunThroughTable(b);
+                    OracleSoftmax(a, net10Softmax);
+                    RunSoftmax(b, burstSoftmax);
                     Accumulate(a, b, ref worst, ref exact, ref total);
                     Assert.GreaterOrEqual(Cosine(a, b), 0.99995, "parity at n=" + n);
                 }
@@ -282,8 +260,8 @@ namespace Needle.BurstKernels.Tests
                 float[] a = new float[n];
                 float[] b = new float[n];
                 for (int i = 0; i < n; i++) a[i] = b[i] = rng.NextFloat(1f);
-                OracleSoftmax(a, useNet10);
-                RunThroughTable(b);
+                OracleSoftmax(a, net10Softmax);
+                RunSoftmax(b, burstSoftmax);
                 Accumulate(a, b, ref worst, ref exact, ref total);
                 Assert.GreaterOrEqual(Cosine(a, b), 0.99995, "parity moderate-span n=" + n);
                 for (int i = 0; i < n; i++)
@@ -291,8 +269,8 @@ namespace Needle.BurstKernels.Tests
                     float v = (i % 2 == 0 ? 20f : -20f) + rng.NextFloat(1f);
                     a[i] = b[i] = v;
                 }
-                OracleSoftmax(a, useNet10);
-                RunThroughTable(b);
+                OracleSoftmax(a, net10Softmax);
+                RunSoftmax(b, burstSoftmax);
                 Accumulate(a, b, ref worst, ref exact, ref total);
                 Assert.GreaterOrEqual(Cosine(a, b), 0.99995, "parity alternating n=" + n);
                 for (int i = 0; i < n; i++)
@@ -300,8 +278,8 @@ namespace Needle.BurstKernels.Tests
                     float v = (i % 3 == 0) ? 0f : -87f + (i % 5);
                     a[i] = b[i] = v;
                 }
-                OracleSoftmax(a, useNet10);
-                RunThroughTable(b);
+                OracleSoftmax(a, net10Softmax);
+                RunSoftmax(b, burstSoftmax);
                 Accumulate(a, b, ref worst, ref exact, ref total);
                 Assert.GreaterOrEqual(Cosine(a, b), 0.99995, "parity denormal-edge n=" + n);
             }

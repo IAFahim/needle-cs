@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using System.Text;
 using UnityEngine;
+using UnityEngine.Assemblies;
 
 namespace Needle.Probe
 {
@@ -217,12 +218,11 @@ namespace Needle.Probe
             catch { }
             try
             {
-                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
-                for (int i = 0; i < assemblies.Length; i++)
+                foreach (Assembly assembly in CurrentAssemblies.GetLoadedAssemblies())
                 {
                     try
                     {
-                        Type type = assemblies[i].GetType(fullName);
+                        Type type = assembly.GetType(fullName);
                         if (type != null) return type;
                     }
                     catch { }
