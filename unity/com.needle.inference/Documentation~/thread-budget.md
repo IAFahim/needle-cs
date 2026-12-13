@@ -5,6 +5,10 @@ on `NeedleHost`/Whistle worker threads with `ThreadPolicy.Game` and pick the
 thread count automatically. The Inspector `Threads` field overrides it
 (`0` = automatic, `1`–`4` = forced).
 
+Call `NeedleHost.Start` or `StartTyped` during scene or level loading. Startup
+opens the model, prepares the session, and exercises the channel wake on the
+calling thread before the worker starts.
+
 ## Defaults
 
 | Setting | Value | Why |

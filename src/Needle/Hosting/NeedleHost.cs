@@ -23,7 +23,7 @@ public sealed unsafe class NeedleHost : IDisposable
     internal const int MaxBatchCeiling = 16;
     const int LaneBytes = ChannelLimits.CallsCapacity + 2 * ChannelLimits.TextCapacity;
 
-    readonly object gate = new();
+    readonly AutoResetEvent wake = new(false);
     ThreadPolicy policy;
     Model? model;
     NeedleSession? session;
@@ -92,6 +92,7 @@ public sealed unsafe class NeedleHost : IDisposable
             channel.SetSleeping(1);
             channel.Wake();
             channel.SetSleeping(0);
+            wake.WaitOne(0);
             worker = new Thread(Loop) { IsBackground = true, Name = "needle-host" };
             worker.Start();
             return channel;
@@ -110,10 +111,11 @@ public sealed unsafe class NeedleHost : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         Volatile.Write(ref stopping, 1);
-        Pulse();
+        wake.Set();
         worker?.Join();
         ReleaseNative();
         if (self.IsAllocated) self.Free();
+        wake.Dispose();
     }
 
     bool TryProcessBatch()
@@ -297,22 +299,23 @@ public sealed unsafe class NeedleHost : IDisposable
 
     void Park()
     {
-        lock (gate)
+        channel.SetSleeping(1);
+        while (Volatile.Read(ref stopping) == 0 && !channel.HasPendingRequest)
+            wake.WaitOne();
+        channel.SetSleeping(0);
+    }
+
+    static void WakeTrampoline(void* state)
+    {
+        var host = (NeedleHost)GCHandle.FromIntPtr((nint)state).Target!;
+        try
         {
-            channel.SetSleeping(1);
-            while (Volatile.Read(ref stopping) == 0 && !channel.HasPendingRequest)
-                Monitor.Wait(gate);
-            channel.SetSleeping(0);
+            host.wake.Set();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
-
-    void Pulse()
-    {
-        lock (gate) Monitor.PulseAll(gate);
-    }
-
-    static void WakeTrampoline(void* state) =>
-        ((NeedleHost)GCHandle.FromIntPtr((nint)state).Target!).Pulse();
 
     void ReleaseNative()
     {
