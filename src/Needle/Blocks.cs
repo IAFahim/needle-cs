@@ -1045,8 +1045,18 @@ internal static unsafe class HadamardMlp
         TeamShard(rows / TileRows, member, members, out var r0, out var r1);
         KronSlice(front, inputRows, w->W1A, w->W1B, rows, cols, r0, r1, back1, tileScratch);
         Pool.Barrier(barrier);
-        PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, front, 0, width);
-        KronSlice(front, rows, w->W2A, w->W2B, rows, cols, r0, r1, back2, tileScratch);
+        var activation = front;
+#if NEEDLE_SIMD
+        if (Simd.Wide && members == 4 && rows == 32 && cols == 32)
+        {
+            activation = back3;
+            PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, activation, r0 * cols, r1 * cols);
+            Pool.Barrier(barrier);
+        }
+        else
+#endif
+            PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, front, 0, width);
+        KronSlice(activation, rows, w->W2A, w->W2B, rows, cols, r0, r1, back2, tileScratch);
         Pool.Barrier(barrier);
         PermuteScaleRange(b->PermB, back2, w->D3, front, 0, width);
         TeamShard(OutputRows(dim, rows, cols) / TileRows, member, members, out var o0, out var o1);
