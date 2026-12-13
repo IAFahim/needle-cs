@@ -2,6 +2,7 @@
     "name": "Needle.Kernels.Burst.Tests",
     "rootNamespace": "Needle.BurstKernels",
     "references": [
+        "Unity.Burst",
         "Needle.Kernels.Burst",
         "Needle.Unity",
         "UnityEngine.TestRunner",
