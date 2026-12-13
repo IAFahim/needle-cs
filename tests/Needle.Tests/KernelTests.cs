@@ -232,8 +232,44 @@ public sealed unsafe class AttentionTileTests
     {
         public WideAttentionTheoryAttribute()
         {
-            if (!Simd.Wide) Skip = "The four-head ValuesFloat path requires an enabled AVX-512 backend.";
+            if (!Simd.Wide) Skip = "Wide attention needs an enabled AVX-512 backend.";
         }
+    }
+
+    [WideAttentionTheory]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(80)]
+    [InlineData(83)]
+    [InlineData(1025)]
+    public void WideWeightedSoftmaxMatchesUnscaledSumsAndScaledScores(int count)
+    {
+        const int first = 3, stride = 2;
+        var scales = stackalloc float[(first + count) * stride];
+        var stock = stackalloc float[Attention.ScoreFloats(count)];
+        var fused = stackalloc float[Attention.ScoreFloats(count)];
+        var random = new Random(41 + count);
+        for (var i = 0; i < (first + count) * stride; i++)
+            scales[i] = 0.003f * (1 + random.Next(100));
+        FillWithGuard(fused, Attention.ScoreFloats(count), Avx2GuardBits);
+        for (var i = 0; i < count * 8; i++)
+            stock[i] = fused[i] = i % 23 == 0 ? -110f : (float)(random.NextDouble() * 10 - 5);
+        var tile = new AttentionTile { Heads = 6, First = first, Count = count, ScaleStride = stride, ValueScales = scales + 1, Scores = fused };
+        var expected = Attention.ExponentiateAcrossPositions(stock, count, out var peak);
+        var actual = Attention.ExponentiateWeighted(tile, out var newPeak);
+        for (var lane = 0; lane < 8; lane++)
+        {
+            Assert.Equal(BitConverter.SingleToInt32Bits(peak[lane]), BitConverter.SingleToInt32Bits(newPeak[lane]));
+            Assert.Equal(BitConverter.SingleToInt32Bits(expected[lane]), BitConverter.SingleToInt32Bits(actual[lane]));
+        }
+        for (var i = 0; i < count * 8; i++)
+        {
+            var scaled = stock[i] * scales[(first + i / 8) * stride + 1];
+            Assert.Equal(BitConverter.SingleToInt32Bits(scaled), BitConverter.SingleToInt32Bits(fused[i]));
+        }
+        AssertGuardKept("ExponentiateWeighted", fused, Avx2GuardBits, count * 8, Attention.ScoreFloats(count));
     }
 
     [WideAttentionTheory]
