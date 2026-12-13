@@ -29,23 +29,44 @@ namespace Needle.BurstKernels.Tests
                 new byte[] { (byte)converted.SInt0, (byte)converted.SInt1, (byte)converted.SInt2, (byte)converted.SInt3 });
         }
 
-        [Test]
-        public void FourBitPreparationTransformsAnImpulseIntoEveryCoefficient()
+        [TestCase(0)]
+        [TestCase(4)]
+        public void NeonHadamardTransformsAnImpulseIntoEveryCoefficient(int impulseIndex)
         {
             const int columns = 128;
             float* source = stackalloc float[columns];
             new Span<float>(source, columns).Clear();
-            source[0] = 1;
+            source[impulseIndex] = 1f;
+            float* rotated = stackalloc float[columns];
+
+            BurstPrepare.HadamardNeon(source, rotated);
+
+            float magnitude = 1f / MathF.Sqrt(columns);
+            for (int i = 0; i < columns; i++)
+            {
+                float expected = (i & impulseIndex) == 0 ? magnitude : -magnitude;
+                Assert.AreEqual(expected, rotated[i], "coefficient " + i);
+            }
+        }
+
+        [TestCase(2)]
+        [TestCase(4)]
+        public void PreparationTransformsAnImpulseIntoEveryCoefficient(int projectionBits)
+        {
+            const int columns = 128;
+            float* source = stackalloc float[columns];
+            new Span<float>(source, columns).Clear();
+            source[0] = 5f;
             sbyte* values = stackalloc sbyte[columns];
             float scale = 0, offset = 0;
             var activations = new BurstActivations
             {
                 Values = values, Scales = &scale, Offsets = &offset, Cols = columns,
-                Groups = 1, Stride = 8, FourBitModel = true
+                Groups = 1, Stride = 8, FourBitModel = projectionBits == 4
             };
 
             var prepare = BurstCompiler.CompileFunctionPointer<BurstPrepare.PrepareFn>(BurstPrepare.InvokePrepare);
-            prepare.Invoke(source, 1, columns, 4, &activations);
+            prepare.Invoke(source, 1, columns, projectionBits, &activations);
 
             for (int i = 0; i < columns; i++) Assert.AreEqual(127, values[i], "coefficient " + i);
             Assert.AreEqual(127 * columns * 63, offset);

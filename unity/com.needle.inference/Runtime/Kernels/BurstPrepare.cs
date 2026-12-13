@@ -339,27 +339,41 @@ namespace Needle.BurstKernels
             destination[3] = (o0 - o1) * scale;
         }
 
-        static void HadamardNeon(float* source, float* p, bool fourBitModel)
+        internal static void HadamardNeon(float* source, float* p)
         {
-            if (!Arm.Neon.IsNeonSupported) return;
             if (source != p)
-                for (int i = 0; i < GroupSize; i += 4)
-                    Arm.Neon.vst1q_f32(p + i, Arm.Neon.vld1q_f32(source + i));
-            int lastVectorStride = fourBitModel ? 4 : 8;
-            for (int stride = 64; stride >= lastVectorStride; stride >>= 1)
+            {
+                if (Arm.Neon.IsNeonSupported)
+                    for (int i = 0; i < GroupSize; i += 4)
+                        Arm.Neon.vst1q_f32(p + i, Arm.Neon.vld1q_f32(source + i));
+                else
+                    for (int i = 0; i < GroupSize; i++)
+                        p[i] = source[i];
+            }
+            for (int stride = 64; stride >= 4; stride >>= 1)
                 for (int block = 0; block < GroupSize; block += stride * 2)
                     for (int i = block; i < block + stride; i += 4)
                     {
-                        v128 a = Arm.Neon.vld1q_f32(p + i);
-                        v128 b = Arm.Neon.vld1q_f32(p + i + stride);
-                        Arm.Neon.vst1q_f32(p + i, Arm.Neon.vaddq_f32(a, b));
-                        Arm.Neon.vst1q_f32(p + i + stride, Arm.Neon.vsubq_f32(a, b));
+                        if (Arm.Neon.IsNeonSupported)
+                        {
+                            v128 a = Arm.Neon.vld1q_f32(p + i);
+                            v128 b = Arm.Neon.vld1q_f32(p + i + stride);
+                            Arm.Neon.vst1q_f32(p + i, Arm.Neon.vaddq_f32(a, b));
+                            Arm.Neon.vst1q_f32(p + i + stride, Arm.Neon.vsubq_f32(a, b));
+                        }
+                        else
+                        {
+                            for (int lane = i; lane < i + 4; lane++)
+                            {
+                                float a = p[lane];
+                                float b = p[lane + stride];
+                                p[lane] = a + b;
+                                p[lane + stride] = a - b;
+                            }
+                        }
                     }
-            for (int i = 0; i < GroupSize; i += 8)
-            {
+            for (int i = 0; i < GroupSize; i += 4)
                 Butterfly4Neon(p[i], p[i + 1], p[i + 2], p[i + 3], HadamardScale, p + i);
-                Butterfly4Neon(p[i + 4], p[i + 5], p[i + 6], p[i + 7], HadamardScale, p + i + 4);
-            }
         }
 
         static v128 Table64Neon(v128 t0, v128 t1, v128 t2, v128 t3, byte* index)
@@ -425,7 +439,7 @@ namespace Needle.BurstKernels
                 for (int g = 0; g < a->Groups; g++)
                 {
                     int slot = t * a->Stride + g;
-                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated, a->FourBitModel);
+                    HadamardNeon(x + (long)t * cols + g * GroupSize, rotated);
                     a->Scales[slot] = QuantizeInt8Neon(rotated, GroupSize, quantized, a->FourBitModel);
                     int sum = PlanesNeon(quantized, bits, a->Values + ((long)t * a->Groups + g) * GroupSize);
                     a->Offsets[slot] = CodebookBias * (float)sum;
