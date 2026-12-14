@@ -171,9 +171,7 @@ internal static unsafe class Attention
     {
         var inverse = stackalloc float[Lanes];
         ScoresVnni(tile);
-        Normalizers(tile, inverse);
-        CaptureProbabilities(tile, inverse);
-        ValuesFloat(tile, inverse);
+        FinishGroup(tile, inverse);
     }
 
     [SkipLocalsInit]
@@ -181,14 +179,26 @@ internal static unsafe class Attention
     {
         var inverse = stackalloc float[Lanes];
         ScoresAvx2(tile);
-        Normalizers(tile, inverse);
+        FinishGroup(tile, inverse);
+    }
+
+    static void FinishGroup(in AttentionTile tile, float* inverse)
+    {
+        if (tile.Heads == MaxTileHeads && tile.Probabilities == null && Simd.Wide && tile.Count >= 4)
+        {
+            var total = ExponentiateWeighted(tile, out var top);
+            StoreNormalizers(tile, inverse, total, top);
+            AccumulateFloatSixWide(tile, inverse);
+            return;
+        }
+        var sum = ExponentiateAcrossPositions(tile.Scores, tile.Count, out var peak);
+        StoreNormalizers(tile, inverse, sum, peak);
         CaptureProbabilities(tile, inverse);
         ValuesFloat(tile, inverse);
     }
 
-    static void Normalizers(in AttentionTile tile, float* inverse)
+    static void StoreNormalizers(in AttentionTile tile, float* inverse, Vector256<float> sum, Vector256<float> peak)
     {
-        var sum = ExponentiateAcrossPositions(tile.Scores, tile.Count, out var peak);
         if (tile.Peaks == null)
         {
             Avx.Store(inverse, Avx.Divide(Vector256.Create(1f), sum));
@@ -360,7 +370,7 @@ internal static unsafe class Attention
     static Vector256<float> Score(Vector256<int> dot, float keyScale, Vector256<float> scale) =>
         Avx.Multiply(Avx.Multiply(Avx.ConvertToVector256Single(dot), Vector256.Create(keyScale)), scale);
 
-    public static Vector256<float> ExponentiateAcrossPositions(float* scores, int count, out Vector256<float> peak)
+    static Vector256<float> PeakAcrossPositions(float* scores, int count)
     {
         var peak0 = Vector256.Create(float.NegativeInfinity);
         var peak1 = peak0;
@@ -375,8 +385,67 @@ internal static unsafe class Attention
             peak3 = Avx.Max(peak3, Avx.LoadVector256(scores + (s + 3) * Lanes));
         }
         for (; s < count; s++) peak0 = Avx.Max(peak0, Avx.LoadVector256(scores + s * Lanes));
-        peak = Avx.Max(Avx.Max(peak0, peak1), Avx.Max(peak2, peak3));
+        return Avx.Max(Avx.Max(peak0, peak1), Avx.Max(peak2, peak3));
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector512<float> ExpPair(Vector512<float> x)
+    {
+        x = Avx512F.Min(Avx512F.Max(x, Vector512.Create(-87.3f)), Vector512.Create(88.7f));
+        var n = Avx512F.RoundScale(Avx512F.Multiply(x, Vector512.Create(1.44269504f)), 8);
+        var r = Avx512F.FusedMultiplyAddNegated(n, Vector512.Create(0.693359375f), x);
+        r = Avx512F.FusedMultiplyAddNegated(n, Vector512.Create(-2.12194440e-4f), r);
+        var p = Vector512.Create(1.9875691500e-4f);
+        p = Avx512F.FusedMultiplyAdd(p, r, Vector512.Create(1.3981999507e-3f));
+        p = Avx512F.FusedMultiplyAdd(p, r, Vector512.Create(8.3334519073e-3f));
+        p = Avx512F.FusedMultiplyAdd(p, r, Vector512.Create(4.1665795894e-2f));
+        p = Avx512F.FusedMultiplyAdd(p, r, Vector512.Create(1.6666665459e-1f));
+        p = Avx512F.FusedMultiplyAdd(p, r, Vector512.Create(5.0000001201e-1f));
+        var y = Avx512F.FusedMultiplyAdd(p, Avx512F.Multiply(r, r), Avx512F.Add(r, Vector512.Create(1f)));
+        var scale = Avx512F.ShiftLeftLogical(Avx512F.Add(Avx512F.ConvertToVector512Int32(n), Vector512.Create(127)), 23).AsSingle();
+        return Avx512F.Multiply(y, scale);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector512<float> ScalePair(float* values, int stride) =>
+        Vector512.Create(Vector256.Create(*values), Vector256.Create(values[stride]));
+
+    internal static Vector256<float> ExponentiateWeighted(in AttentionTile tile, out Vector256<float> peak)
+    {
+        var scores = tile.Scores;
+        var count = tile.Count;
+        var stride = tile.ScaleStride;
+        var scales = tile.ValueScales + (long)tile.First * stride;
+        peak = PeakAcrossPositions(scores, count);
+        var max = Vector512.Create(peak, peak);
+        var sum01 = Vector512<float>.Zero;
+        var sum23 = sum01;
+        var s = 0;
+        for (; s + 4 <= count; s += 4)
+        {
+            var row = scores + s * Lanes;
+            var scale = scales + (long)s * stride;
+            var a = ExpPair(Avx512F.Subtract(Avx512F.LoadVector512(row), max));
+            var b = ExpPair(Avx512F.Subtract(Avx512F.LoadVector512(row + 2 * Lanes), max));
+            sum01 = Avx512F.Add(sum01, a);
+            sum23 = Avx512F.Add(sum23, b);
+            Avx512F.Store(row, Avx512F.Multiply(a, ScalePair(scale, stride)));
+            Avx512F.Store(row + 2 * Lanes, Avx512F.Multiply(b, ScalePair(scale + 2 * stride, stride)));
+        }
+        var sum0 = sum01.GetLower();
+        for (; s < count; s++)
+        {
+            var e = Ops.Exp(Avx.Subtract(Avx.LoadVector256(scores + s * Lanes), peak));
+            Avx.Store(scores + s * Lanes, Avx.Multiply(e, Vector256.Create(scales[(long)s * stride])));
+            sum0 = Avx.Add(sum0, e);
+        }
+        return Avx.Add(Avx.Add(sum0, sum01.GetUpper()), Avx.Add(sum23.GetLower(), sum23.GetUpper()));
+    }
+
+    public static Vector256<float> ExponentiateAcrossPositions(float* scores, int count, out Vector256<float> peak)
+    {
+        peak = PeakAcrossPositions(scores, count);
+        int s;
         var sum0 = Vector256<float>.Zero;
         var sum1 = sum0;
         var sum2 = sum0;
@@ -1045,8 +1114,18 @@ internal static unsafe class HadamardMlp
         TeamShard(rows / TileRows, member, members, out var r0, out var r1);
         KronSlice(front, inputRows, w->W1A, w->W1B, rows, cols, r0, r1, back1, tileScratch);
         Pool.Barrier(barrier);
-        PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, front, 0, width);
-        KronSlice(front, rows, w->W2A, w->W2B, rows, cols, r0, r1, back2, tileScratch);
+        var activation = front;
+#if NEEDLE_SIMD
+        if (Simd.Wide && members == 4 && rows == 32 && cols == 32)
+        {
+            activation = back3;
+            PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, activation, r0 * cols, r1 * cols);
+            Pool.Barrier(barrier);
+        }
+        else
+#endif
+            PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, front, 0, width);
+        KronSlice(activation, rows, w->W2A, w->W2B, rows, cols, r0, r1, back2, tileScratch);
         Pool.Barrier(barrier);
         PermuteScaleRange(b->PermB, back2, w->D3, front, 0, width);
         TeamShard(OutputRows(dim, rows, cols) / TileRows, member, members, out var o0, out var o1);
