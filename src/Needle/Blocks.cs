@@ -1097,7 +1097,7 @@ internal static unsafe class HadamardMlp
 
     public static int TeamBackFloats(int width) => 3 * ((width + 15) & ~15);
 
-    public static void ApplyTeam(MlpBatch* b, float* residual, float* output, float* scratch, float* back, float* tileScratch, TeamBarrier* barrier, int member, int members, float* sharedScratch)
+    public static void ApplyTeam(MlpBatch* b, float* residual, float* output, float* scratch, float* back, float* tileScratch, TeamBarrier* barrier, int member, int members, float* sharedScratch = null)
     {
         var w = b->Weights;
         var dim = b->Dim;
