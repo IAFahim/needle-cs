@@ -285,13 +285,17 @@ internal static unsafe class Attention
     public static void ScoresAvx2(in AttentionTile tile)
     {
         var queries = stackalloc int[QkDim / 2 * Lanes];
-        for (var j = 0; j < QkDim / 2; j++)
-            for (var h = 0; h < Lanes; h++)
-            {
-                if (h >= tile.Heads) { queries[j * Lanes + h] = 0; continue; }
-                var q = tile.Queries + h * QkDim + 2 * j;
-                queries[j * Lanes + h] = (int)(ushort)(short)q[0] | q[1] << 16;
-            }
+        if (tile.Heads == MaxTileHeads) PackQueriesAvx2(tile.Queries, queries);
+        else
+        {
+            for (var j = 0; j < QkDim / 2; j++)
+                for (var h = 0; h < Lanes; h++)
+                {
+                    if (h >= tile.Heads) { queries[j * Lanes + h] = 0; continue; }
+                    var q = tile.Queries + h * QkDim + 2 * j;
+                    queries[j * Lanes + h] = (int)(ushort)(short)q[0] | q[1] << 16;
+                }
+        }
         var converted = stackalloc short[PositionBlock * QkDim];
         var scale = ScaleVector(tile);
         var count = tile.Count;
@@ -329,6 +333,42 @@ internal static unsafe class Attention
             Avx.Store(scores + (s + 1) * Lanes, Score(sum1, keyScales[(long)Math.Min(s + 1, last) * scaleStride], scale));
             Avx.Store(scores + (s + 2) * Lanes, Score(sum2, keyScales[(long)Math.Min(s + 2, last) * scaleStride], scale));
             Avx.Store(scores + (s + 3) * Lanes, Score(sum3, keyScales[(long)Math.Min(s + 3, last) * scaleStride], scale));
+        }
+    }
+
+    static void PackQueriesAvx2(sbyte* source, int* dst)
+    {
+        for (var j = 0; j < QkDim / 2; j += 8)
+        {
+            var q0 = Avx2.ConvertToVector256Int16(source + 2 * j).AsInt32();
+            var q1 = Avx2.ConvertToVector256Int16(source + 1 * QkDim + 2 * j).AsInt32();
+            var q2 = Avx2.ConvertToVector256Int16(source + 2 * QkDim + 2 * j).AsInt32();
+            var q3 = Avx2.ConvertToVector256Int16(source + 3 * QkDim + 2 * j).AsInt32();
+            var q4 = Avx2.ConvertToVector256Int16(source + 4 * QkDim + 2 * j).AsInt32();
+            var q5 = Avx2.ConvertToVector256Int16(source + 5 * QkDim + 2 * j).AsInt32();
+            var a0 = Avx2.UnpackLow(q0, q1);
+            var a1 = Avx2.UnpackHigh(q0, q1);
+            var a2 = Avx2.UnpackLow(q2, q3);
+            var a3 = Avx2.UnpackHigh(q2, q3);
+            var a4 = Avx2.UnpackLow(q4, q5);
+            var a5 = Avx2.UnpackHigh(q4, q5);
+            var zero = Vector256<long>.Zero;
+            var b0 = Avx2.UnpackLow(a0.AsInt64(), a2.AsInt64()).AsInt32();
+            var c0 = Avx2.UnpackLow(a4.AsInt64(), zero).AsInt32();
+            var b1 = Avx2.UnpackHigh(a0.AsInt64(), a2.AsInt64()).AsInt32();
+            var c1 = Avx2.UnpackHigh(a4.AsInt64(), zero).AsInt32();
+            var b2 = Avx2.UnpackLow(a1.AsInt64(), a3.AsInt64()).AsInt32();
+            var c2 = Avx2.UnpackLow(a5.AsInt64(), zero).AsInt32();
+            var b3 = Avx2.UnpackHigh(a1.AsInt64(), a3.AsInt64()).AsInt32();
+            var c3 = Avx2.UnpackHigh(a5.AsInt64(), zero).AsInt32();
+            Avx.Store(dst + j * Lanes, Avx2.Permute2x128(b0, c0, 0x20));
+            Avx.Store(dst + (j + 1) * Lanes, Avx2.Permute2x128(b1, c1, 0x20));
+            Avx.Store(dst + (j + 2) * Lanes, Avx2.Permute2x128(b2, c2, 0x20));
+            Avx.Store(dst + (j + 3) * Lanes, Avx2.Permute2x128(b3, c3, 0x20));
+            Avx.Store(dst + (j + 4) * Lanes, Avx2.Permute2x128(b0, c0, 0x31));
+            Avx.Store(dst + (j + 5) * Lanes, Avx2.Permute2x128(b1, c1, 0x31));
+            Avx.Store(dst + (j + 6) * Lanes, Avx2.Permute2x128(b2, c2, 0x31));
+            Avx.Store(dst + (j + 7) * Lanes, Avx2.Permute2x128(b3, c3, 0x31));
         }
     }
 
