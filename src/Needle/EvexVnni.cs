@@ -34,6 +34,19 @@ internal static unsafe partial class EvexVnni
         public long Ldy;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ScoreArgs
+    {
+        public sbyte* Queries;
+        public sbyte* Keys;
+        public float* KeyScales;
+        public float* Factors;
+        public float* Scores;
+        public long Count;
+        public long KeyStride;
+        public long ScaleStrideBytes;
+    }
+
     static readonly nint Base = Load();
 
     // CPUID.(EAX=7,ECX=0):ECX[11] is AVX512_VNNI; Avx512F.IsSupported already implies OS zmm state.
@@ -42,6 +55,44 @@ internal static unsafe partial class EvexVnni
         && (X86Base.CpuId(7, 0).Ecx & (1 << 11)) != 0;
 
     internal static bool Ready => Base != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Scores6(ScoreArgs* args) =>
+        ((delegate* unmanaged[SuppressGCTransition]<ScoreArgs*, void>)(Base + Scores6Offset))(args);
+
+    internal static bool CheckScores6()
+    {
+        if (!Ready) return false;
+        const int count = 7, stride = 53;
+        var queries = stackalloc sbyte[6 * 48];
+        var keys = stackalloc sbyte[count * stride];
+        var scales = stackalloc float[count * 2];
+        var factors = stackalloc float[8];
+        var scores = stackalloc float[8 * 8 + 1];
+        for (var i = 0; i < 6 * 48; i++) queries[i] = (sbyte)((i * 73 & 255) - 128);
+        for (var i = 0; i < count * stride; i++) keys[i] = (sbyte)((i * 151 + 131 & 255) - 128);
+        for (var i = 0; i < count; i++) scales[i * 2] = i + 1;
+        for (var h = 0; h < 8; h++) factors[h] = h < 6 ? (h + 1) * 0.125f : 0f;
+        scores[64] = -1f;
+        var args = new ScoreArgs
+        {
+            Queries = queries, Keys = keys, KeyScales = scales, Factors = factors,
+            Scores = scores, Count = count, KeyStride = stride, ScaleStrideBytes = 2 * sizeof(float)
+        };
+        Scores6(&args);
+        for (var i = 0; i < 8; i++)
+        {
+            var row = Math.Min(i, count - 1);
+            for (var h = 0; h < 8; h++)
+            {
+                var dot = 0;
+                if (h < 6)
+                    for (var j = 0; j < 48; j++) dot += queries[h * 48 + j] * keys[row * stride + j];
+                if (scores[i * 8 + h] != dot * scales[row * 2] * factors[h]) return false;
+            }
+        }
+        return scores[64] == -1f;
+    }
 
     // Count four-row blocks of one token (Gemv.Block).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -75,7 +126,7 @@ internal static unsafe partial class EvexVnni
             {
                 // The kernels take their one argument in rax; the first instruction moves it there
                 // from the platform's first argument register (SysV rdi, Win64 rcx).
-                foreach (var offset in new[] { Block2Offset, Block4Offset, Pair2Offset, Pair4Offset, PairTwoTokens2Offset, PairTwoTokens4Offset })
+                foreach (var offset in new[] { Block2Offset, Block4Offset, Pair2Offset, Pair4Offset, PairTwoTokens2Offset, PairTwoTokens4Offset, Scores6Offset })
                 {
                     var p = (byte*)memory + offset;
                     if (p[0] != 0x48 || p[1] != 0x89 || p[2] != 0xF8) return 0;
