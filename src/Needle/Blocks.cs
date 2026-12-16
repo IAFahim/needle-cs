@@ -52,6 +52,8 @@ internal static unsafe class Attention
 
 #if NEEDLE_SIMD
     static readonly bool UseVnni = AvxVnni.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null;
+    internal static readonly bool UseEvexScores = !UseVnni && Tiers.Active == CpuTier.Avx512Vnni && Simd.Wide
+        && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null && EvexVnni.CheckScores6();
 #endif
 
     public static bool CanSplitPositions =>
@@ -80,6 +82,7 @@ internal static unsafe class Attention
             Head(tile.Queries, tile.QueryScales[0], tile.Keys, tile.KeyScales, tile.Values, tile.ValueScales,
                 tile.KeyStride, tile.ValueStride, tile.ScaleStride, tile.First, tile.First + tile.Count - 1, tile.Scores, tile.Output, tile.Probabilities);
         else if (UseVnni) GroupVnni(tile);
+        else if (UseEvexScores && tile.Heads == MaxTileHeads) GroupEvex(tile);
         else GroupAvx2(tile);
 #endif
     }
@@ -172,6 +175,33 @@ internal static unsafe class Attention
         var inverse = stackalloc float[Lanes];
         ScoresVnni(tile);
         FinishGroup(tile, inverse);
+    }
+
+    [SkipLocalsInit]
+    static void GroupEvex(in AttentionTile tile)
+    {
+        var inverse = stackalloc float[Lanes];
+        ScoresEvex(tile);
+        FinishGroup(tile, inverse);
+    }
+
+    [SkipLocalsInit]
+    internal static void ScoresEvex(in AttentionTile tile)
+    {
+        var factors = stackalloc float[Lanes];
+        Avx.Store(factors, ScaleVector(tile));
+        var args = new EvexVnni.ScoreArgs
+        {
+            Queries = tile.Queries,
+            Keys = tile.Keys + (long)tile.First * tile.KeyStride,
+            KeyScales = tile.KeyScales + (long)tile.First * tile.ScaleStride,
+            Factors = factors,
+            Scores = tile.Scores,
+            Count = tile.Count,
+            KeyStride = tile.KeyStride,
+            ScaleStrideBytes = (long)tile.ScaleStride * sizeof(float)
+        };
+        EvexVnni.Scores6(&args);
     }
 
     [SkipLocalsInit]
