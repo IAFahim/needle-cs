@@ -383,3 +383,117 @@ pairTwoTokens2:
 pairTwoTokens4:
     PAIR 4, 64, 2
 .balign 64, 0xcc
+
+.macro QUERY8 q, off
+    kmovw k1, r10d
+    vpxord \q, \q, \q
+    vpgatherqq \q{k1}, [r8 + zmm1*8 + \off]
+    vpdpbusd zmm23, zmm22, \q
+.endm
+
+.macro DOT8 q, off, rows
+    vpbroadcastq zmm28, [r8 + \off]
+    vpxord zmm28, zmm28, zmm22
+    vpdpbusd zmm24, zmm28, \q
+.if \rows == 4
+    vpbroadcastq zmm29, [r8 + r9 + \off]
+    vpbroadcastq zmm30, [r8 + r9*2 + \off]
+    vpbroadcastq zmm31, [r8 + r10 + \off]
+    vpxord zmm29, zmm29, zmm22
+    vpxord zmm30, zmm30, zmm22
+    vpxord zmm31, zmm31, zmm22
+    vpdpbusd zmm25, zmm29, \q
+    vpdpbusd zmm26, zmm30, \q
+    vpdpbusd zmm27, zmm31, \q
+.endif
+.endm
+
+.macro SCORE6 rows
+    vmovdqa64 zmm24, zmm23
+.if \rows == 4
+    vmovdqa64 zmm25, zmm23
+    vmovdqa64 zmm26, zmm23
+    vmovdqa64 zmm27, zmm23
+.endif
+    DOT8 zmm16,  0, \rows
+    DOT8 zmm17,  8, \rows
+    DOT8 zmm18, 16, \rows
+    DOT8 zmm19, 24, \rows
+    DOT8 zmm20, 32, \rows
+    DOT8 zmm21, 40, \rows
+.endm
+
+.macro WRITE6 z, y, off
+    vpsrlq zmm28, \z, 32
+    vpaddd \z, \z, zmm28
+    vpmovqd \y, \z
+    vcvtdq2ps \y, \y
+    vmulps \y, \y, dword ptr [rdx]{1to8}
+    vmulps \y, \y, ymm4
+    vmovups [r11 + \off], \y
+    add rdx, r10
+.endm
+
+.balign 64, 0xcc
+.LheadOffsets:
+    .quad 0, 6, 12, 18, 24, 30, 0, 0
+.globl scores6
+scores6:
+    mov rax, rdi
+    mov r8, [rax]
+    vmovdqu64 zmm1, [rip + .LheadOffsets]
+    mov r10d, 0x80808080
+    vpbroadcastd zmm22, r10d
+    mov r10d, 0x3f
+    vpxord zmm23, zmm23, zmm23
+    QUERY8 zmm16,  0
+    QUERY8 zmm17,  8
+    QUERY8 zmm18, 16
+    QUERY8 zmm19, 24
+    QUERY8 zmm20, 32
+    QUERY8 zmm21, 40
+    vpxord zmm0, zmm0, zmm0
+    vpsubd zmm23, zmm0, zmm23
+    mov r8, [rax+8]
+    mov rdx, [rax+16]
+    mov r10, [rax+24]
+    vmovups ymm4, [r10]
+    mov r11, [rax+32]
+    mov rcx, [rax+40]
+    mov r9, [rax+48]
+    cmp rcx, 4
+    jb 2f
+1:
+    lea r10, [r9+r9*2]
+    SCORE6 4
+    mov r10, [rax+56]
+    WRITE6 zmm24, ymm24, 0
+    WRITE6 zmm25, ymm25, 32
+    WRITE6 zmm26, ymm26, 64
+    WRITE6 zmm27, ymm27, 96
+    lea r8, [r8+r9*4]
+    add r11, 128
+    sub rcx, 4
+    cmp rcx, 4
+    jae 1b
+2:
+    test rcx, rcx
+    jz 5f
+    mov r10, [rax+56]
+    mov eax, 4
+3:
+    SCORE6 1
+    WRITE6 zmm24, ymm24, 0
+    add r8, r9
+    add r11, 32
+    dec eax
+    dec rcx
+    jnz 3b
+4:
+    vmovups [r11], ymm24
+    add r11, 32
+    dec eax
+    jnz 4b
+5:
+    vzeroupper
+    ret

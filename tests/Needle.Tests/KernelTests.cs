@@ -149,6 +149,53 @@ public sealed unsafe class AttentionTileTests
 
 #if NEEDLE_SIMD
     [Fact]
+    public void EvexScoresRequireTheSelectedWideTierAndTheSixHeadSelfTest()
+    {
+        var expected = Tiers.Active == CpuTier.Avx512Vnni && Simd.Wide &&
+            !System.Runtime.Intrinsics.X86.AvxVnni.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null;
+        Assert.Equal(expected, Attention.UseEvexScores);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(7)]
+    [InlineData(92)]
+    public void SixHeadEvexScoresMatchAvx2WithStridedTailAndGuards(int count)
+    {
+        if (!Attention.UseEvexScores) return;
+        Assert.True(EvexVnni.CheckScores6());
+        const int first = 3, stride = 53, offset = 1;
+        var queries = stackalloc sbyte[6 * 48 + offset];
+        var keys = stackalloc sbyte[(first + count) * stride + offset];
+        var queryScales = stackalloc float[6];
+        var keyScales = stackalloc float[(first + count) * 3];
+        var length = Attention.ScoreFloats(count) + 16;
+        var expected = stackalloc float[length];
+        var actual = stackalloc float[length];
+        for (var h = 0; h < 6; h++) queryScales[h] = h == 0 ? -0f : 0.0125f * (h + 1);
+        for (var r = 0; r < first + count; r++) keyScales[r * 3] = (r + 1) * 0.037f;
+        for (var i = 0; i < 6 * 48; i++) queries[i + offset] = i < 96 ? (sbyte)-128 : (sbyte)((i * 73 & 255) - 128);
+        for (var i = 0; i < (first + count) * stride; i++)
+            keys[i + offset] = i / stride == first ? (sbyte)-128 : (sbyte)((i * 151 + 131 & 255) - 128);
+        new Span<float>(expected, length).Fill(-1234f);
+        new Span<float>(actual, length).Fill(-1234f);
+        var tile = new AttentionTile
+        {
+            Queries = queries + offset, QueryScales = queryScales, Heads = 6, Keys = keys + offset,
+            KeyScales = keyScales, KeyStride = stride, ScaleStride = 3, First = first, Count = count, Scores = expected + 8
+        };
+        Attention.ScoresAvx2(tile);
+        tile.Scores = actual + 8;
+        Attention.ScoresEvex(tile);
+        for (var i = 0; i < length; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(expected[i]), BitConverter.SingleToInt32Bits(actual[i]));
+    }
+
+    [Fact]
     public void SixHeadAvx2ScoresMatchSignedDotsAndKeepGuard()
     {
         if (!System.Runtime.Intrinsics.X86.Avx2.IsSupported) return;
