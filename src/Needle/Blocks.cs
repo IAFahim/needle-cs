@@ -1090,7 +1090,7 @@ internal static unsafe class HadamardMlp
     {
         if (rowStart >= rowEnd) return;
 #if NEEDLE_SIMD
-        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left + rowStart, right, rows, cols, rowEnd - rowStart, result + (long)rowStart * cols); return; }
+        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left + rowStart, right, rows, cols, rowEnd - rowStart, result + (long)rowStart * cols, tileScratch); return; }
 #endif
         KronRange(z, activeRows, left, right, rows, cols, rowStart, rowEnd, result, tileScratch);
     }
@@ -1116,7 +1116,7 @@ internal static unsafe class HadamardMlp
         Pool.Barrier(barrier);
         var activation = front;
 #if NEEDLE_SIMD
-        if (Simd.Wide && members == 4 && rows == 32 && cols == 32)
+        if ((Simd.Wide && members == 4 || Simd.UseNeon) && rows == 32 && cols == 32)
         {
             activation = back3;
             PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, activation, r0 * cols, r1 * cols);
@@ -1253,7 +1253,7 @@ internal static unsafe class HadamardMlp
 #if NEEDLE_SIMD
         if (Simd.UseNeon)
         {
-            if (offsetStart == 0 && offsetEnd == width) Neon.PermuteModulateActivate(permutation, source, d2, weights, condU, b2, width, destination);
+            Neon.PermuteModulateActivateRange(permutation, source, d2, weights, condU, b2, width, destination, offsetStart, offsetEnd);
             return;
         }
 #endif
@@ -1303,7 +1303,7 @@ internal static unsafe class HadamardMlp
 #if NEEDLE_SIMD
         if (Simd.UseNeon)
         {
-            if (offsetStart == 0) Neon.PermuteScale(permutation, source, scale, offsetEnd, destination);
+            Neon.PermuteScaleRange(permutation, source, scale, destination, offsetStart, offsetEnd);
             return;
         }
 #endif
@@ -1451,7 +1451,7 @@ internal static unsafe class HadamardMlp
     {
         if (!Blocked(rows, cols)) { Scalar.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
 #if NEEDLE_SIMD
-        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
+        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left, right, rows, cols, resultRows, result, tileScratch); return; }
         if (Simd.Wide && cols % 32 == 0) { KronAvx512(z, activeRows, left, right, rows, cols, resultRows, result); return; }
         KronAvx2Range(z, activeRows, left, right, rows, cols, 0, resultRows, result, tileScratch);
 #endif

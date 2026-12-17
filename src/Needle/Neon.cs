@@ -539,16 +539,18 @@ internal static unsafe class Neon
         var norms = w.Norms + (long)row * w.Groups;
         var indices = w.Indices + (long)row * w.RowBytes;
         var planes = stackalloc float[64];
+        var lane = Vector128.Create((byte)0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3);
         if (w.Bits == 2)
         {
             var levelBits = AdvSimd.LoadVector128(w.Book->Levels).AsByte();
+            var mask3 = Vector128.Create((byte)3);
             for (var g = 0; g < w.Groups; g++)
             {
-                var norm = Vector64.Create(Scalar.HalfToSingle(norms[g]));
+                var norm = Vector128.Create(Scalar.HalfToSingle(norms[g]));
                 var output = destination + g * Cq.GroupSize;
-                EmitLevels2(AdvSimd.LoadVector128(indices + g * 32), levelBits, norm, planes);
+                EmitLevels2(AdvSimd.LoadVector128(indices + g * 32), levelBits, mask3, lane, norm, planes);
                 Interleave4(planes, output);
-                EmitLevels2(AdvSimd.LoadVector128(indices + g * 32 + 16), levelBits, norm, planes);
+                EmitLevels2(AdvSimd.LoadVector128(indices + g * 32 + 16), levelBits, mask3, lane, norm, planes);
                 Interleave4(planes, output + 64);
             }
             return;
@@ -561,49 +563,57 @@ internal static unsafe class Neon
         var nibble = Vector128.Create((byte)0x0F);
         for (var g = 0; g < w.Groups; g++)
         {
-            var norm = Vector64.Create(Scalar.HalfToSingle(norms[g]));
+            var norm = Vector128.Create(Scalar.HalfToSingle(norms[g]));
             var output = destination + g * Cq.GroupSize;
             for (var r = 0; r < 4; r++)
             {
                 var source = AdvSimd.LoadVector128(indices + g * 64 + r * 16);
-                EmitLevels4(AdvSimd.And(source, nibble), levels, norm, planes);
-                EmitLevels4(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 4), nibble), levels, norm, planes + 16);
+                EmitLevels4(AdvSimd.And(source, nibble), levels, lane, norm, planes);
+                EmitLevels4(AdvSimd.ShiftRightLogical(source, 4), levels, lane, norm, planes + 16);
                 Interleave2(planes, output + r * 32);
             }
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void EmitLevels2(Vector128<byte> source, Vector128<byte> levelBits, Vector64<float> norm, float* planes)
+    static void EmitLevels2(Vector128<byte> source, Vector128<byte> levelBits, Vector128<byte> mask3, Vector128<byte> lane, Vector128<float> norm, float* planes)
     {
-        EmitLevels2Plane(AdvSimd.And(source, Vector128.Create((byte)3)), levelBits, norm, planes);
-        EmitLevels2Plane(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 2), Vector128.Create((byte)3)), levelBits, norm, planes + 16);
-        EmitLevels2Plane(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 4), Vector128.Create((byte)3)), levelBits, norm, planes + 32);
-        EmitLevels2Plane(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 6), Vector128.Create((byte)3)), levelBits, norm, planes + 48);
+        EmitLevels2Plane(AdvSimd.And(source, mask3), levelBits, lane, norm, planes);
+        EmitLevels2Plane(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 2), mask3), levelBits, lane, norm, planes + 16);
+        EmitLevels2Plane(AdvSimd.And(AdvSimd.ShiftRightLogical(source, 4), mask3), levelBits, lane, norm, planes + 32);
+        EmitLevels2Plane(AdvSimd.ShiftRightLogical(source, 6), levelBits, lane, norm, planes + 48);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void EmitLevels2Plane(Vector128<byte> index, Vector128<byte> levelBits, Vector64<float> norm, float* planes)
+    static void EmitLevels2Plane(Vector128<byte> index, Vector128<byte> levelBits, Vector128<byte> lane, Vector128<float> norm, float* planes)
     {
-        for (var c = 0; c < 8; c++)
-        {
-            var first = index.GetElement(2 * c) * 4;
-            var second = index.GetElement(2 * c + 1) * 4;
-            var gather = Vector64.Create((byte)first, (byte)(first + 1), (byte)(first + 2), (byte)(first + 3), (byte)second, (byte)(second + 1), (byte)(second + 2), (byte)(second + 3));
-            AdvSimd.Store(planes + c * 2, AdvSimd.Multiply(AdvSimd.VectorTableLookup(levelBits, gather).AsSingle(), norm));
-        }
+        var scaled = AdvSimd.ShiftLeftLogical(index, 2);
+        var lo2 = AdvSimd.Arm64.ZipLow(scaled, scaled).AsUInt16();
+        var hi2 = AdvSimd.Arm64.ZipHigh(scaled, scaled).AsUInt16();
+        var g0 = AdvSimd.Add(AdvSimd.Arm64.ZipLow(lo2, lo2).AsByte(), lane);
+        var g1 = AdvSimd.Add(AdvSimd.Arm64.ZipHigh(lo2, lo2).AsByte(), lane);
+        var g2 = AdvSimd.Add(AdvSimd.Arm64.ZipLow(hi2, hi2).AsByte(), lane);
+        var g3 = AdvSimd.Add(AdvSimd.Arm64.ZipHigh(hi2, hi2).AsByte(), lane);
+        AdvSimd.Store(planes, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levelBits, g0).AsSingle(), norm));
+        AdvSimd.Store(planes + 4, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levelBits, g1).AsSingle(), norm));
+        AdvSimd.Store(planes + 8, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levelBits, g2).AsSingle(), norm));
+        AdvSimd.Store(planes + 12, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levelBits, g3).AsSingle(), norm));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void EmitLevels4(Vector128<byte> index, (Vector128<byte>, Vector128<byte>, Vector128<byte>, Vector128<byte>) levels, Vector64<float> norm, float* planes)
+    static void EmitLevels4(Vector128<byte> index, (Vector128<byte>, Vector128<byte>, Vector128<byte>, Vector128<byte>) levels, Vector128<byte> lane, Vector128<float> norm, float* planes)
     {
-        for (var c = 0; c < 8; c++)
-        {
-            var first = index.GetElement(2 * c) * 4;
-            var second = index.GetElement(2 * c + 1) * 4;
-            var gather = Vector64.Create((byte)first, (byte)(first + 1), (byte)(first + 2), (byte)(first + 3), (byte)second, (byte)(second + 1), (byte)(second + 2), (byte)(second + 3));
-            AdvSimd.Store(planes + c * 2, AdvSimd.Multiply(AdvSimd.VectorTableLookup(levels, gather).AsSingle(), norm));
-        }
+        var scaled = AdvSimd.ShiftLeftLogical(index, 2);
+        var lo2 = AdvSimd.Arm64.ZipLow(scaled, scaled).AsUInt16();
+        var hi2 = AdvSimd.Arm64.ZipHigh(scaled, scaled).AsUInt16();
+        var g0 = AdvSimd.Add(AdvSimd.Arm64.ZipLow(lo2, lo2).AsByte(), lane);
+        var g1 = AdvSimd.Add(AdvSimd.Arm64.ZipHigh(lo2, lo2).AsByte(), lane);
+        var g2 = AdvSimd.Add(AdvSimd.Arm64.ZipLow(hi2, hi2).AsByte(), lane);
+        var g3 = AdvSimd.Add(AdvSimd.Arm64.ZipHigh(hi2, hi2).AsByte(), lane);
+        AdvSimd.Store(planes, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levels, g0).AsSingle(), norm));
+        AdvSimd.Store(planes + 4, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levels, g1).AsSingle(), norm));
+        AdvSimd.Store(planes + 8, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levels, g2).AsSingle(), norm));
+        AdvSimd.Store(planes + 12, AdvSimd.Multiply(AdvSimd.Arm64.VectorTableLookup(levels, g3).AsSingle(), norm));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -678,7 +688,10 @@ internal static unsafe class Neon
 
     // Four independent vectors per step, so the long FMA and exp chains of neighbouring columns
     // overlap; each column's arithmetic is PermuteModulateActivateSingle's.
-    public static void PermuteModulateActivate(int* permutation, float* source, float* d2, float* weights, float* condU, float* b2, int width, float* destination)
+    public static void PermuteModulateActivate(int* permutation, float* source, float* d2, float* weights, float* condU, float* b2, int width, float* destination) =>
+        PermuteModulateActivateRange(permutation, source, d2, weights, condU, b2, width, destination, 0, width);
+
+    public static void PermuteModulateActivateRange(int* permutation, float* source, float* d2, float* weights, float* condU, float* b2, int width, float* destination, int offsetStart, int offsetEnd)
     {
         var w0 = Vector128.Create(weights[0]);
         var w1 = Vector128.Create(weights[1]);
@@ -688,42 +701,49 @@ internal static unsafe class Neon
         var w5 = Vector128.Create(weights[5]);
         var w6 = Vector128.Create(weights[6]);
         var w7 = Vector128.Create(weights[7]);
+        var u1 = condU + width;
+        var u2 = u1 + width;
+        var u3 = u2 + width;
+        var u4 = u3 + width;
+        var u5 = u4 + width;
+        var u6 = u5 + width;
+        var u7 = u6 + width;
         var one = Vector128.Create(1f);
-        var i = 0;
-        for (; i + 16 <= width; i += 16)
+        var i = offsetStart;
+        for (; i + 16 <= offsetEnd; i += 16)
         {
             var c0 = AdvSimd.FusedMultiplyAdd(one, w0, AdvSimd.LoadVector128(condU + i));
             var c1 = AdvSimd.FusedMultiplyAdd(one, w0, AdvSimd.LoadVector128(condU + i + 4));
             var c2 = AdvSimd.FusedMultiplyAdd(one, w0, AdvSimd.LoadVector128(condU + i + 8));
             var c3 = AdvSimd.FusedMultiplyAdd(one, w0, AdvSimd.LoadVector128(condU + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w1, AdvSimd.LoadVector128(condU + 1 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w1, AdvSimd.LoadVector128(condU + 1 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w1, AdvSimd.LoadVector128(condU + 1 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w1, AdvSimd.LoadVector128(condU + 1 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w2, AdvSimd.LoadVector128(condU + 2 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w2, AdvSimd.LoadVector128(condU + 2 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w2, AdvSimd.LoadVector128(condU + 2 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w2, AdvSimd.LoadVector128(condU + 2 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w3, AdvSimd.LoadVector128(condU + 3 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w3, AdvSimd.LoadVector128(condU + 3 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w3, AdvSimd.LoadVector128(condU + 3 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w3, AdvSimd.LoadVector128(condU + 3 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w4, AdvSimd.LoadVector128(condU + 4 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w4, AdvSimd.LoadVector128(condU + 4 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w4, AdvSimd.LoadVector128(condU + 4 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w4, AdvSimd.LoadVector128(condU + 4 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w5, AdvSimd.LoadVector128(condU + 5 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w5, AdvSimd.LoadVector128(condU + 5 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w5, AdvSimd.LoadVector128(condU + 5 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w5, AdvSimd.LoadVector128(condU + 5 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w6, AdvSimd.LoadVector128(condU + 6 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w6, AdvSimd.LoadVector128(condU + 6 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w6, AdvSimd.LoadVector128(condU + 6 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w6, AdvSimd.LoadVector128(condU + 6 * width + i + 12));
-            c0 = AdvSimd.FusedMultiplyAdd(c0, w7, AdvSimd.LoadVector128(condU + 7 * width + i));
-            c1 = AdvSimd.FusedMultiplyAdd(c1, w7, AdvSimd.LoadVector128(condU + 7 * width + i + 4));
-            c2 = AdvSimd.FusedMultiplyAdd(c2, w7, AdvSimd.LoadVector128(condU + 7 * width + i + 8));
-            c3 = AdvSimd.FusedMultiplyAdd(c3, w7, AdvSimd.LoadVector128(condU + 7 * width + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w1, AdvSimd.LoadVector128(u1 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w1, AdvSimd.LoadVector128(u1 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w1, AdvSimd.LoadVector128(u1 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w1, AdvSimd.LoadVector128(u1 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w2, AdvSimd.LoadVector128(u2 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w2, AdvSimd.LoadVector128(u2 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w2, AdvSimd.LoadVector128(u2 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w2, AdvSimd.LoadVector128(u2 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w3, AdvSimd.LoadVector128(u3 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w3, AdvSimd.LoadVector128(u3 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w3, AdvSimd.LoadVector128(u3 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w3, AdvSimd.LoadVector128(u3 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w4, AdvSimd.LoadVector128(u4 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w4, AdvSimd.LoadVector128(u4 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w4, AdvSimd.LoadVector128(u4 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w4, AdvSimd.LoadVector128(u4 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w5, AdvSimd.LoadVector128(u5 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w5, AdvSimd.LoadVector128(u5 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w5, AdvSimd.LoadVector128(u5 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w5, AdvSimd.LoadVector128(u5 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w6, AdvSimd.LoadVector128(u6 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w6, AdvSimd.LoadVector128(u6 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w6, AdvSimd.LoadVector128(u6 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w6, AdvSimd.LoadVector128(u6 + i + 12));
+            c0 = AdvSimd.FusedMultiplyAdd(c0, w7, AdvSimd.LoadVector128(u7 + i));
+            c1 = AdvSimd.FusedMultiplyAdd(c1, w7, AdvSimd.LoadVector128(u7 + i + 4));
+            c2 = AdvSimd.FusedMultiplyAdd(c2, w7, AdvSimd.LoadVector128(u7 + i + 8));
+            c3 = AdvSimd.FusedMultiplyAdd(c3, w7, AdvSimd.LoadVector128(u7 + i + 12));
             var v0 = AdvSimd.FusedMultiplyAdd(AdvSimd.LoadVector128(b2 + i), AdvSimd.Multiply(AdvSimd.LoadVector128(d2 + i), c0), Gather(source, permutation + i));
             var v1 = AdvSimd.FusedMultiplyAdd(AdvSimd.LoadVector128(b2 + i + 4), AdvSimd.Multiply(AdvSimd.LoadVector128(d2 + i + 4), c1), Gather(source, permutation + i + 4));
             var v2 = AdvSimd.FusedMultiplyAdd(AdvSimd.LoadVector128(b2 + i + 8), AdvSimd.Multiply(AdvSimd.LoadVector128(d2 + i + 8), c2), Gather(source, permutation + i + 8));
@@ -737,16 +757,16 @@ internal static unsafe class Neon
             AdvSimd.Store(destination + i + 8, AdvSimd.Multiply(v2, AdvSimd.Arm64.Divide(one, AdvSimd.Add(one, e2))));
             AdvSimd.Store(destination + i + 12, AdvSimd.Multiply(v3, AdvSimd.Arm64.Divide(one, AdvSimd.Add(one, e3))));
         }
-        for (; i < width; i += 4)
+        for (; i < offsetEnd; i += 4)
         {
             var condition = AdvSimd.FusedMultiplyAdd(one, w0, AdvSimd.LoadVector128(condU + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w1, AdvSimd.LoadVector128(condU + width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w2, AdvSimd.LoadVector128(condU + 2 * width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w3, AdvSimd.LoadVector128(condU + 3 * width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w4, AdvSimd.LoadVector128(condU + 4 * width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w5, AdvSimd.LoadVector128(condU + 5 * width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w6, AdvSimd.LoadVector128(condU + 6 * width + i));
-            condition = AdvSimd.FusedMultiplyAdd(condition, w7, AdvSimd.LoadVector128(condU + 7 * width + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w1, AdvSimd.LoadVector128(u1 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w2, AdvSimd.LoadVector128(u2 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w3, AdvSimd.LoadVector128(u3 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w4, AdvSimd.LoadVector128(u4 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w5, AdvSimd.LoadVector128(u5 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w6, AdvSimd.LoadVector128(u6 + i));
+            condition = AdvSimd.FusedMultiplyAdd(condition, w7, AdvSimd.LoadVector128(u7 + i));
             var v = AdvSimd.FusedMultiplyAdd(
                 AdvSimd.LoadVector128(b2 + i),
                 AdvSimd.Multiply(AdvSimd.LoadVector128(d2 + i), condition),
@@ -784,9 +804,12 @@ internal static unsafe class Neon
         }
     }
 
-    public static void PermuteScale(int* permutation, float* source, float* scale, int width, float* destination)
+    public static void PermuteScale(int* permutation, float* source, float* scale, int width, float* destination) =>
+        PermuteScaleRange(permutation, source, scale, destination, 0, width);
+
+    public static void PermuteScaleRange(int* permutation, float* source, float* scale, float* destination, int offsetStart, int offsetEnd)
     {
-        for (var i = 0; i < width; i += 4)
+        for (var i = offsetStart; i < offsetEnd; i += 4)
             AdvSimd.Store(destination + i, AdvSimd.Multiply(Gather(source, permutation + i), AdvSimd.LoadVector128(scale + i)));
     }
 
@@ -797,10 +820,10 @@ internal static unsafe class Neon
             AdvSimd.Store(residual + i, AdvSimd.FusedMultiplyAdd(
                 AdvSimd.LoadVector128(residual + i), s, AdvSimd.Multiply(AdvSimd.LoadVector128(product + i), AdvSimd.LoadVector128(d4 + i))));
     }
+
     public static void Sinkhorn4x4(float* logits, float* result)
     {
         var centered = stackalloc float[4];
-        var sums = stackalloc float[4];
         for (var r = 0; r < 4; r++)
         {
             var row = AdvSimd.LoadVector128(logits + r * 4);
@@ -808,42 +831,45 @@ internal static unsafe class Neon
             AdvSimd.Store(centered, AdvSimd.Subtract(row, shift));
             for (var c = 0; c < 4; c++) result[r * 4 + c] = MathF.Exp(centered[c]);
         }
+        var r0 = AdvSimd.LoadVector128(result);
+        var r1 = AdvSimd.LoadVector128(result + 4);
+        var r2 = AdvSimd.LoadVector128(result + 8);
+        var r3 = AdvSimd.LoadVector128(result + 12);
         for (var iteration = 0; iteration < 20; iteration++)
         {
-            NormRow(result);
-            NormRow(result + 4);
-            NormRow(result + 8);
-            NormRow(result + 12);
-            var a0 = AdvSimd.LoadVector128(result);
-            var a1 = AdvSimd.LoadVector128(result + 4);
-            var a2 = AdvSimd.LoadVector128(result + 8);
-            var a3 = AdvSimd.LoadVector128(result + 12);
-            AdvSimd.Store(sums, AdvSimd.Add(AdvSimd.Add(AdvSimd.Add(a0, a1), a2), a3));
-            if (sums[0] > 0f && sums[1] > 0f && sums[2] > 0f && sums[3] > 0f)
+            r0 = NormRow(r0);
+            r1 = NormRow(r1);
+            r2 = NormRow(r2);
+            r3 = NormRow(r3);
+            var sums = AdvSimd.Add(AdvSimd.Add(AdvSimd.Add(r0, r1), r2), r3);
+            if (AdvSimd.Arm64.MinAcross(sums).ToScalar() > 0f)
             {
-                var total = AdvSimd.LoadVector128(sums);
-                AdvSimd.Store(result, AdvSimd.Arm64.Divide(a0, total));
-                AdvSimd.Store(result + 4, AdvSimd.Arm64.Divide(a1, total));
-                AdvSimd.Store(result + 8, AdvSimd.Arm64.Divide(a2, total));
-                AdvSimd.Store(result + 12, AdvSimd.Arm64.Divide(a3, total));
+                r0 = AdvSimd.Arm64.Divide(r0, sums);
+                r1 = AdvSimd.Arm64.Divide(r1, sums);
+                r2 = AdvSimd.Arm64.Divide(r2, sums);
+                r3 = AdvSimd.Arm64.Divide(r3, sums);
             }
             else
             {
-                for (var c = 0; c < 4; c++)
-                {
-                    var sum = result[c] + result[4 + c] + result[8 + c] + result[12 + c];
-                    if (sum > 0f) for (var r = 0; r < 4; r++) result[r * 4 + c] /= sum;
-                }
+                var safe = AdvSimd.Max(sums, Vector128.Create(1f));
+                var mask = AdvSimd.CompareGreaterThan(sums, Vector128<float>.Zero);
+                r0 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r0, safe), r0);
+                r1 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r1, safe), r1);
+                r2 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r2, safe), r2);
+                r3 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r3, safe), r3);
             }
         }
+        AdvSimd.Store(result, r0);
+        AdvSimd.Store(result + 4, r1);
+        AdvSimd.Store(result + 8, r2);
+        AdvSimd.Store(result + 12, r3);
     }
 
-    static void NormRow(float* row)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static Vector128<float> NormRow(Vector128<float> v)
     {
-        var v = AdvSimd.LoadVector128(row);
-        var lanes = stackalloc float[4];
-        AdvSimd.Store(lanes, v);
-        AdvSimd.Store(row, AdvSimd.Arm64.Divide(v, Vector128.Create(lanes[0] + lanes[1] + lanes[2] + lanes[3])));
+        var s = ((v.GetElement(0) + v.GetElement(1)) + v.GetElement(2)) + v.GetElement(3);
+        return AdvSimd.Arm64.Divide(v, Vector128.Create(s));
     }
 
     public static void RmsFakeA8(float* x, int n, float* destination)
@@ -998,12 +1024,25 @@ internal static unsafe class Neon
     }
 
     [SkipLocalsInit]
-    public static void Kron(float* z, int activeRows, float* left, float* right, int rows, int cols, int resultRows, float* result)
+    public static void Kron(float* z, int activeRows, float* left, float* right, int rows, int cols, int resultRows, float* result, float* tileScratch = null)
     {
+        if (tileScratch != null)
+        {
+            KronNoAlloc(z, activeRows, left, right, rows, cols, resultRows, result, tileScratch);
+            return;
+        }
         var tile = stackalloc float[4 * cols];
+        KronNoAlloc(z, activeRows, left, right, rows, cols, resultRows, result, tile);
+    }
+
+    [SkipLocalsInit]
+    static void KronNoAlloc(float* z, int activeRows, float* left, float* right, int rows, int cols, int resultRows, float* result, float* tile)
+    {
         nint stride1 = cols;
         nint stride2 = 2 * cols;
         nint stride3 = 3 * cols;
+        nint rowStride = rows;
+        nint colStride = cols;
         for (var k = 0; k < resultRows; k += 4)
         {
             for (var c = 0; c < cols; c += 16)
@@ -1049,8 +1088,8 @@ internal static unsafe class Neon
                     a31 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a31, z1, l, 3);
                     a32 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a32, z2, l, 3);
                     a33 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a33, z3, l, 3);
-                    column += cols;
-                    factor += rows;
+                    column += colStride;
+                    factor += rowStride;
                 }
                 AdvSimd.Store(tile + c, a00);
                 AdvSimd.Store(tile + c + 4, a01);
@@ -1116,7 +1155,7 @@ internal static unsafe class Neon
                         a31 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a31, r1, t3, 0);
                         a32 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a32, r2, t3, 0);
                         a33 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a33, r3, t3, 0);
-                        row += cols;
+                        row += colStride;
                     }
                     {
                         var r0 = AdvSimd.LoadVector128(row);
@@ -1139,7 +1178,7 @@ internal static unsafe class Neon
                         a31 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a31, r1, t3, 1);
                         a32 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a32, r2, t3, 1);
                         a33 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a33, r3, t3, 1);
-                        row += cols;
+                        row += colStride;
                     }
                     {
                         var r0 = AdvSimd.LoadVector128(row);
@@ -1162,7 +1201,7 @@ internal static unsafe class Neon
                         a31 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a31, r1, t3, 2);
                         a32 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a32, r2, t3, 2);
                         a33 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a33, r3, t3, 2);
-                        row += cols;
+                        row += colStride;
                     }
                     {
                         var r0 = AdvSimd.LoadVector128(row);
@@ -1185,7 +1224,7 @@ internal static unsafe class Neon
                         a31 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a31, r1, t3, 3);
                         a32 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a32, r2, t3, 3);
                         a33 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a33, r3, t3, 3);
-                        row += cols;
+                        row += colStride;
                     }
                     scalars += 4;
                 }

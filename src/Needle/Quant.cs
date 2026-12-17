@@ -38,7 +38,7 @@ internal readonly unsafe struct Activations
         Groups = cols / Cq.GroupSize;
         Stride = (Groups + 7) & ~7;
         FourBitModel = fourBitModel;
-        Values = arena.Take<sbyte>((nuint)(tokens * cols));
+        Values = arena.TakeUncleared<sbyte>((nuint)(tokens * cols));
         Scales = arena.Take<float>((nuint)(tokens * Stride));
         Offsets = arena.Take<float>((nuint)(tokens * Stride));
     }
