@@ -137,8 +137,6 @@ internal static unsafe class Neon
         for (; i < n; i++) destination[i] = (1f + scale[i]) * x[i] * scalarInv;
     }
 
-    // The largest of n floats. Max is exact and order-free (it propagates NaN and ranks +0 above -0,
-    // as MathF.Max does), so the vector scan returns the same value as a scalar one.
     public static float Peak(float* s, int n)
     {
         var p0 = Vector128.Create(float.NegativeInfinity);
@@ -301,8 +299,6 @@ internal static unsafe class Neon
         }
     }
 
-    // The decode step's causal conv for one head: Taps3's arithmetic (h2 is the newest row), so a token
-    // decoded alone matches the same token inside a prefill chunk bit for bit.
     public static void TapsHead(float* taps, int stride, float* h0, float* h1, float* h2, float* destination, float* live0, float* live1, int n)
     {
         var c = 0;
@@ -329,9 +325,6 @@ internal static unsafe class Neon
         }
     }
 
-    // Per head: output *= sigmoid(gate), and the head's peak |output| at peaks[h * 16]. The products
-    // are NeonPrepare.GateFakeA8's, so the max of the head peaks is its peak and the fused attention
-    // gate prepares the same activations.
     public static void ApplyGateAndHeadPeaks(float* output, float* gate, int heads, int vDim, float* peaks)
     {
         for (var h = 0; h < heads; h++)
@@ -488,8 +481,6 @@ internal static unsafe class Neon
         else for (; g < groups; g++) factors[g] = Scalar.HalfToSingle(norms[g]) * scale;
     }
 
-    // Scalar.HalfToSingle of a row's last groups % 4 halves (groups >= 4, groups % 4 != 0), zero in
-    // the lanes after them: one load of the last four halves, shifted down past the ones already done.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Vector128<float> HalfTail(ushort* norms, int groups)
     {
@@ -498,7 +489,6 @@ internal static unsafe class Neon
         return ExactHalves(AdvSimd.ZeroExtendWideningLower(packed.AsUInt16()));
     }
 
-    // Scalar.HalfToSingle per lane, subnormals and the +0 for a zero magnitude included.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static Vector128<float> ExactHalves(Vector128<uint> wide)
     {
@@ -686,8 +676,6 @@ internal static unsafe class Neon
     static Vector128<float> Gather(float* source, int* permutation) =>
         Vector128.Create(source[permutation[0]], source[permutation[1]], source[permutation[2]], source[permutation[3]]);
 
-    // Four independent vectors per step, so the long FMA and exp chains of neighbouring columns
-    // overlap; each column's arithmetic is PermuteModulateActivateSingle's.
     public static void PermuteModulateActivate(int* permutation, float* source, float* d2, float* weights, float* condU, float* b2, int width, float* destination) =>
         PermuteModulateActivateRange(permutation, source, d2, weights, condU, b2, width, destination, 0, width);
 
@@ -961,8 +949,6 @@ internal static unsafe class Neon
         }
     }
 
-    // CombineDiff4 for the four output lanes in one pass over the stream: the same products in the
-    // same order, with each lane's weights read by element from mix.
     public static void CombineDiff4x4(float* s, int dim, float* mix, float* x, float* u, float* postGate, float* destination)
     {
         var m0 = AdvSimd.LoadVector128(mix);
@@ -1333,7 +1319,6 @@ internal static unsafe class Neon
 
     public static void AttentionTile(in AttentionTile tile) => NeonAttention.Tile(tile);
 
-    // The per-head tile NeonAttention replaced, kept as the bit-exact reference for its tests.
     internal static void AttentionTilePerHead(in AttentionTile tile)
     {
         var count = tile.Count;

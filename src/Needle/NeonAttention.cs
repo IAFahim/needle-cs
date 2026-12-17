@@ -6,7 +6,6 @@ using System.Runtime.Intrinsics.Arm;
 
 namespace Needle;
 
-// Head count of a NEON attention value pass, as a type parameter so the unused accumulators compile away.
 internal interface INeonHeads
 {
     static abstract int Count { get; }

@@ -6,8 +6,6 @@ using System.Runtime.Intrinsics.Arm;
 
 namespace Needle;
 
-// Int8 dot product strategy for the NEON codebook GEMV. The choice is a type parameter, so each
-// instantiation's inner loops carry no per-call feature test.
 internal interface INeonDot
 {
     static abstract Vector128<int> Dot(Vector128<int> sum, Vector128<sbyte> weights, Vector128<sbyte> values);
@@ -32,7 +30,6 @@ internal readonly struct WideningNeonDot : INeonDot
     }
 }
 
-// Codebook width as a type parameter, so the 2-bit and 4-bit loops compile without a per-group test.
 internal interface INeonBits
 {
     static abstract bool Two { get; }
@@ -48,11 +45,6 @@ internal readonly struct NeonFourBits : INeonBits
     public static bool Two => false;
 }
 
-// Codebook weights as NEON table lookups. A 2-bit row byte holds four plane indices; its low nibble
-// (planes 0 and 1) and high nibble (planes 2 and 3) each index a pair table, so one TBL yields
-// sixteen weights. A 4-bit row byte holds two plane indices, each one TBL into the 16-entry codebook.
-// The per-group integer dot products are exact (|sum| < 2^24), so their reduction order is free and
-// every result is bit-identical to the original per-row kernel.
 [SkipLocalsInit]
 internal static unsafe class NeonGemv
 {

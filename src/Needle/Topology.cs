@@ -45,7 +45,6 @@ internal static class Topology
         };
     }
 
-    /// <summary>Physical performance cores this process may run on (one per core, SMT siblings not counted); 0 when unknown.</summary>
     internal static int PhysicalPerformanceCores()
     {
         var count = 0;

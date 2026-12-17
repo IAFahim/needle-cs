@@ -91,8 +91,6 @@ internal static class Emitter
         builder.Append(indent).Append("    public int CallCount { get; private set; }\n");
         builder.Append(indent).Append("    int _tool;\n");
         builder.Append(indent).Append("    int _property;\n");
-        // Only the scratch state some argument reads is emitted: a tool set with no text, number or
-        // enum/bool arguments would otherwise carry fields that are written and never read (CS0414).
         bool hasText = false, hasNumber = false, hasScalar = false, anyArgs = false;
         foreach (var t in model.Tools)
             foreach (var a in t.Args)
@@ -645,7 +643,6 @@ internal static class Emitter
                 if (!arg.Optional) required.Add(Quote(arg.Alias));
             if (required.Count > 0) builder.Append(",\"required\":[").Append(string.Join(",", required)).Append(']');
             builder.Append('}');
-            // Tool-level, beside "triggers": ToolSet drops it from the prompt, and RepairPlan reads it from the raw JSON.
             var inferred = new List<string>();
             foreach (var arg in tool.Args)
                 if (arg.Inferred) inferred.Add(Quote(arg.Alias));

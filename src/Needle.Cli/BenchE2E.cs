@@ -159,8 +159,6 @@ internal static class BenchE2E
 
     static SetMeasurement MeasureSet(Model model, PromptSet set, int threads, BenchE2EOptions options)
     {
-        // --product: the library's own defaults (only the thread count set); otherwise the engine-parity
-        // setup: the system text and schema bytes the native runner hands to cactus_init, no date fact.
         var sessionOptions = options.Product
             ? new NeedleOptions { Threads = threads }
             : options.ReasoningBudget is { } budget
@@ -239,7 +237,6 @@ internal static class BenchE2E
         prompt.PrefillMs.Add(result.PrefillTokens / result.PrefillTps * 1000.0);
         if (result.DecodeTokens > 0 && result.DecodeTps > 0) prompt.DecodeUsPerToken.Add(1e6 / result.DecodeTps);
         prompt.TtftMs.Add(result.TimeToFirstTokenMs);
-        // Wall time around the call, the way tools/native_bench.py times cactus_complete.
         prompt.TotalMs.Add(wallMs);
         prompt.PrefillTps.Add(result.PrefillTps);
         prompt.DecodeTps.Add(result.DecodeTps);

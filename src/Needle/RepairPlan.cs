@@ -30,13 +30,10 @@ internal sealed class RepairParam
     public bool MaximumExclusive;
     public bool Date;
     public bool Phone;
-    // Free text the request must supply word for word (no enum, format or pattern).
     public bool FreeText;
     public bool UserCopy;
-    // Every option is a proper name ("Maya", "Dr. Patel"): a closed set of people or places.
     public bool NameOptions;
     public ParamRole Role;
-    // The game infers it ([Arg(Inferred = true)], or the tool's "inferred" list): no grounding gate, no evidence repair.
     public bool Inferred;
 }
 
@@ -145,8 +142,6 @@ internal sealed class RepairPlan
 
     internal static Dictionary<string, string[]> RawTriggers(string toolsJson) => RawLists(toolsJson, "triggers");
 
-    // A tool-level list of strings that the model never sees: ToolSet keeps only name, description and parameters.
-    // "triggers" holds patterns that route a request to the tool; "inferred" names parameters the game fills in.
     internal static Dictionary<string, string[]> RawLists(string toolsJson, string listKey)
     {
         var map = new Dictionary<string, string[]>();
@@ -204,7 +199,6 @@ internal sealed class RepairPlan
         if (Number(resolved, "exclusiveMaximum") is { } xmax) { param.Maximum = xmax; param.MaximumExclusive = true; }
         var lower = name.ToLowerInvariant();
         var format = resolved.GetString("format");
-        // A "_human" phrase or one the schema says to copy word for word stays as the user wrote it.
         var verbatim = lower.Contains("human") || Mentions(schema, resolved, "word for word", "verbatim");
         param.Date = param.Kind == ParamKind.String && param.Options.Length == 0 &&
             (format is "date" or "date-time" || !verbatim && format == null &&

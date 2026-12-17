@@ -838,24 +838,15 @@ internal unsafe struct AttentionBatch
     int* arrivals;
     int tilesPerGroup, chunks, planGroups;
 
-    // A decode row whose context reaches SplitFrom positions is split into a fixed number of position chunks,
-    // merged in chunk order, so the softmax sums in the same order at every thread count. The count is the
-    // split the thread-dependent planner made at four threads (ceil(4 / kv heads)); threads only decide how the
-    // chunks are spread across workers, never the arithmetic.
     const int SplitFrom = 4 * MinChunkPositions;
     public const int MaxSplitChunks = 8;
 
-    /// <summary>Position chunks per (row, kv head) for a model with this many kv heads.</summary>
     public static int SplitChunks(int kvHeads) => Math.Clamp((4 + kvHeads - 1) / kvHeads, 1, MaxSplitChunks);
 
-    /// <summary>Set by causal self-attention callers: every row of a multi-token batch (prefill, speculative
-    /// verify) is split exactly as that row would be when decoded alone.</summary>
     public bool CausalRows;
 
     public static void Run(Pool pool, AttentionBatch* batch, int tokens) => Run(pool, batch, tokens, null, null);
 
-    /// <summary>Runs the batch; partials (tokens × kv heads × MaxSplitChunks × PartialFloats floats) and
-    /// arrivals (tokens × kv heads ints) are the caller's preallocated buffers for a split.</summary>
     public static void Run(Pool pool, AttentionBatch* batch, int tokens, float* partials, int* arrivals)
     {
         batch->Plan(pool.Threads, tokens, partials, arrivals);
@@ -879,8 +870,6 @@ internal unsafe struct AttentionBatch
         var group = Heads / KvHeads;
         var splittable = Attention.CanSplitPositions && group > 1 && Probabilities == null;
         planGroups = tokens * KvHeads;
-        // Multi-token rows split only for causal callers that hand in buffers (a per-call stack buffer would
-        // grow with the batch); a single row's buffer is small.
         var rowsSplit = tokens == 1 || CausalRows && partials != null && arrivals != null;
         var longest = 0;
         if (splittable && rowsSplit)
@@ -901,7 +890,6 @@ internal unsafe struct AttentionBatch
         this.arrivals = arrivals;
     }
 
-    /// <summary>Chunks a row of this many positions is split into: a function of the positions alone.</summary>
     static int RowChunks(int count, int chunks) => count < SplitFrom ? 1 : Math.Clamp(count / MinChunkPositions, 1, chunks);
 
     public int TeamTasks => planGroups * (chunks == 1 ? tilesPerGroup : chunks);
@@ -979,7 +967,6 @@ internal unsafe struct AttentionBatch
         var needed = RowChunks(count, b->chunks);
         if (needed == 1)
         {
-            // A short row runs whole, exactly as a lone decode row of that length does.
             if (chunk == 0) ExecuteWhole(b, token, kv, first, count);
             return;
         }

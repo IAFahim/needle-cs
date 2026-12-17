@@ -181,9 +181,6 @@ def score_case(case, response, min_confidence, wall_ms):
         "prefill_tokens": _first(response, "prefill_tokens", "prompt_tokens"),
         "decode_tokens": _first(response, "decode_tokens", "completion_tokens", "generated_tokens", "tokens_generated"),
         "engine_ms": response.get("total_time_ms"), "wall_ms": round(wall_ms, 2),
-        # The package's harness reads only function_calls, validation and confidence; an envelope with
-        # success false still scores on its (empty) calls. Only a failed cactus_complete (rc < 0), where
-        # the package raises, counts as a failure.
         "engine_failed": bool(response.get("_engine_failed")),
         "ok": not response.get("_engine_failed") and calls_equal(got, case["calls"]),
     }

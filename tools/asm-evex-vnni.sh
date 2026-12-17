@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Regenerates src/Needle/EvexVnni.Code.cs from src/Needle/Asm/EvexVnni.s with GNU as.
-# .NET 10 cannot emit EVEX VPDPBUSD (AVX512-VNNI) from managed code, so these few kernels
-# ship as position-independent machine code that EvexVnni.cs maps executable at startup.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"

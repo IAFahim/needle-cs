@@ -139,7 +139,6 @@ internal static class ArgumentRepair
         if (Ungrounded(plan, s, history, request, today, kept)) outcome |= RepairOutcome.Ungrounded;
         if ((outcome & (RepairOutcome.Repaired | RepairOutcome.Negated | RepairOutcome.Invalid | RepairOutcome.Duplicate)) == 0) return outcome;
         required = written;
-        // Calls, spans and count change together or not at all, so a caller never sees spans into bytes it does not hold.
         if (written > calls.Length) return outcome & RepairOutcome.Ungrounded;
         s.Output.AsSpan(0, written).CopyTo(calls);
         s.Spans.AsSpan(0, kept).CopyTo(spans);
@@ -300,7 +299,6 @@ internal static class ArgumentRepair
         {
             if (request.WordClause[w] != clause) continue;
             var word = request.Word(w);
-            // A negation inside the content of the request ("text Sam that I won't make it", "remind me to never ...") is not a refusal.
             if (Complement(word)) break;
             if (InQuote(request, s, w)) continue;
             var next = w + 1 < request.Words && request.WordClause[w + 1] == clause ? request.Word(w + 1) : default;
@@ -407,7 +405,6 @@ internal static class ArgumentRepair
             ref var arg = ref s.Args[a];
             if (arg.Param < 0 || arg.Removed) continue;
             var param = tool.Params[arg.Param];
-            // An inferred value is the game's, not the player's: the request need not state it.
             if (param.Inferred) continue;
             if (param.Kind is ParamKind.Integer or ParamKind.Number && arg.Kind == ValueKind.Number && param.Options.Length == 0)
             {
@@ -747,7 +744,6 @@ internal static class ArgumentRepair
         var explicitYear = 0.0;
         var stated = yearWord.Length == 4 && RepairText.TryParseDecimal(yearWord, out explicitYear) && explicitYear >= 1900 && explicitYear <= 2200;
         if (stated) year = (int)explicitYear;
-        // With no year, a month and day that already passed this year mean the next one ("on January 5" said in November).
         else if (day <= DateTime.DaysInMonth(year, month) && new DateTime(year, month, day) < today.Date) year++;
         if (day > DateTime.DaysInMonth(year, month)) return false;
         date = new DateTime(year, month, day);
@@ -1058,9 +1054,6 @@ internal static class ArgumentRepair
         return at;
     }
 
-    // A second call to the same tool whose text is only a piece of an earlier call's text ("rye" after
-    // "turkey sandwich on rye"), with every other argument the same, repeats that call: the request names the
-    // piece once, inside the earlier value. Duplicate calls are dropped (Apache-2.0 cactus-compute llms.txt).
     static bool Fragment(RepairScratch s, RepairText request, ReadOnlySpan<byte> kept, ReadOnlySpan<byte> candidate)
     {
         var fragments = 0;
@@ -1171,9 +1164,6 @@ internal static class ArgumentRepair
         return found;
     }
 
-    // 4.x grounding: free text must come from the conversation, every word of it ("05 minutes" for
-    // "negative 5 minutes", or a resolved date for "yesterday", is not); semantics from the Apache-2.0
-    // cactus-compute llms.txt ("Arguments contain only values evidenced in the input").
     static bool WordsGrounded(RepairText scratch, ReadOnlySpan<byte> text, RepairText request, RepairText history, bool userCopy)
     {
         scratch.Load(text);
@@ -1188,7 +1178,6 @@ internal static class ArgumentRepair
             if (history.HasWordOrJoined(word, userCopy)) continue;
             if (digits == 0)
             {
-                // A clock's am/pm restates the hour's half of the day; it adds no value of its own.
                 if (word.SequenceEqual("am"u8) || word.SequenceEqual("pm"u8)) continue;
                 return false;
             }
@@ -1201,8 +1190,6 @@ internal static class ArgumentRepair
         return true;
     }
 
-    // A number restated in digits ("7" for "seven", "07:00" or "19:00" for "seven pm") is evidenced; a padded
-    // number outside a clock ("05 minutes" for "negative 5 minutes") is not.
     static bool NumberGrounded(ReadOnlySpan<byte> digits, bool clock, RepairText request, RepairText history)
     {
         if (!RepairText.TryParseDecimal(digits, out var n)) return false;
@@ -1213,13 +1200,8 @@ internal static class ArgumentRepair
         return clock && n == 12 && (history.HasWord("noon"u8) || history.HasWord("midnight"u8));
     }
 
-    // A number is evidenced by the request or an earlier turn, never by the system text's own wording: the
-    // instructions' "exactly one call" or the date fact's clock do not state a timer's minutes.
-    // "negative 5" states -5: a value that keeps the 5 and drops the sign is not what the request said.
     static bool Stated(double number, RepairText request, RepairText history) => request.HasSignedNumber(number) || history.HasTurnNumber(number);
 
-    // A value made only of the tool's own name words ("timer" for set_cooking_timer) restates the call, not a
-    // value the user gave: the model filled the slot itself.
     static bool EchoesToolName(RepairText value, RepairTool tool)
     {
         if (value.Words == 0 || tool.NameWords.Length == 0) return false;
@@ -1234,7 +1216,6 @@ internal static class ArgumentRepair
         return true;
     }
 
-    // A closed set of names ("Maya", "Dr. Patel") is grounded only when the conversation names the chosen one.
     static bool NamedOption(RepairParam param, ReadOnlySpan<byte> value, RepairText history)
     {
         for (var o = 0; o < param.Options.Length; o++)

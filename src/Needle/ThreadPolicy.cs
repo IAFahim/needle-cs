@@ -49,12 +49,10 @@ public readonly struct ThreadPolicy
         ExplicitCpus = explicitCpus;
     }
 
-    /// <summary>The thread count used for 0 ("automatic", as upstream's set_threads(0)): one per physical core, at most 4.</summary>
     public static int AutoThreads { get; } = DetectAutoThreads();
 
     static int DetectAutoThreads()
     {
-        // Two logical CPUs per core share that core's matrix units, so a second thread per core only adds barrier cost.
         var cores = 0;
         try { cores = Topology.PhysicalPerformanceCores(); }
         catch (Exception) { }

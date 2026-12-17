@@ -93,7 +93,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     int specVersion;
     int lastForwardCount;
 
-    /// <summary>The most tokens one forward pass takes; <see cref="Feed"/> walks a longer input in chunks of this size.</summary>
     public int ChunkSize => chunk;
     float* poolMax, poolSum, poolAcc, poolCells, cell;
     bool pooling;
@@ -927,8 +926,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     void RunTokenTeam(int position, bool wantLogits)
     {
-        // Decode output does not depend on the member count (see AttentionBatch.Plan), so the pool may
-        // shrink the team while other work keeps the cores busy and grow it back once barriers stop stalling.
         var members = pool.TeamMembers;
         var job = BuildTeamJob(1, position, wantLogits, members);
         clock.PoolRun();
@@ -944,8 +941,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     void RunBatchTeam(int position, int count, bool wantLogits)
     {
-        // Prefill output does not depend on the member count either, so it runs on the team size the
-        // decode runs settled on (prefill timings are not fed back: a chunk costs far more than a token).
         var members = pool.SettledTeamMembers;
         var job = BuildTeamJob(count, position, wantLogits, members);
         clock.PoolRun();
@@ -1113,7 +1108,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 #if NEEDLE_SIMD
                 if (splitPrepare)
                 {
-                    // With a serial MLP only the lead holds the new stream: wait for its combine.
                     if (!parallelMlp && l > 0) Pool.Barrier(job.Barrier);
                     var source = l == 0 || member == lead || !parallelMlp ? s : privateStream;
                     Ops.RmsStats(source, streamWidth, out var inverse, out var rawPeak);
@@ -1590,8 +1584,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     void RunLayerTeam(int l, int count, int position)
     {
         var site = g.SiteOf(l);
-        // The settled adaptive size, as for the fused prefill: a full team on a busy machine waits on
-        // starved workers at every barrier.
         var members = pool.SettledTeamMembers;
         var job = new LayerJob
         {

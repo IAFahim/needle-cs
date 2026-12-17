@@ -47,12 +47,9 @@ public sealed class ParityTests : IDisposable
     public void TokenByTokenDecodeIsBitIdenticalAcrossThreadCounts()
     {
         var ids = MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(Assets.Golden, "case0/ids.bin"))).ToArray();
-        // Past 64 positions decode attention splits positions into partial softmaxes; their count must not
-        // follow the thread count (it did on x64: 3+ threads merged two partials where 1-2 threads merged none).
         var serial = DecodeLogits(ids, 100, 1, false);
         foreach (var threads in new[] { 2, 3, 4, 6, 8 })
             AssertSameBits(serial, DecodeLogits(ids, 100, threads, false), $"threads {threads}");
-        // A 4-thread pool whose adaptive team size changes token by token.
         AssertSameBits(serial, DecodeLogits(ids, 100, 4, true), "adaptive team");
     }
 
@@ -61,7 +58,6 @@ public sealed class ParityTests : IDisposable
     {
         var ids = MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(Assets.Golden, "case0/ids.bin"))).ToArray();
         ids = ids.AsSpan(0, Math.Min(ids.Length, 100)).ToArray();
-        // Pooling (as NeedleSession runs it) prefills layer by layer instead of the fused team.
         foreach (var pooling in new[] { false, true })
         {
             float[][]? full = null;

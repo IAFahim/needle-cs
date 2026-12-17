@@ -289,8 +289,6 @@ internal static unsafe class Quant
     static void PrepareFakeGroups(float* x, float a8Peak, float rmsInv, int bits, in Activations a) =>
         PrepareFakeGroupsRange(x, a8Peak, rmsInv, bits, a, 0, a.Groups);
 
-    // Whether Ops.RmsStats plus PrepareFakeGroupsRange over any split of the groups reproduces
-    // PrepareRmsFakeA8 bit for bit on this machine, so a caller may shard the hyper prepare.
     internal static bool CanSplitRmsFakeA8 =>
         Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.RmsFakeA8 == null);
 

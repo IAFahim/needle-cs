@@ -7,8 +7,6 @@ using UnityEngine.Assemblies;
 
 namespace Needle.Unity.Tests
 {
-    // Checks the two plugin DLLs the package ships and which kernel provider the Editor ends up
-    // with. None of these need a model file.
     public sealed class PackageTests
     {
         const string SidecarName = "Needle.Inference.Net10";

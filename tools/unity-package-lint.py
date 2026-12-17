@@ -24,7 +24,6 @@ REQUIRED_DLLS = [
     "Runtime/Plugins/netstandard2.1/Needle.Inference.dll",
     "Runtime/Plugins/net10.0/Needle.Inference.Net10.dll",
 ]
-# Syntax Unity 7's C# 9 compiler rejects, with what to write instead.
 NEWER_SYNTAX = [
     (re.compile(r'"[^"\n]*"u8'), 'u8 string literal (C# 11); use Encoding.UTF8.GetBytes'),
     (re.compile(r'^\s*namespace\s+[\w.]+\s*;', re.M), 'file-scoped namespace (C# 10); use a block'),
@@ -61,7 +60,7 @@ def main():
     metas = set()
     for rel in files:
         if not (PACKAGE / rel).exists():
-            continue  # deleted in the working tree
+            continue
         if rel.suffix == ".meta":
             metas.add(rel)
         else:

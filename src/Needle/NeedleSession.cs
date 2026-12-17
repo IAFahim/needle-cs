@@ -398,7 +398,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
         turnOne = true;
     }
 
-    /// <summary>Replaces the system facts and starts a new conversation. The tools and the model stay as they are.</summary>
     public void SetSystem(string? text)
     {
         systemText = text ?? "";
@@ -527,8 +526,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
 
     enum TurnPhase : byte { Idle, Prefill, Reason, Respond, Calls, Done }
 
-    // Everything a turn carries from one step to the next. Ask runs the steps back to back; a streamed turn runs
-    // them a slice at a time. Both run the same code in the same order, so their output is the same bit for bit.
     struct TurnCursor
     {
         public TurnPhase Phase;
@@ -567,10 +564,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
         return reply;
     }
 
-    /// <summary>
-    /// Starts a turn: checks the input, encodes the prompt and queues it for prefill. False when the turn already
-    /// ended (the reply is in <see cref="TurnResult"/>); the model has not run yet either way.
-    /// </summary>
     bool BeginTurn(ReadOnlySpan<byte> input, bool toolResult, bool typed)
     {
         turn = default;
@@ -601,10 +594,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Runs one step of the current turn: one prefill chunk, one reasoning or response token, one call step (a
-    /// token, or a jump-forward or speculative chunk) or the closing. True when the turn has ended.
-    /// </summary>
     bool StepTurn(Span<byte> calls, Span<byte> reasoning, Span<byte> response)
     {
         if (HostCancelled) return End(Abandon(ReplyStatus.Cancelled, FailureReason.None, turn.Progress));
@@ -624,8 +613,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
         }
     }
 
-    // Engine.Feed walks a prompt in chunks of the engine's chunk size, so feeding it one chunk per step runs
-    // exactly the same forward passes as feeding it whole.
     void PrefillStep()
     {
         var total = turn.Progress.PromptTokens;
@@ -729,7 +716,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
         return End(FinishCalls(calls));
     }
 
-    /// <summary>One pass of the constrained call loop: a token, or a forced or speculative chunk.</summary>
     Reply? CallStep(out bool complete)
     {
         complete = false;
@@ -894,7 +880,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
             progress.Flags |= ToFlags(lastRepair);
         }
         if (required <= calls.Length) new ReadOnlySpan<byte>(restored, 0, required).CopyTo(calls);
-        // 4.x: a call below the floor is withheld unless a trigger routed it; a grounding gate withholds it either way.
         var refused = confidence < options.RefuseBelow && route == 0 || (lastRepair & RepairOutcome.Ungrounded) != 0;
         var declined = restoredCallCount == 0 && required <= calls.Length;
         var status = required > calls.Length ? ReplyStatus.Failed : declined ? ReplyStatus.Declined : refused ? ReplyStatus.Refused : ReplyStatus.Called;
@@ -951,8 +936,6 @@ public sealed unsafe partial class NeedleSession : IDisposable
     {
         var startCount = sink.CallCount;
         sink.TryTakeCall(out _);
-        // The neutral per-call form: with repair on, the constrained bytes are kept as on the JSON path, and a
-        // copy of the sink from before the turn lets a repaired call list be replayed into it.
         var record = repairPlan != null;
         var before = record ? sink : default;
         callTextLength = 0;

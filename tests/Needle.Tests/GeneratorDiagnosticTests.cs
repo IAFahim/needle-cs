@@ -11,8 +11,6 @@ using Xunit;
 
 namespace Needle.Tests;
 
-// Drives the generator and ToolsAnalyzer through Roslyn on small C# 9 sources (Unity's language version), with
-// stand-ins for the UnityEngine types, and checks each diagnostic's ID, message and place.
 public sealed class GeneratorDiagnosticTests
 {
     const string Usings = "using System.ComponentModel;\nusing Needle;\nusing Needle.Tools;\n";
@@ -36,7 +34,6 @@ public sealed class GeneratorDiagnosticTests
 
     sealed record Result(ImmutableArray<Diagnostic> Generator, ImmutableArray<Diagnostic> Analyzer, ImmutableArray<Diagnostic> Compiler, string Generated, string Source)
     {
-        // Generator diagnostics carry a file location with no syntax tree, so the span is read from the source itself.
         public string Marked(Diagnostic diagnostic)
         {
             var text = diagnostic.Location.SourceTree?.ToString() ?? Source;
@@ -50,7 +47,6 @@ public sealed class GeneratorDiagnosticTests
 
     Result? last;
 
-    // xUnit makes a new instance per test, so the last run is this test's own.
     string Marked(Diagnostic diagnostic) => last!.Marked(diagnostic);
 
     Result Run(string source)
@@ -117,8 +113,6 @@ public sealed class GeneratorDiagnosticTests
                 [Tool("Set a countdown timer.")] void SetTimer(int minutes);
             }
             """);
-        // Its output implements the net10 IToolSet (static abstract members), which C# 9 cannot compile; Unity builds
-        // against the netstandard2.1 plugin, where that interface does not exist. Only the diagnostics matter here.
         Assert.Empty(result.Needle);
     }
 

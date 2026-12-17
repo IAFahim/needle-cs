@@ -39,7 +39,6 @@ internal unsafe struct GrammarPath
     public const int MaxDepth = 16;
     public const int Words = 2 + MaxDepth * 3;
     public int Depth;
-    /// <summary>Tools the first call must use (a 4.x trigger matched); 0 means any tool, and no call is then required.</summary>
     public ulong Route;
     public fixed ulong Raw[MaxDepth * 3];
 
@@ -342,8 +341,6 @@ internal sealed unsafe class Grammar : IDisposable
 
     public static bool Complete(in GrammarState state) => state.Depth == 0;
 
-    // True when the innermost frame is a schema object waiting for a property name (just after '{' or ','),
-    // so a replay can translate an original key into the alias this object expects.
     internal static bool AwaitsKey(GrammarProgram* g, GrammarPath* s, out int first, out int count, out uint used)
     {
         first = 0;

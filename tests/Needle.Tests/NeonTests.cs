@@ -707,8 +707,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Neon.Kron is one fused multiply-add per term, accumulated in index order from zero; this is that
-    // order written with MathF.FusedMultiplyAdd, so the comparison is bit for bit.
     [Theory]
     [InlineData(24, 32, 32, 32)]
     [InlineData(32, 32, 32, 16)]
@@ -781,8 +779,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Neon.Prepare against Neon.Hadamard (the original vector rotation) and the original truncating
-    // quantiser, bit for bit, including tokens after the first.
     [Theory]
     [InlineData(2)]
     [InlineData(4)]
@@ -830,8 +826,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Sharding the hyper prepare by groups (Ops.RmsStats, then PrepareFakeGroupsRange per shard)
-    // must reproduce PrepareRmsFakeA8 bit for bit wherever Quant.CanSplitRmsFakeA8 says so.
     [Theory]
     [InlineData(2, 768)]
     [InlineData(4, 3072)]
@@ -888,7 +882,6 @@ public sealed unsafe class NeonTests
             Assert.Equal(BitConverter.SingleToInt32Bits(Scalar.HalfToSingle(norms[g]) * 0.37f), BitConverter.SingleToInt32Bits(factors[g]));
     }
 
-    // A token decoded alone (TapsHead) and inside a prefill chunk (Taps3) must convolve identically.
     [Fact]
     public void TapsHeadIsBitExactToTaps3()
     {
@@ -963,8 +956,6 @@ public sealed unsafe class NeonTests
         AssertBits(actual, expected, 4 * dim, "CombineDiff4x4");
     }
 
-    // The fused attention gate (per-head gate and peaks, then the groups at the folded peak) must
-    // prepare the same activations as PrepareGateFakeA8 over the whole row.
     [Fact]
     public void FusedAttentionGateMatchesGateFakeA8()
     {
