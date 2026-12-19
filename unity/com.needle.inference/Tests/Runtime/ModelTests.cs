@@ -8,8 +8,6 @@ using UnityEngine;
 
 namespace Needle.Unity.Tests
 {
-    // End-to-end checks with the real weights, inside the Unity Editor's runtime. They are Ignored
-    // when the files are missing, unless NEEDLE_REQUIRE_MODEL=1 (see NeedleTestAssets).
     public sealed class ModelTests
     {
         [OneTimeSetUp]

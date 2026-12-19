@@ -1,11 +1,5 @@
 .intel_syntax noprefix
 .text
-# One entry point per weight width. Argument: pointer to a block of 8-byte fields
-#   0 packed   8 rowBytes  16 norms  24 groups  32 stride  40 weightedScales  48 offsets
-#  56 values  64 scaled   72 tables  80 y       88 count   96 prefetchDistance
-# 104 cols   112 ldy (both read by the pair kernels only)
-# The first instruction (mov rax, rdi | mov rax, rcx) is patched per ABI at load time.
-# Only ymm0-5 and ymm16-31 are written, so the Win64 callee-saved xmm6-15 stay intact.
 
 .macro CORR acc, k
     vxorps \acc, \acc, \acc
@@ -164,12 +158,6 @@ block4:
     KERNEL 4, 64
 .balign 64, 0xcc
 
-# Two rows x four tokens (Gemv.Pair4), for prefill tiles. Extra fields: 104 cols, 112 ldy (floats).
-# scaled holds eight rows of stride floats: (row r, token t) at (4r + t) * stride.
-# GPRs: r8 packed pair base, r9 rowBytes, r10 norms pair base, r11 norm row bytes, rbx scaled,
-# rbp prefetch distance, r12 cols (3 * stride bytes during corrections), r13 3 * cols,
-# r15 stride bytes, rcx/rdx/rsi/rdi/r14 scratch.
-
 .macro PCORR tokens
     vxorps ymm0, ymm0, ymm0
     vxorps ymm1, ymm1, ymm1
@@ -218,7 +206,6 @@ block4:
     vfnmadd231ps \acc1, ymm21, \off
 .endm
 
-# PDOT acc, x, xhi-offsets via memory operands, scale address
 .macro PDOT acc, x0, x1, x2, x3, scale
     vpxord ymm22, ymm22, ymm22
     vpxord ymm23, ymm23, ymm23
@@ -261,7 +248,6 @@ block4:
 .endif
 .endm
 
-# Store lanes of xmm4 to y[0], y[ldy], y[2 ldy], y[3 ldy] with y in rcx and ldy bytes in rdx.
 .macro PSTORE tokens
     vhaddps ymm4, ymm0, ymm1
 .if \tokens == 4

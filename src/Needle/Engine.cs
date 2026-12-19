@@ -93,7 +93,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     int specVersion;
     int lastForwardCount;
 
-    /// <summary>The most tokens one forward pass takes; <see cref="Feed"/> walks a longer input in chunks of this size.</summary>
     public int ChunkSize => chunk;
     float* poolMax, poolSum, poolAcc, poolCells, cell;
     bool pooling;
@@ -114,6 +113,10 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     public ReadOnlySpan<float> Logits => new(logits, model.Embedding.Rows);
 
+    static nuint Align64(nuint bytes) => (bytes + 63) & ~(nuint)63;
+
+    static nuint SlotBytes<T>(nuint count) where T : unmanaged => Align64(count * (nuint)sizeof(T));
+
     internal EngineCore(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared, TClock clock, int slots = 0, bool speculative = true)
     {
         Kernels.EnsureDefault();
@@ -132,30 +135,88 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         historyPerLayer = (ConvTaps - 1) * (qWidth + kWidth + vWidth);
         embeddingScale = MathF.Sqrt(dim);
 
-        var batchPoolRows = model.Confidence != null ? (g.Layers + 1) * model.Confidence->Probes : 0;
-        var batchStateFloats = (nuint)(g.Layers * historyPerLayer + g.SiteCount * EngramHistory * dim + 2 + batchPoolRows * (dim + 2));
-        var kvKeys = (nuint)capacity * (nuint)g.Layers * (nuint)kWidth;
-        var kvValues = (nuint)capacity * (nuint)g.Layers * (nuint)vWidth;
-        var kvScales = (nuint)capacity * (nuint)g.Layers * (nuint)g.KvHeads;
-        var batchScratchFloats = (nuint)model.Embedding.Rows + (nuint)(ConvTaps * (qWidth + kWidth + vWidth)) + (nuint)((EngramHistory + 1) * dim);
-        var extra = slots > 0
-            ? (nuint)slots * (2 * batchStateFloats * sizeof(float) + kvKeys + kvValues + 2 * kvScales * sizeof(float) + (nuint)dim * sizeof(float))
-                + (nuint)chunk * batchScratchFloats * sizeof(float)
-            : 0;
-        var kvBytes = (nuint)capacity * (nuint)g.Layers * (nuint)(kWidth + vWidth + 2 * g.KvHeads * sizeof(float));
-        arena = new Arena(kvBytes + (nuint)chunk * 160_000 + (nuint)capacity * 512 + (16u << 20) + extra);
+        var members = Math.Max(pool.Members, 1);
+        var streamStride = (streamWidth / Cq.GroupSize + 7) & ~7;
+        var dimStride = (dim / Cq.GroupSize + 7) & ~7;
+        poolRows = model.Confidence != null ? (g.Layers + 1) * model.Confidence->Probes : 0;
+        var poolFloats = poolRows * (dim + 2);
+        var stateFloats = (nuint)(g.Layers * historyPerLayer + g.SiteCount * EngramHistory * dim + 2 + poolFloats);
+        var mlpBaseScratch = HadamardMlp.ScratchFloats(dim, g.HadaRows * g.HadaCols);
+        mlpPrivateStride = ((dim + 15) & ~15) + ((mlpBaseScratch + 15) & ~15);
+        var half = g.QkDim / 2;
+        var totalArena =
+            3 * SlotBytes<float>((nuint)(chunk * streamWidth))
+            + 2 * SlotBytes<float>((nuint)(chunk * Lanes))
+            + 2 * SlotBytes<float>((nuint)(chunk * Lanes * Lanes))
+            + SlotBytes<float>((nuint)(chunk * Lanes))
+            + 3 * SlotBytes<float>((nuint)(chunk * dim))
+            + SlotBytes<sbyte>((nuint)(chunk * streamWidth)) + 2 * SlotBytes<float>((nuint)(chunk * streamStride))
+            + SlotBytes<sbyte>((nuint)(chunk * dim)) + 2 * SlotBytes<float>((nuint)(chunk * dimStride))
+            + SlotBytes<sbyte>((nuint)dim) + 2 * SlotBytes<float>((nuint)dimStride)
+            + SlotBytes<float>((nuint)((chunk + ConvTaps - 1) * qWidth))
+            + SlotBytes<float>((nuint)((chunk + ConvTaps - 1) * kWidth))
+            + SlotBytes<float>((nuint)((chunk + ConvTaps - 1) * vWidth))
+            + SlotBytes<float>((nuint)(chunk * qWidth))
+            + SlotBytes<float>((nuint)(chunk * kWidth))
+            + SlotBytes<float>((nuint)(chunk * vWidth))
+            + 2 * SlotBytes<float>((nuint)(chunk * g.OutputWidth))
+            + SlotBytes<float>((nuint)(chunk * dim))
+            + SlotBytes<float>((nuint)(4 * dim))
+            + 3 * SlotBytes<float>((nuint)(chunk * dim))
+            + SlotBytes<float>((nuint)((chunk + EngramHistory) * dim))
+            + SlotBytes<float>((nuint)model.Embedding.Rows)
+            + SlotBytes<sbyte>((nuint)(chunk * qWidth))
+            + SlotBytes<float>((nuint)(chunk * g.Heads))
+            + SlotBytes<int>((nuint)(chunk * g.EngramTables))
+            + SlotBytes<TeamBarrier>(1)
+            + (Attention.CanSplitPositions ? SlotBytes<float>((nuint)chunk * (nuint)g.KvHeads * 8 * Attention.PartialFloats) : 0)
+            + SlotBytes<int>((nuint)chunk * (nuint)g.KvHeads)
+            + SlotBytes<int>(8 * 16)
+            + SlotBytes<float>((nuint)(Math.Max(g.Heads, 8) * 16))
+            + SlotBytes<float>((nuint)(mlpBaseScratch + members * Math.Max(128, 4 * g.HadaCols) + 16))
+            + SlotBytes<float>((nuint)(members * mlpPrivateStride))
+            + SlotBytes<float>((nuint)HadamardMlp.TeamBackFloats(g.HadaRows * g.HadaCols))
+            + SlotBytes<float>((nuint)(members * streamWidth))
+            + SlotBytes<LayerWeights>((nuint)g.Layers)
+            + (g.SiteCount > 0 ? SlotBytes<EngramSite>((nuint)g.SiteCount) : 0)
+            + SlotBytes<sbyte>((nuint)capacity * (nuint)g.Layers * (nuint)kWidth)
+            + SlotBytes<sbyte>((nuint)capacity * (nuint)g.Layers * (nuint)vWidth)
+            + 2 * SlotBytes<float>((nuint)capacity * (nuint)g.Layers * (nuint)g.KvHeads)
+            + SlotBytes<float>((nuint)half)
+            + 2 * SlotBytes<float>((nuint)(capacity * half))
+            + SlotBytes<float>((nuint)dim)
+            + (poolRows > 0 ? SlotBytes<float>((nuint)(chunk * dim)) : 0)
+            + 2 * SlotBytes<float>(stateFloats);
+        slotCount = Math.Max(0, slots);
+        if (slotCount > 0)
+        {
+            var perSlot =
+                2 * SlotBytes<float>(stateFloats)
+                + SlotBytes<sbyte>((nuint)capacity * (nuint)g.Layers * (nuint)kWidth)
+                + SlotBytes<sbyte>((nuint)capacity * (nuint)g.Layers * (nuint)vWidth)
+                + 2 * SlotBytes<float>((nuint)capacity * (nuint)g.Layers * (nuint)g.KvHeads)
+                + SlotBytes<float>((nuint)dim);
+            totalArena +=
+                (nuint)slotCount * perSlot
+                + SlotBytes<float>((nuint)chunk * (nuint)model.Embedding.Rows)
+                + SlotBytes<float>((nuint)(chunk * ConvTaps) * (nuint)qWidth)
+                + SlotBytes<float>((nuint)(chunk * ConvTaps) * (nuint)kWidth)
+                + SlotBytes<float>((nuint)(chunk * ConvTaps) * (nuint)vWidth)
+                + SlotBytes<float>((nuint)chunk * (nuint)(EngramHistory + 1) * (nuint)dim);
+        }
+        arena = new Arena(totalArena + 4096);
 
-        stream = arena.Take<float>((nuint)(chunk * streamWidth));
-        nextStream = arena.Take<float>((nuint)(chunk * streamWidth));
-        normalizedStream = arena.Take<float>((nuint)(chunk * streamWidth));
+        stream = arena.TakeUncleared<float>((nuint)(chunk * streamWidth));
+        nextStream = arena.TakeUncleared<float>((nuint)(chunk * streamWidth));
+        normalizedStream = arena.TakeUncleared<float>((nuint)(chunk * streamWidth));
         preOut = arena.Take<float>((nuint)(chunk * Lanes));
         postOut = arena.Take<float>((nuint)(chunk * Lanes));
         resOut = arena.Take<float>((nuint)(chunk * Lanes * Lanes));
         postGate = arena.Take<float>((nuint)(chunk * Lanes));
         residualMix = arena.Take<float>((nuint)(chunk * Lanes * Lanes));
-        input = arena.Take<float>((nuint)(chunk * dim));
-        residual = arena.Take<float>((nuint)(chunk * dim));
-        quantizedInput = arena.Take<float>((nuint)(chunk * dim));
+        input = arena.TakeUncleared<float>((nuint)(chunk * dim));
+        residual = arena.TakeUncleared<float>((nuint)(chunk * dim));
+        quantizedInput = arena.TakeUncleared<float>((nuint)(chunk * dim));
         var fourBitModel = model.ProjectionBits == 4;
         streamAct = new Activations(ref arena, chunk, streamWidth, fourBitModel);
         dimAct = new Activations(ref arena, chunk, dim, fourBitModel);
@@ -163,32 +224,30 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         qRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * qWidth));
         kRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * kWidth));
         vRaw = arena.Take<float>((nuint)((chunk + ConvTaps - 1) * vWidth));
-        qConv = arena.Take<float>((nuint)(chunk * qWidth));
-        kConv = arena.Take<float>((nuint)(chunk * kWidth));
-        vConv = arena.Take<float>((nuint)(chunk * vWidth));
-        gateOut = arena.Take<float>((nuint)(chunk * g.OutputWidth));
-        attnOut = arena.Take<float>((nuint)(chunk * g.OutputWidth));
-        attnProj = arena.Take<float>((nuint)(chunk * dim));
+        qConv = arena.TakeUncleared<float>((nuint)(chunk * qWidth));
+        kConv = arena.TakeUncleared<float>((nuint)(chunk * kWidth));
+        vConv = arena.TakeUncleared<float>((nuint)(chunk * vWidth));
+        gateOut = arena.TakeUncleared<float>((nuint)(chunk * g.OutputWidth));
+        attnOut = arena.TakeUncleared<float>((nuint)(chunk * g.OutputWidth));
+        attnProj = arena.TakeUncleared<float>((nuint)(chunk * dim));
         scratch = arena.Take<float>((nuint)(4 * dim));
-        engramInput = arena.Take<float>((nuint)(chunk * dim));
-        engramKey = arena.Take<float>((nuint)(chunk * dim));
-        engramConv = arena.Take<float>((nuint)(chunk * dim));
+        engramInput = arena.TakeUncleared<float>((nuint)(chunk * dim));
+        engramKey = arena.TakeUncleared<float>((nuint)(chunk * dim));
+        engramConv = arena.TakeUncleared<float>((nuint)(chunk * dim));
         engramValueBuffer = arena.Take<float>((nuint)((chunk + EngramHistory) * dim));
         logits = arena.Take<float>((nuint)model.Embedding.Rows);
-        queryInt8 = arena.Take<sbyte>((nuint)(chunk * qWidth));
+        queryInt8 = arena.TakeUncleared<sbyte>((nuint)(chunk * qWidth));
         queryScale = arena.Take<float>((nuint)(chunk * g.Heads));
         engramRows = arena.Take<int>((nuint)(chunk * g.EngramTables));
         barrier = arena.Take<TeamBarrier>(1);
-        attnPartials = arena.Take<float>((nuint)chunk * (nuint)g.KvHeads * 8 * Attention.PartialFloats);
+        attnPartials = Attention.CanSplitPositions ? arena.Take<float>((nuint)chunk * (nuint)g.KvHeads * 8 * Attention.PartialFloats) : null;
         attnArrivals = arena.Take<int>((nuint)chunk * (nuint)g.KvHeads);
         stealCursors = arena.Take<int>(8 * 16);
         gatePeaks = arena.Take<float>((nuint)(Math.Max(g.Heads, 8) * 16));
-        var mlpBaseScratch = HadamardMlp.ScratchFloats(dim, g.HadaRows * g.HadaCols);
-        mlpScratch = arena.Take<float>((nuint)(mlpBaseScratch + Math.Max(pool.Members, 1) * Math.Max(128, 4 * g.HadaCols) + 16));
-        mlpPrivateStride = ((dim + 15) & ~15) + ((mlpBaseScratch + 15) & ~15);
-        mlpPrivate = arena.Take<float>((nuint)(Math.Max(pool.Members, 1) * mlpPrivateStride));
+        mlpScratch = arena.Take<float>((nuint)(mlpBaseScratch + members * Math.Max(128, 4 * g.HadaCols) + 16));
+        mlpPrivate = arena.Take<float>((nuint)(members * mlpPrivateStride));
         mlpBack = arena.Take<float>((nuint)HadamardMlp.TeamBackFloats(g.HadaRows * g.HadaCols));
-        streamPrivate = arena.Take<float>((nuint)(Math.Max(pool.Members, 1) * streamWidth));
+        streamPrivate = arena.Take<float>((nuint)(members * streamWidth));
         blockTable = arena.TakeUncleared<LayerWeights>((nuint)g.Layers);
         for (var l = 0; l < g.Layers; l++) blockTable[l] = model.Blocks[l];
         if (g.SiteCount > 0)
@@ -202,11 +261,8 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         valueScale = arena.TakeUncleared<float>((nuint)capacity * (nuint)g.Layers * (nuint)g.KvHeads);
         BuildRopeTables();
 
-        poolRows = model.Confidence != null ? (g.Layers + 1) * model.Confidence->Probes : 0;
-        var poolFloats = poolRows * (dim + 2);
         cell = arena.Take<float>((nuint)dim);
         poolCells = poolRows > 0 ? arena.Take<float>((nuint)(chunk * dim)) : null;
-        var stateFloats = (nuint)(g.Layers * historyPerLayer + g.SiteCount * EngramHistory * dim + 2 + poolFloats);
         stateBytes = stateFloats * sizeof(float);
         state = arena.Take<float>(stateFloats);
         snapshot = arena.Take<float>(stateFloats);
@@ -224,7 +280,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         snapshotPoolSum = snapshot + (poolSum - state);
         snapshotPoolAcc = snapshot + (poolAcc - state);
         ResetPool();
-        slotCount = Math.Max(0, slots);
         if (slotCount > 0)
         {
             slotViews = new SlotView[slotCount];
@@ -383,14 +438,18 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         var half = g.QkDim / 2;
         ropeFreq = arena.Take<float>((nuint)half);
         RopeFrequencies(g.RopeTheta, g.QkDim, ropeFreq, half);
-        ropeCos = arena.Take<float>((nuint)(capacity * half));
-        ropeSin = arena.Take<float>((nuint)(capacity * half));
+        ropeCos = arena.TakeUncleared<float>((nuint)(capacity * half));
+        ropeSin = arena.TakeUncleared<float>((nuint)(capacity * half));
         for (var p = 0; p < capacity; p++)
             for (var i = 0; i < half; i++)
             {
                 var angle = p * ropeFreq[i];
+#if NETSTANDARD2_1
                 ropeCos[p * half + i] = MathF.Cos(angle);
                 ropeSin[p * half + i] = MathF.Sin(angle);
+#else
+                (ropeSin[p * half + i], ropeCos[p * half + i]) = MathF.SinCos(angle);
+#endif
             }
     }
 
@@ -867,8 +926,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     void RunTokenTeam(int position, bool wantLogits)
     {
-        // Decode output does not depend on the member count (see AttentionBatch.Plan), so the pool may
-        // shrink the team while other work keeps the cores busy and grow it back once barriers stop stalling.
         var members = pool.TeamMembers;
         var job = BuildTeamJob(1, position, wantLogits, members);
         clock.PoolRun();
@@ -884,8 +941,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 
     void RunBatchTeam(int position, int count, bool wantLogits)
     {
-        // Prefill output does not depend on the member count either, so it runs on the team size the
-        // decode runs settled on (prefill timings are not fed back: a chunk costs far more than a token).
         var members = pool.SettledTeamMembers;
         var job = BuildTeamJob(count, position, wantLogits, members);
         clock.PoolRun();
@@ -1028,10 +1083,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 #if NEEDLE_SIMD
         var simdAttnGate = (Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.GateFakeA8 == null)) && g.OutputWidth == g.Heads * g.VDim;
         var parallelPool = members > 1 && job.Confidence != null;
-        // On NEON the MLP stays on the lead: each member would repeat the begin, permute and scale steps
-        // around a Kron that is short there, and three barriers per layer cost more than the split saves.
-        // The stream prepare still splits (one barrier for the lead's combine when the MLP is serial).
-        var parallelMlp = members > 1 && !Simd.UseNeon && HadamardMlp.CanSplit(g.HadaRows, g.HadaCols);
+        var parallelMlp = members > 1 && HadamardMlp.CanSplit(g.HadaRows, g.HadaCols);
         var splitPrepare = members > 1 && Quant.CanSplitRmsFakeA8 && (parallelMlp || Simd.UseNeon);
 #else
         var parallelPool = members > 1 && job.Confidence != null;
@@ -1056,7 +1108,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
 #if NEEDLE_SIMD
                 if (splitPrepare)
                 {
-                    // With a serial MLP only the lead holds the new stream: wait for its combine.
                     if (!parallelMlp && l > 0) Pool.Barrier(job.Barrier);
                     var source = l == 0 || member == lead || !parallelMlp ? s : privateStream;
                     Ops.RmsStats(source, streamWidth, out var inverse, out var rawPeak);
@@ -1533,8 +1584,6 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     void RunLayerTeam(int l, int count, int position)
     {
         var site = g.SiteOf(l);
-        // The settled adaptive size, as for the fused prefill: a full team on a busy machine waits on
-        // starved workers at every barrier.
         var members = pool.SettledTeamMembers;
         var job = new LayerJob
         {

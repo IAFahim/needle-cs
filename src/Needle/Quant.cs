@@ -38,7 +38,7 @@ internal readonly unsafe struct Activations
         Groups = cols / Cq.GroupSize;
         Stride = (Groups + 7) & ~7;
         FourBitModel = fourBitModel;
-        Values = arena.Take<sbyte>((nuint)(tokens * cols));
+        Values = arena.TakeUncleared<sbyte>((nuint)(tokens * cols));
         Scales = arena.Take<float>((nuint)(tokens * Stride));
         Offsets = arena.Take<float>((nuint)(tokens * Stride));
     }
@@ -289,8 +289,6 @@ internal static unsafe class Quant
     static void PrepareFakeGroups(float* x, float a8Peak, float rmsInv, int bits, in Activations a) =>
         PrepareFakeGroupsRange(x, a8Peak, rmsInv, bits, a, 0, a.Groups);
 
-    // Whether Ops.RmsStats plus PrepareFakeGroupsRange over any split of the groups reproduces
-    // PrepareRmsFakeA8 bit for bit on this machine, so a caller may shard the hyper prepare.
     internal static bool CanSplitRmsFakeA8 =>
         Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.RmsFakeA8 == null);
 

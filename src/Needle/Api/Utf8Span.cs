@@ -3,10 +3,6 @@ using System.Text;
 
 namespace Needle;
 
-/// <summary>
-/// UTF-8 text that lives inside the agent. Compare it, copy it or format it without allocating;
-/// <see cref="ToString"/> is the one member that makes a <see cref="string"/>.
-/// </summary>
 public readonly ref struct Utf8Span
 {
     public Utf8Span(ReadOnlySpan<byte> bytes) => Bytes = bytes;
@@ -21,12 +17,10 @@ public readonly ref struct Utf8Span
 
     public bool Equals(ReadOnlySpan<byte> utf8) => Bytes.SequenceEqual(utf8);
 
-    /// <summary>Ordinal comparison with a .NET string, without allocating.</summary>
     public bool Equals(string? text) => text != null && Utf8Compare.EqualsOrdinal(Bytes, text.AsSpan());
 
     public bool Equals(ReadOnlySpan<char> text) => Utf8Compare.EqualsOrdinal(Bytes, text);
 
-    /// <summary>The number of UTF-16 chars <see cref="TryCopyTo"/> needs.</summary>
     public int CharCount => Bytes.IsEmpty ? 0 : Encoding.UTF8.GetCharCount(Bytes);
 
     public bool TryCopyTo(Span<char> destination, out int charsWritten)

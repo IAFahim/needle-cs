@@ -11,10 +11,6 @@ using Needle;
 
 namespace Needle.Cli;
 
-// The six 4.x acceptance suites (tests/eval/environments) scored with upstream's rule.
-// Suites and rule are derived from the Apache-2.0 cactus-compute 4.2.0 package
-// (cactus/environments/*.py, _harness.py, cactus/agent/grounding.py); tools/eval_rule.py
-// is the Python twin used to score upstream libcactus 4.x on the same bytes.
 internal sealed record SuiteCase(string Query, string Category, bool Critical, string WantJson, string[] WantKeys);
 
 internal sealed record Suite(string Name, string System, string ToolsJson, IReadOnlyList<SuiteCase> Cases);
@@ -139,7 +135,6 @@ internal static class EvalSuites
     static readonly Regex IsoStamp = new(@"\d{4}-\d{2}-\d{2}", RegexOptions.CultureInvariant);
     static readonly Regex DateKey = new(@"(?<![A-Za-z])date:", RegexOptions.CultureInvariant);
 
-    // cactus.agent.grounding._with_date_fact with the clock pinned to `date`.
     public static string WithDateFact(string system, string date)
     {
         if (DateKey.IsMatch(system) || IsoStamp.IsMatch(system)) return system;
@@ -156,13 +151,10 @@ internal static class EvalSuites
         if (got.Count > 0 && (result.Validation.Ungrounded.Count > 0 || result.Validation.Negated)) { got = Array.Empty<FunctionCall>(); gated = "validation"; }
         if (got.Count > 0 && (result.Confidence ?? 0f) < minConfidence) { got = Array.Empty<FunctionCall>(); gated = "confidence"; }
         var keys = got.Select(call => CallKey(call.Name, call.ArgumentsJson)).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        // The package's harness reads only function_calls, validation and confidence, so an envelope
-        // with success false still scores on its (empty) calls.
         var ok = keys.SequenceEqual(item.WantKeys);
         return new SuiteCaseResult(item, result, keys, gated, ok, wallMs);
     }
 
-    // cactus.environments._harness._key: casefolded strings, integral floats as ints, sorted keys.
     public static string CallKey(string name, string argumentsJson)
     {
         var b = new StringBuilder("{\"arguments\":");

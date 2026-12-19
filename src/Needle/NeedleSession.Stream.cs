@@ -2,8 +2,6 @@ using System;
 
 namespace Needle;
 
-// The pieces a streamed turn needs from the session: start a turn, run it one step at a time, read how far it has
-// got, and restore and repair the calls that have closed so far without touching the final answer's buffers.
 public sealed unsafe partial class NeedleSession
 {
     byte[]? provisionalInput;
@@ -12,22 +10,18 @@ public sealed unsafe partial class NeedleSession
     CallSpan[]? provisionalSpans;
     RepairScratch? provisionalScratch;
 
-    /// <summary>True while a turn has started and not ended.</summary>
     internal bool TurnRunning => turn.Phase is not (TurnPhase.Idle or TurnPhase.Done);
 
-    /// <summary>True once the current turn has ended; its reply is <see cref="TurnResult"/>.</summary>
     internal bool TurnEnded => turn.Phase == TurnPhase.Done;
 
     internal Reply TurnResult => turn.Result;
 
-    /// <summary>Prompt tokens fed plus tokens decoded so far in this turn: the work a slice budget counts.</summary>
     internal int TurnWork => turn.PromptFed + turn.Progress.DecodeTokens;
 
     internal int TurnReasoningLength => turn.Progress.ReasoningLength;
 
     internal int TurnResponseLength => turn.Progress.ResponseLength;
 
-    /// <summary>The constrained call text generated so far in this turn (tool and key aliases, not yet restored).</summary>
     internal ReadOnlySpan<byte> TurnCallText => turn.CallsReady ? new ReadOnlySpan<byte>(callText, 0, callTextLength) : default;
 
     internal byte[] CallTextBuffer => callText;
@@ -36,16 +30,12 @@ public sealed unsafe partial class NeedleSession
 
     internal ThreadPolicy Threading => options.ResolvedThreading;
 
-    /// <summary>The tool behind a generated (aliased) tool name.</summary>
     internal bool TryFindToolAlias(ReadOnlySpan<byte> alias, out int tool) => allTools.Aliases.TryFindTool(alias, out tool);
 
-    /// <summary>Starts a turn to be run with <see cref="StepStreamed"/>. False when it ended before the model ran.</summary>
     internal bool BeginStreamed(ReadOnlySpan<byte> input, bool toolResult) => BeginTurn(input, toolResult, typed: false);
 
-    /// <summary>Runs one step of the turn started with <see cref="BeginStreamed"/>. True when the turn has ended.</summary>
     internal bool StepStreamed(Span<byte> calls, Span<byte> reasoning, Span<byte> response) => StepTurn(calls, reasoning, response);
 
-    /// <summary>Ends an unfinished turn as cancelled; like any cancelled turn, this forgets the conversation.</summary>
     internal void AbandonTurn()
     {
         if (TurnRunning) End(Abandon(ReplyStatus.Cancelled, FailureReason.None, turn.Progress));
@@ -61,11 +51,6 @@ public sealed unsafe partial class NeedleSession
         if (repairPlan != null) provisionalScratch = new RepairScratch(callSpans.Length, Math.Max(64, callSpans.Length * 4), restored.Length + repairPlan.LongestValue * 8);
     }
 
-    /// <summary>
-    /// Restores and repairs the calls whose text ends at <paramref name="closeEnd"/> and reports the last of them as it
-    /// stands with only the calls so far known. The final answer repairs the whole list again, so this is provisional:
-    /// a later call can still change or drop it. Uses buffers of its own and never touches the final answer's.
-    /// </summary>
     internal bool TryProvisionalCall(int closeEnd, out int tool, out ReadOnlySpan<byte> arguments, out bool withheld, out bool ungrounded)
     {
         EnsureStreamBuffers();

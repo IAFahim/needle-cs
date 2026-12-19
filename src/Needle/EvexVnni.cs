@@ -6,12 +6,6 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Needle;
 
-// AVX512-VNNI (EVEX VPDPBUSD) GEMV row blocks for CPUs that have it without VEX AVX-VNNI (AMD Zen 4,
-// Intel Ice/Tiger/Rocket Lake). .NET 10 exposes VPDPBUSD only through AvxVnni (VEX, NoEvexSemantics)
-// and Avx10v1 (needs AVX512-FP16), so neither is reachable there from managed code. The kernels in
-// Asm/EvexVnni.s are mapped executable once and called through an unmanaged function pointer.
-// They reproduce Gemv.Block's float operation order exactly, so output is bit-identical to the
-// managed tiers (the int8 dot is exact: weight bytes <= 126, so no tier saturates).
 internal static unsafe partial class EvexVnni
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -49,7 +43,6 @@ internal static unsafe partial class EvexVnni
 
     static readonly nint Base = Load();
 
-    // CPUID.(EAX=7,ECX=0):ECX[11] is AVX512_VNNI; Avx512F.IsSupported already implies OS zmm state.
     internal static bool CpuHasAvx512Vnni =>
         Avx512F.IsSupported && Avx512F.VL.IsSupported && Avx512BW.IsSupported && Avx512Vbmi.VL.IsSupported
         && (X86Base.CpuId(7, 0).Ecx & (1 << 11)) != 0;
@@ -94,12 +87,10 @@ internal static unsafe partial class EvexVnni
         return scores[64] == -1f;
     }
 
-    // Count four-row blocks of one token (Gemv.Block).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void Blocks(int bits, BlockArgs* args) =>
         ((delegate* unmanaged[SuppressGCTransition]<BlockArgs*, void>)(Base + (bits == 2 ? Block2Offset : Block4Offset)))(args);
 
-    // Count two-row pairs of four tokens (Gemv.Pair4).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void Pairs(int bits, int tokens, BlockArgs* args) =>
         ((delegate* unmanaged[SuppressGCTransition]<BlockArgs*, void>)(Base + EntryOffset(bits, tokens)))(args);
@@ -124,8 +115,6 @@ internal static unsafe partial class EvexVnni
             code.CopyTo(new Span<byte>((void*)memory, code.Length));
             if (OperatingSystem.IsWindows())
             {
-                // The kernels take their one argument in rax; the first instruction moves it there
-                // from the platform's first argument register (SysV rdi, Win64 rcx).
                 foreach (var offset in new[] { Block2Offset, Block4Offset, Pair2Offset, Pair4Offset, PairTwoTokens2Offset, PairTwoTokens4Offset, Scores6Offset })
                 {
                     var p = (byte*)memory + offset;
@@ -142,9 +131,6 @@ internal static unsafe partial class EvexVnni
         }
     }
 
-    // Runs both kernels on exact-integer inputs (unit factors, zero offsets) and checks every output
-    // against a scalar reference of the documented plane layout, so a wrong encoding or a hostile
-    // environment disables the tier instead of producing wrong logits.
     static bool SelfTest(nint memory) =>
         SelfTest(memory, 2, 1) && SelfTest(memory, 4, 1) &&
         SelfTest(memory, 2, 2) && SelfTest(memory, 4, 2) &&

@@ -7,8 +7,6 @@ namespace Needle.Unity.Tests
 {
     public sealed class ModelLoaderTests
     {
-        // ModelLoader.OpenAsync only yields while it downloads from inside an APK. Everywhere
-        // else it finishes in its first step, so EditMode tests can run it to the end directly.
         static void RunToEnd(IEnumerator routine)
         {
             int steps = 0;
@@ -91,8 +89,6 @@ namespace Needle.Unity.Tests
         [Test]
         public void OpenAsyncOpensARealModel()
         {
-            // Path.Combine keeps an absolute second argument, so an absolute path stands in for a
-            // StreamingAssets file name here.
             string path = NeedleTestAssets.RequireModel();
             Model model = null;
             string error = null;

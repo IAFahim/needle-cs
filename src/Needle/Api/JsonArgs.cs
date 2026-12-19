@@ -3,7 +3,6 @@ using System.Buffers.Text;
 
 namespace Needle;
 
-/// <summary>Reads members of one call's argument object straight from its UTF-8 text, without a parse tree.</summary>
 internal static class JsonArgs
 {
     public static bool TryFind(ReadOnlySpan<byte> json, ReadOnlySpan<byte> key, out ReadOnlySpan<byte> value, out bool isString)
@@ -90,11 +89,9 @@ internal static class JsonArgs
         return at > start;
     }
 
-    /// <summary>Copies a JSON string's contents with its escapes decoded.</summary>
     public static bool TryUnescape(ReadOnlySpan<byte> escaped, Span<byte> destination, out int written) =>
         Unescape(escaped, destination, false, out written);
 
-    /// <summary>Like <see cref="TryUnescape"/>, but keeps what fits, cut at a whole UTF-8 character.</summary>
     public static void UnescapeTruncating(ReadOnlySpan<byte> escaped, Span<byte> destination, out int written)
     {
         if (Unescape(escaped, destination, true, out written)) return;

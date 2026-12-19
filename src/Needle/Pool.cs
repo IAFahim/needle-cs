@@ -149,9 +149,6 @@ internal sealed unsafe class Pool : IDisposable
 
     public void Run(delegate*<void*, int, void> function, void* context, int count)
     {
-        // Only the workers of the settled team size take tasks: when a busy machine has shrunk the team,
-        // a task claimed by a worker that then waits for a core would hold up the whole run. Tasks are
-        // independent, so who runs them never changes the result.
         var participates = policy.Caller == CallerRole.Participates;
         var settled = SettledTeamMembers;
         var runsOnCaller = participates && (count <= 1 || settled <= 1);
@@ -173,16 +170,6 @@ internal sealed unsafe class Pool : IDisposable
         WaitForWorkers(ref control->Done, count);
     }
 
-    /// <summary>
-    /// The members the next adaptive team run should use. The pool keeps a running mean of the wall
-    /// time of a run at each size on the halving chain (Members, Members/2, ..., 1), stays on the
-    /// cheapest, and now and then times a neighbouring size: a busy machine (other threads on every
-    /// core, or workers starved by their lower priority) makes barriers stall and a smaller team wins;
-    /// once the cores free up the full team wins again. A run far slower than usual probes a smaller
-    /// team at once. Probes back off exponentially while they keep losing. A size that needs more
-    /// workers than the machine has idle cores (read from the OS every 50 to 100 ms) is cut down before
-    /// the run starts, and a probe that would add workers waits for idle cores.
-    /// </summary>
     public int TeamMembers
     {
         get
@@ -193,8 +180,6 @@ internal sealed unsafe class Pool : IDisposable
         }
     }
 
-    /// <summary>The adaptive team size without a pending probe, for runs that should not be timed. Like
-    /// <see cref="TeamMembers"/> it shrinks before a run when the machine has fewer idle cores than workers.</summary>
     public int SettledTeamMembers
     {
         get
@@ -205,7 +190,6 @@ internal sealed unsafe class Pool : IDisposable
         }
     }
 
-    /// <summary>Fixes the adaptive team size (0 restores adaptation). Diagnostics and tests.</summary>
     public void PinTeamMembers(int members) => pinnedTeam = Math.Max(0, members);
 
     internal int ProbeEvery => probeEvery;
@@ -238,19 +222,15 @@ internal sealed unsafe class Pool : IDisposable
     public void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier) =>
         RunTeam(function, context, barrier, Members, false);
 
-    /// <summary>Runs a team of <paramref name="members"/> without timing it.</summary>
     public void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members) =>
         RunTeam(function, context, barrier, members, false);
 
-    /// <summary>Runs a team of <paramref name="members"/> (from <see cref="TeamMembers"/>) and adapts the next size.</summary>
     public void RunAdaptiveTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members) =>
         RunTeam(function, context, barrier, members, true);
 
     internal void RunTeam(delegate*<void*, int, void> function, void* context, TeamBarrier* barrier, int members, bool adapt, Action? beforePublish = null)
     {
         members = Math.Min(members, Members);
-        // A paused pool still runs a team on its workers: running the members one after another on the
-        // caller would break a team function whose phases meet at barriers.
         if (members <= 1 || workers.Length == 0)
         {
             barrier->Participants = 1;
@@ -297,7 +277,6 @@ internal sealed unsafe class Pool : IDisposable
         {
             probeSize = 0;
             sinceProbe = 0;
-            // One fresh sample: an older mean at this size describes a machine that may have changed.
             cost[members] = ticks;
             if (ticks < cost[teamSize] * 0.85)
             {
@@ -312,7 +291,6 @@ internal sealed unsafe class Pool : IDisposable
         var mean = cost[members];
         if (mean > 0 && ticks > 4 * mean + StallTicks && teamSize > 1)
         {
-            // The caller alone never waits on another thread: the safe size to compare against.
             cost[members] = mean + (ticks - mean) / 4;
             probeSize = 1;
             pingAt = 0;
@@ -327,8 +305,6 @@ internal sealed unsafe class Pool : IDisposable
         }
         if (pingAt != 0 || probeSize != 0 || ++sinceProbe < probeEvery) return;
         sinceProbe = 0;
-        // Round robin over the other sizes on the chain, so a size two steps away is tried too
-        // (workers starved by priority make every size with workers stall, not just the largest).
         for (var tries = 0; tries < chain.Length; tries++)
         {
             probeCursor = (probeCursor + 1) % chain.Length;
@@ -338,10 +314,6 @@ internal sealed unsafe class Pool : IDisposable
         }
     }
 
-    // A probe that needs workers first pings them: a run with a starved worker can take seconds (a
-    // BelowNormal thread on a busy Windows machine waits for the starvation boost), but an unanswered
-    // ping costs nothing. The probe runs only once every worker it needs answered within PingTicks (25 ms: far above a
-    // busy Linux scheduler's wake latency, far below the seconds a starved Windows thread waits).
     void Propose(int size, long timestamp)
     {
         if (size == 1)
@@ -349,10 +321,6 @@ internal sealed unsafe class Pool : IDisposable
             probeSize = 1;
             return;
         }
-        // A probe that adds workers needs idle cores for them. With every core busy (other programs, or a
-        // game's own threads) the added workers would be time-sliced against them, and on Windows a
-        // run that waits on a preempted worker waits a whole scheduler quantum at every barrier: seconds
-        // per token. A busy machine counts as a lost probe, so the next try backs off.
         if (size > teamSize && freeCores + workerCores < (size - 1) * 0.6)
         {
             probeEvery = Math.Min(probeEvery * 2, ProbeMaxRuns);
@@ -380,10 +348,6 @@ internal sealed unsafe class Pool : IDisposable
         else probeEvery = Math.Min(probeEvery * 2, ProbeMaxRuns);
     }
 
-    // Idle cores over the last window (at least minWindow long), from the OS's machine-wide idle time,
-    // and the cores this pool's workers used in it, from their own thread CPU time; infinite when the
-    // OS does not say. One read per window, none per run. Idle plus our workers' share is what the
-    // workers could have: on a saturated machine both are near zero, even while a team waits on them.
     void SampleIdle(long minWindow)
     {
         if (!idleKnown) return;
@@ -412,11 +376,6 @@ internal sealed unsafe class Pool : IDisposable
         idleSeconds = idle;
     }
 
-    // Shrinks a run that needs more workers than the cores they could get, before it starts. Without
-    // this the first runs on a saturated machine (a prefill, before any decode has been timed) wait on
-    // workers that never get a core; with BelowNormal workers on Windows that is seconds per barrier.
-    // adopt: a smaller fit becomes the adaptive size, which only timed (adaptive) runs grow back. Runs that
-    // are not timed (prefill, batched layers) must not adopt it, or one busy moment would pin them small.
     int Fit(int members, bool adopt = true)
     {
         if (members <= 1 || pinnedTeam > 0 || IsPaused) return members;

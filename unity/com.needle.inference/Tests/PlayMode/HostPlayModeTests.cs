@@ -9,9 +9,6 @@ using UnityEngine.TestTools;
 
 namespace Needle.Unity.PlayMode.Tests
 {
-    // The game-loop case: frames keep ticking while the model answers on its own threads, and the
-    // main thread only pays for submitting the query and polling the reply ring. Ignored without
-    // the model, unless NEEDLE_REQUIRE_MODEL=1.
     public sealed class HostPlayModeTests
     {
         NeedleHost host;
@@ -73,8 +70,6 @@ namespace Needle.Unity.PlayMode.Tests
         }
     }
 
-    // A copy of the EditMode NeedleTestAssets lookup: that assembly is Editor-only, and this one
-    // also builds into players.
     static class PlayModeAssets
     {
         public static int Threads

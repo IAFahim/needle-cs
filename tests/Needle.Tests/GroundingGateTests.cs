@@ -4,8 +4,6 @@ using Xunit;
 
 namespace Needle.Tests;
 
-// 4.x grounding gate and negation cases from the Apache-2.0 cactus-compute 4.2.0 acceptance suites
-// (tests/eval/environments): values the request never states are flagged, so the session withholds the call.
 public sealed class GroundingGateTests
 {
     const string Tools = """

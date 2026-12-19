@@ -79,11 +79,8 @@ public readonly struct StreamDelta
     public readonly double ReceivedSeconds;
     public readonly double PassMs;
     public readonly bool Truncated;
-    /// <summary>Where in the stream the audio of this call's pass began, in seconds; 0 when no pass ran.</summary>
     public readonly double PassStartSeconds;
-    /// <summary>How much audio this call's pass covered, in seconds; 0 when no pass ran.</summary>
     public readonly double PassSeconds;
-    /// <summary>True when this call's pass committed every word it heard (a pause, or the end of the stream).</summary>
     public readonly bool Final;
 
     public StreamDelta(int committedUtf8, int committedWords, int pendingUtf8, int pendingWords, double receivedSeconds, double passMs, bool truncated)
@@ -107,16 +104,6 @@ public readonly struct StreamDelta
     }
 }
 
-/// <summary>
-/// Streaming transcription that never encodes committed audio again. Words are committed, and their audio dropped,
-/// at a pause (voice activity detection), at <see cref="Stop"/>, or when the uncommitted window outgrows
-/// <see cref="MaxWindowSeconds"/>; until then <see cref="Update"/> shows the window's words as pending, re-reading
-/// the window at most every <see cref="PartialSeconds"/> of new audio. Silence before speech is dropped down to a
-/// short pre-roll and never transcribed. So every second of audio is encoded a bounded number of times and the total
-/// cost grows linearly with the audio, where re-reading the whole stream on every pass grew quadratically.
-/// A committing pass reads exactly the audio between two commit points, so its words are what
-/// <see cref="Whistle.TranscribeUtf8"/> gives for that audio, bit for bit.
-/// </summary>
 public sealed class VoiceStream
 {
     readonly SpeechStream core;
@@ -131,16 +118,12 @@ public sealed class VoiceStream
 
     public double BufferedSeconds => core.BufferedSeconds;
 
-    /// <summary>Seconds of audio the stream has transcribed so far, counting every pass: the stream's whole cost.</summary>
     public double EncodedSeconds => core.EncodedSeconds;
 
-    /// <summary>Re-read the pending window after at least this much new audio. 0.5 s by default.</summary>
     public double PartialSeconds { get => core.PartialSeconds; set => core.PartialSeconds = value; }
 
-    /// <summary>Silence after speech that ends a phrase and commits its words. 0.7 s by default; 0 turns pause commits off.</summary>
     public double EndpointSeconds { get => core.EndpointSeconds; set => core.EndpointSeconds = value; }
 
-    /// <summary>The longest uncommitted window before its older words are committed anyway. 8 s by default.</summary>
     public double MaxWindowSeconds { get => core.MaxWindowSeconds; set => core.MaxWindowSeconds = value; }
 
     public bool Write(ReadOnlySpan<float> chunk) => core.Write(chunk);
@@ -154,10 +137,6 @@ public sealed class VoiceStream
     internal static bool FoldedEqual(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b) => SpeechStream.FoldedEqual(a, b);
 }
 
-/// <summary>
-/// Voice activity in 20 ms frames: an energy gate over an adaptive noise floor, with hangover at both edges.
-/// Speech must clear both an absolute floor (about -48 dBFS) and 2.5 times the background.
-/// </summary>
 internal struct VoiceActivity
 {
     public const int FrameSamples = Wav.SampleRate / 50;
@@ -178,7 +157,6 @@ internal struct VoiceActivity
 
     public static int Frames(double seconds) => seconds <= 0 ? int.MaxValue : Math.Max(1, (int)Math.Round(seconds * 50));
 
-    /// <summary>Feeds one sample. Returns the edge that a frame completed with: +1 speech began, -1 speech ended, 0 none.</summary>
     public int Push(float sample)
     {
         squares += sample * (double)sample;
@@ -192,8 +170,6 @@ internal struct VoiceActivity
     public int Frame(float rms)
     {
         var speech = rms > Math.Max(MinSpeechRms, noise * NoiseFactor);
-        // The floor follows quiet frames quickly and loud ones slowly (about ten seconds), so a steady loud
-        // background stops counting as speech after a while but a long sentence does not.
         if (!speech) noise = noise == 0 ? rms : Math.Min(rms, noise * 0.95f + rms * 0.05f);
         else if (rms > noise) noise += (rms - noise) * 0.002f;
         if (speech)
@@ -221,10 +197,6 @@ internal struct VoiceActivity
 
 internal enum SpeechPassKind : byte { None, Partial, Window, Phrase, Final }
 
-/// <summary>
-/// The incremental core behind <see cref="VoiceStream"/> and <see cref="NeedleVoice"/>: the window of uncommitted
-/// audio, voice activity, and one pass at a time that can run whole or a step at a time.
-/// </summary>
 internal sealed class SpeechStream : ISampleSink
 {
     const double PreRollSeconds = 0.3;
@@ -294,7 +266,6 @@ internal sealed class SpeechStream : ISampleSink
 
     public double EncodedSeconds => encoded / (double)Wav.SampleRate;
 
-    /// <summary>True from the moment speech is heard (or <see cref="Hold"/>) until its words are committed.</summary>
     public bool HasSpeech => hadSpeech || held;
 
     public bool InSpeech => vad.InSpeech || held;
@@ -311,10 +282,6 @@ internal sealed class SpeechStream : ISampleSink
 
     public double OriginSeconds => origin / (double)Wav.SampleRate;
 
-    /// <summary>
-    /// Adds audio. False, and nothing added, when the window has no room (Update has not been called for too long).
-    /// Runs voice activity over it at once, so a pause is noticed even before the next pass.
-    /// </summary>
     public bool Write(ReadOnlySpan<float> chunk)
     {
         if (chunk.Length == 0) return true;
@@ -341,7 +308,6 @@ internal sealed class SpeechStream : ISampleSink
         return true;
     }
 
-    /// <summary>Push-to-talk: from now until <see cref="Release"/> everything is speech and pauses do not end the phrase.</summary>
     public void Hold()
     {
         held = true;
@@ -350,7 +316,6 @@ internal sealed class SpeechStream : ISampleSink
         speechStart = origin + count;
     }
 
-    /// <summary>Push-to-talk: the phrase ends here.</summary>
     public void Release()
     {
         if (!held) return;
@@ -358,17 +323,14 @@ internal sealed class SpeechStream : ISampleSink
         endpoint = origin + count;
     }
 
-    /// <summary>Samples <see cref="Write"/> can take now.</summary>
     public int Room => pcm.Length - count;
 
-    /// <summary>Ends the phrase here, as a pause would: the next pass commits everything heard so far.</summary>
     public void EndPhrase()
     {
         held = false;
         if (count > 0 && (hadSpeech || pendingCount > 0)) endpoint = origin + count;
     }
 
-    /// <summary>Forgets the window and anything pending, keeping the detected language.</summary>
     public void Clear()
     {
         if (running != SpeechPassKind.None) running = SpeechPassKind.None;
@@ -381,7 +343,6 @@ internal sealed class SpeechStream : ISampleSink
         vad.InSpeech = false;
     }
 
-    /// <summary>Which pass the window needs now, if any. Drops silence before speech down to the pre-roll.</summary>
     public SpeechPassKind Due(bool final)
     {
         if (final) return count > 0 || pendingCount > 0 ? SpeechPassKind.Final : SpeechPassKind.None;
@@ -396,7 +357,6 @@ internal sealed class SpeechStream : ISampleSink
         return count > MaxWindowSeconds * Wav.SampleRate ? SpeechPassKind.Window : SpeechPassKind.Partial;
     }
 
-    /// <summary>Starts a pass. True when it needs steps; false when it already ended.</summary>
     public bool Begin(SpeechPassKind kind)
     {
         running = kind;
@@ -409,13 +369,8 @@ internal sealed class SpeechStream : ISampleSink
         return whistle.BeginSpan(window, language ?? detected, keywords);
     }
 
-    /// <summary>Runs one step of the pass. True when it has ended.</summary>
     public bool Step() => passDirect || whistle.StepSpan();
 
-    /// <summary>
-    /// Ends the pass: commits what it should, drops the committed audio and keeps the rest pending. The committed
-    /// words of this pass and every pending word are copied out.
-    /// </summary>
     public StreamDelta Finish(Span<byte> committedText, Span<WordSlice> committedWords, Span<byte> pendingOut, Span<WordSlice> pendingWordsOut)
     {
         var kind = running;
@@ -430,12 +385,9 @@ internal sealed class SpeechStream : ISampleSink
         var cutSamples = passLength;
         if (kind == SpeechPassKind.Window)
         {
-            // Commit the words that end well before the window does; the last few seconds stay pending.
             var limit = passLength / (double)Wav.SampleRate - KeepSeconds;
             while (commit < speech.WordCount && words[commit].End <= limit) commit++;
             if (commit == 0 && speech.WordCount > 1) commit = speech.WordCount - 1;
-            // Cut halfway through the gap after the last committed word; with nothing to commit, drop what comes
-            // before the first word (or all but the last seconds of a window with no words), so the window stays bounded.
             cutSamples = commit > 0
                 ? commit < speech.WordCount
                     ? (int)Math.Min(passLength, (words[commit - 1].End + words[commit].Start) / 2 * Wav.SampleRate)
@@ -475,7 +427,6 @@ internal sealed class SpeechStream : ISampleSink
             passStart, passSeconds, kind is SpeechPassKind.Phrase or SpeechPassKind.Final);
     }
 
-    /// <summary>The synchronous path: runs the pass that is due, if any, to its end.</summary>
     public StreamDelta RunToEnd(bool final, Span<byte> committedText, Span<WordSlice> committedWords, Span<byte> pendingOut, Span<WordSlice> pendingWordsOut)
     {
         var kind = Due(final);
@@ -486,7 +437,6 @@ internal sealed class SpeechStream : ISampleSink
         }
         if (Begin(kind))
             while (!Step()) { }
-        // A final stop commits everything in one pass, including a phrase whose pause was not yet taken.
         return Finish(committedText, committedWords, pendingOut, pendingWordsOut);
     }
 

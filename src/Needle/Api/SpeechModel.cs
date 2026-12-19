@@ -10,10 +10,6 @@ internal sealed class SpeechModelState
     public SpeechModelState(ModelState model) => Model = model;
 }
 
-/// <summary>
-/// A loaded Whistle speech model. Weights are memory-mapped and shared by every transcriber made from it;
-/// disposing the model only frees the weights once the last of those transcribers is disposed too.
-/// </summary>
 public readonly struct SpeechModel : IDisposable, IEquatable<SpeechModel>
 {
     readonly int slot;
@@ -29,7 +25,6 @@ public readonly struct SpeechModel : IDisposable, IEquatable<SpeechModel>
 
     public static SpeechModel Open(string path, bool prefault) => Adopt(Model.Open(path, prefault));
 
-    /// <summary>Uses weights that already sit in memory, such as a Unity <c>NativeArray</c>. The memory must outlive the model.</summary>
     public static unsafe SpeechModel FromMemory(byte* data, nuint length) => Adopt(Model.FromMemory(data, length));
 
     public static SpeechModel FromBytes(byte[] bytes) => Adopt(Model.FromBytes(bytes));
@@ -67,10 +62,8 @@ public readonly struct SpeechModel : IDisposable, IEquatable<SpeechModel>
 
     internal SpeechModelState State => HandleTable<SpeechModelState>.Get(slot, generation, nameof(SpeechModel));
 
-    /// <summary>The engine-level model, for APIs that still take one.</summary>
     public Model Engine => State.Model.Model;
 
-    /// <summary>Makes a transcriber. Each one owns its decoder state and serves one thread at a time.</summary>
     public Transcriber Transcriber(in TranscriberOptions options = default) => Needle.Transcriber.Create(State.Model, options);
 
     public bool TryTranscriber(in TranscriberOptions options, out Transcriber transcriber, out NeedleError error)
@@ -107,33 +100,22 @@ public readonly struct SpeechModel : IDisposable, IEquatable<SpeechModel>
     public static bool operator !=(SpeechModel left, SpeechModel right) => !left.Equals(right);
 }
 
-/// <summary>
-/// How a transcriber runs. Every member's <c>default</c> means what upstream Whistle does, so
-/// <c>default(TranscriberOptions)</c> is the right choice for most apps. The struct holds no references.
-/// </summary>
 public struct TranscriberOptions
 {
-    /// <summary>Upstream Whistle beam width.</summary>
     public const int UpstreamBeamWidth = 3;
 
     public static TranscriberOptions Default => default;
 
-    /// <summary>Worker threads. 0 picks the physical performance cores, up to 4.</summary>
     public int Threads { get; set; }
 
-    /// <summary>Full thread policy (priority, placement, spin). Overrides <see cref="Threads"/> when set.</summary>
     public ThreadPolicy? Threading { get; set; }
 
-    /// <summary>Beam width. 0 means the upstream width of 3; 1 decodes greedily, which is faster and a little less accurate.</summary>
     public int BeamWidth { get; set; }
 
-    /// <summary>Word timings and word confidence. Off by default, which skips the alignment pass.</summary>
     public Toggle Words { get; set; }
 
-    /// <summary>Longest audio, in seconds, that <see cref="Transcriber.Transcribe(ReadOnlySpan{float}, int, ReadOnlySpan{byte})"/> resamples. 0 means 120.</summary>
     public int MaxSeconds { get; set; }
 
-    /// <summary>Room for the transcript text, in UTF-8 bytes. 0 means 16 KB.</summary>
     public int MaxTextBytes { get; set; }
 
     internal readonly ThreadPolicy Policy => Threading ?? ThreadPolicy.Default.WithThreads(Threads > 0 ? Threads : ThreadPolicy.AutoThreads);

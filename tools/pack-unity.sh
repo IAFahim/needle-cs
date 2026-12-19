@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Builds the two Unity plugin DLLs of com.needle.inference from src/Needle and stamps them with a
-# hash of the sources they came from:
-#   Runtime/Plugins/netstandard2.1/Needle.Inference.dll      the core every Unity target compiles against
-#   Runtime/Plugins/net10.0/Needle.Inference.Net10.dll       the CoreCLR sidecar (Editor, desktop players)
-# It also builds the source generator from src/Needle.Generators into Analyzers/Needle.Generators.dll,
-# stamped with a hash of its own sources. All three DLLs are committed, so the package installs from
-# a Git URL (issue #56). After changing anything under src/Needle or src/Needle.Generators, run this
-# script and commit the DLLs.
-#
-#   tools/pack-unity.sh            rebuild and copy the DLLs (and the plugins' .meta files)
-#   tools/pack-unity.sh --check    exit 1 when the committed DLLs were not built from the current sources
-#                                  (the two plugin DLLs, and Analyzers/Needle.Generators.dll from src/Needle.Generators)
-#   tools/pack-unity.sh --stamp    print the current source stamp
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -44,10 +31,6 @@ sha256_stdin() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
 }
 
-# The stamp covers every file that compiles into Needle.Inference: src/Needle (minus bin/obj) and
-# the repository-wide build props. Carriage returns are dropped before hashing, so a Windows
-# checkout with CRLF line endings gets the same stamp as a Linux one.
-# source_files <dir>: the files under <dir> plus the repository-wide build props.
 source_files() {
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git ls-files --cached --others --exclude-standard -- "$1" Directory.Build.props Directory.Build.targets
@@ -65,7 +48,6 @@ source_stamp() {
 }
 
 stamp="src-sha256:$(source_stamp src/Needle)"
-# The source generator ships prebuilt in Analyzers/, so it gets a stamp of its own sources.
 gen_stamp="gen-sha256:$(source_stamp src/Needle.Generators)"
 
 if [ "$mode" = "stamp" ]; then
@@ -74,12 +56,10 @@ if [ "$mode" = "stamp" ]; then
   exit 0
 fi
 
-# dll_stamp <dll> <prefix>
 dll_stamp() {
   if [ -f "$1" ]; then LC_ALL=C grep -a -o "$2-sha256:[0-9a-f]\{64\}" "$1" | head -n 1 || true; fi
 }
 
-# check_dll <dll> <expected stamp>
 check_dll() {
   local found
   found="$(dll_stamp "$1" "${2%%-sha256:*}")"
@@ -105,9 +85,6 @@ if [ "$mode" = "check" ]; then
   exit 0
 fi
 
-# Separate artifacts directories keep these builds out of src/Needle/bin and obj, which the test
-# project and the CLI use. ContinuousIntegrationBuild maps source paths to /_/ and DebugType=none
-# drops the PDB path from the DLL, so the bytes do not depend on where the checkout lives.
 build_flags=(-c Release --nologo -v q "-p:NeedleSourceStamp=$stamp" -p:ContinuousIntegrationBuild=true -p:DebugType=none)
 dotnet build src/Needle -f netstandard2.1 "${build_flags[@]}" --artifacts-path "$root/out/pack-unity/ns21"
 dotnet build src/Needle -f net10.0 "${build_flags[@]}" -p:AssemblyName=Needle.Inference.Net10 --artifacts-path "$root/out/pack-unity/net10"

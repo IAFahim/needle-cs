@@ -19,11 +19,6 @@ internal sealed partial class AgentState
     public void StopMailbox() => Mailbox?.Stop();
 }
 
-/// <summary>
-/// One request in flight per agent, run on the agent's own thread. The caller never blocks: it posts, keeps
-/// rendering, and takes the answer on a later frame. The thread sleeps on an event while idle, so a post wakes
-/// it at once rather than after a sleep quantum, and it uses no CPU between requests.
-/// </summary>
 internal sealed class AgentMailbox
 {
     const int Idle = 0, Queued = 1, Running = 2, Done = 3;
@@ -84,7 +79,6 @@ internal sealed class AgentMailbox
         return Enqueue(utf8.Length, asToolResult);
     }
 
-    /// <summary>Cancels a request that has not started yet; a running one is cancelled through the session.</summary>
     public void Cancel() => cancelQueued = true;
 
     bool Enqueue(int bytes, bool asToolResult)
@@ -100,7 +94,6 @@ internal sealed class AgentMailbox
         return true;
     }
 
-    /// <summary>Marks the result as taken so the next post can run. Returns false while the request is still running.</summary>
     public bool TryTake()
     {
         if (Volatile.Read(ref phase) != Done) return false;
@@ -143,7 +136,6 @@ internal sealed class AgentMailbox
             }
             try
             {
-                // The same steps Ask runs, one at a time, so the game thread can poll progress between them.
                 var session = state.Session;
                 if (session.BeginStreamed(new ReadOnlySpan<byte>(state.Input, 0, length), toolResult))
                     while (!session.StepStreamed(state.Calls, state.Reasoning, state.Response))
@@ -169,17 +161,12 @@ internal sealed class AgentMailbox
 
 public readonly partial struct NeedleAgent
 {
-    /// <summary>
-    /// Starts a request on the agent's own thread and returns at once. False when one is already running.
-    /// Take the answer with <see cref="TryTake"/> on a later frame. Copies the text, so the caller's buffer is free on return.
-    /// </summary>
     public bool TryPost(string text) => State.OpenMailbox().TryPost((text ?? "").AsSpan(), false);
 
     public bool TryPost(ReadOnlySpan<char> text) => State.OpenMailbox().TryPost(text, false);
 
     public bool TryPost(ReadOnlySpan<byte> utf8) => State.OpenMailbox().TryPost(utf8, false);
 
-    /// <summary>Like <see cref="TryPost(string)"/>, but throws if a request is already running.</summary>
     public void Post(string text)
     {
         if (!TryPost(text)) throw new InvalidOperationException("a posted request is still running on this agent; TryTake its answer first");
@@ -195,18 +182,12 @@ public readonly partial struct NeedleAgent
         if (!TryPost(utf8)) throw new InvalidOperationException("a posted request is still running on this agent; TryTake its answer first");
     }
 
-    /// <summary>Posts a tool's result, the background version of <see cref="Continue(string)"/>.</summary>
     public bool TryPostContinue(string resultJson) => State.OpenMailbox().TryPost((resultJson ?? "").AsSpan(), true);
 
     public bool TryPostContinue(ReadOnlySpan<byte> resultJsonUtf8) => State.OpenMailbox().TryPost(resultJsonUtf8, true);
 
-    /// <summary>True while a posted request is queued or running.</summary>
     public bool IsBusy => State.Mailbox is { } mailbox && mailbox.Busy;
 
-    /// <summary>
-    /// Takes the answer of the last posted request once it is ready, without blocking. The answer stays readable until
-    /// the next post or ask on this agent.
-    /// </summary>
     public bool TryTake(out Answer answer)
     {
         var state = State;
@@ -219,7 +200,6 @@ public readonly partial struct NeedleAgent
         return false;
     }
 
-    /// <summary>Blocks until the posted request finishes and takes its answer. For tools and tests, not frame loops.</summary>
     public Answer Take()
     {
         var state = State;

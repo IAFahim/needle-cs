@@ -7,8 +7,6 @@ using Unity.Entities;
 
 namespace Needle.Unity.Tests
 {
-    // Drives the Burst NeedleSystem in a private World. The first tests play the worker side
-    // themselves, so they need no model; the last one runs a real NeedleHost.
     public sealed unsafe class NeedleSystemTests
     {
         World world;

@@ -5,11 +5,6 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Needle.Generators;
 
-/// <summary>
-/// The checks the generator cannot make from the declarations it binds: where <c>[Tools]</c> sits, whether the
-/// interface is partial, and a blocking <c>Ask</c> inside a Unity frame callback. Binding errors (a parameter type,
-/// an <c>[Arg]</c> limit) come from the generator itself, NDG001 to NDG012, so they show even with analyzers off.
-/// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ToolsAnalyzer : DiagnosticAnalyzer
 {
@@ -71,7 +66,6 @@ public sealed class ToolsAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(NotAnInterface, location, type.Name, KindName(type), attribute));
             return;
         }
-        // A generic interface is the generator's NDG002; the legacy [NeedleTools] output does not extend the interface.
         if (attribute == "Tools" && !ToolModelBuilder.IsPartial(type))
             context.ReportDiagnostic(Diagnostic.Create(NotPartial, location, type.Name));
     }
@@ -90,7 +84,6 @@ public sealed class ToolsAnalyzer : DiagnosticAnalyzer
         var method = invocation.TargetMethod;
         if (method.Name is not ("Ask" or "Continue") || method.ContainingType?.ToDisplayString() != AgentType) return;
         if (context.ContainingSymbol is not IMethodSymbol { IsStatic: false, Parameters.Length: 0, Name: "Update" or "LateUpdate" or "FixedUpdate" } frame) return;
-        // A lambda inside Update may run later on another thread (Task.Run, a callback), so only direct calls count.
         for (var parent = invocation.Parent; parent != null; parent = parent.Parent)
             if (parent is IAnonymousFunctionOperation) return;
         if (!DerivesFrom(frame.ContainingType, MonoBehaviour)) return;

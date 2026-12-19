@@ -5,56 +5,39 @@ using System.Threading;
 
 namespace Needle;
 
-/// <summary>What <see cref="NeedleVoice.Step(FrameBudget, out Hearing)"/> heard.</summary>
 public enum HearingKind : byte
 {
-    /// <summary>Speech began (voice activity, or <see cref="NeedleVoice.Hold"/>).</summary>
     SpeechStarted,
-    /// <summary>The words so far. <see cref="Hearing.Committed"/> stays; the rest may still change.</summary>
     Partial,
-    /// <summary>The phrase is over and the agent has closed a call. Provisional: the final answer may still change or drop it.</summary>
     CallReady,
-    /// <summary>The voice is not sure what was meant: nothing was heard, the agent refused, or a word fell below <see cref="ListenOptions.UnsureBelow"/>.</summary>
     Unsure,
-    /// <summary>The agent has answered the phrase. <see cref="Hearing.Answer"/> is the same as <see cref="NeedleAgent.Ask(ReadOnlySpan{byte})"/> of <see cref="Hearing.Transcript"/>.</summary>
     Done,
 }
 
-/// <summary>How an agent listens. Every default is sensible: zero means "use the default".</summary>
 public struct ListenOptions
 {
-    /// <summary>Threads for speech; 0 uses the agent's.</summary>
     public int Threads { get; set; }
 
-    /// <summary>The spoken language (such as "en"); null detects it once and keeps it.</summary>
     public string? Language { get; set; }
 
-    /// <summary>Re-read the words in progress after this much new audio. 0.5 s by default.</summary>
     public double PartialSeconds { get; set; }
 
-    /// <summary>Silence that ends a phrase. 0.7 s by default; ignored while held (push-to-talk).</summary>
     public double EndpointSeconds { get; set; }
 
-    /// <summary>The longest stretch of speech before its older words are committed anyway. 8 s by default.</summary>
     public double MaxWindowSeconds { get; set; }
 
-    /// <summary>Report <see cref="HearingKind.Unsure"/> when any word's confidence is below this. 0 (the default) turns it off.</summary>
     public float UnsureBelow { get; set; }
 
-    /// <summary>Seconds of microphone audio the ring between <see cref="NeedleVoice.Write"/> and <see cref="NeedleVoice.Step(FrameBudget, out Hearing)"/> holds. 10 s by default.</summary>
     public double RingSeconds { get; set; }
 
-    /// <summary>Push-to-talk only: pauses never end a phrase, only <see cref="NeedleVoice.Release"/> does.</summary>
     public bool PushToTalk { get; set; }
 }
 
-/// <summary>Where <see cref="AudioRing.Drain"/> hands samples.</summary>
 internal interface ISampleSink
 {
     bool Write(ReadOnlySpan<float> samples);
 }
 
-/// <summary>A single-producer, single-consumer ring of samples between an audio thread and the game thread.</summary>
 internal sealed class AudioRing
 {
     readonly float[] buffer;
@@ -68,7 +51,6 @@ internal sealed class AudioRing
 
     public int Available => (int)(Volatile.Read(ref written) - read);
 
-    /// <summary>Producer side. Writes what fits and drops the rest; returns how many samples it took.</summary>
     public int Write(ReadOnlySpan<float> samples)
     {
         var head = written;
@@ -86,7 +68,6 @@ internal sealed class AudioRing
         return take;
     }
 
-    /// <summary>Consumer side: hands up to <paramref name="max"/> samples to <paramref name="sink"/>, in at most two runs.</summary>
     public int Drain<TSink>(TSink sink, int max) where TSink : ISampleSink
     {
         var available = (int)Math.Min(max, Volatile.Read(ref written) - read);
@@ -199,7 +180,6 @@ internal sealed class VoiceState
 
     public void Drain() => Ring.Drain(Stream, Stream.Room);
 
-    /// <summary>Works until something is heard or the budget runs out. Returns the queue index of the event, or -1.</summary>
     public int Step(FrameBudget budget)
     {
         Stamp = Stamp == int.MaxValue ? 1 : Stamp + 1;
@@ -265,14 +245,12 @@ internal sealed class VoiceState
         return spent;
     }
 
-    // Takes in a finished speech pass: committed words join the phrase; a pause or a release ends it.
     void Heard_(StreamDelta delta)
     {
         Append(Heard, ref HeardLength, committedText, committedWords, delta.CommittedWords, ref Lowest);
         HeardWords += delta.CommittedWords;
         if (!delta.Final)
         {
-            // Show the phrase so far: what is committed, then what is pending.
             Heard.AsSpan(0, HeardLength).CopyTo(Shown);
             ShownLength = HeardLength;
             CommittedShown = HeardLength;
@@ -291,7 +269,6 @@ internal sealed class VoiceState
             EndUtterance();
             return;
         }
-        // Begin can only fail here if the agent is busy with other work, which throws to the caller as Ask would.
         HasAnswer = false;
         Turn = Agent.Begin(new ReadOnlySpan<byte>(Heard, 0, HeardLength));
         TurnVersion = AgentState.Version;
@@ -316,14 +293,12 @@ internal sealed class VoiceState
         }
     }
 
-    // The phrase is over; the next speech starts a new one. The heard text stays readable through the queued events.
     void EndUtterance()
     {
         Phase = VoicePhase.Listening;
         Started = false;
     }
 
-    /// <summary>Starts a fresh phrase buffer when the next one begins.</summary>
     public void ResetHeard()
     {
         HeardLength = ShownLength = CommittedShown = 0;
@@ -344,13 +319,6 @@ internal sealed class VoiceState
     }
 }
 
-/// <summary>
-/// An agent listening to a microphone. Feed audio with <see cref="Write"/> from any one thread (an audio callback),
-/// and call <see cref="Step(FrameBudget, out Hearing)"/> once a frame on the game thread: it transcribes and thinks
-/// within the budget and reports what it heard. Speech goes into the same agent, so a phrase's answer is the same,
-/// bit for bit, as <see cref="NeedleAgent.Ask(ReadOnlySpan{byte})"/> of its transcript. A voice is a handle; a
-/// disposed or default voice throws <see cref="ObjectDisposedException"/>.
-/// </summary>
 public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
 {
     readonly int slot;
@@ -366,19 +334,12 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
 
     public bool IsOpen => HandleTable<VoiceState>.TryGet(slot, generation, out _);
 
-    /// <summary>The agent that answers what this voice hears.</summary>
     public NeedleAgent Agent => State.Agent;
 
-    /// <summary>
-    /// Adds 16 kHz mono samples. Safe to call from one audio thread while the game thread steps. Returns how many
-    /// samples fit; the rest are dropped (see <see cref="DroppedSamples"/>) when Step has not run for too long.
-    /// </summary>
     public int Write(ReadOnlySpan<float> pcm16k) => State.Ring.Write(pcm16k);
 
-    /// <summary>Samples dropped because the ring was full.</summary>
     public long DroppedSamples => State.Ring.Dropped;
 
-    /// <summary>True while a phrase is being heard or answered.</summary>
     public bool IsBusy
     {
         get
@@ -388,7 +349,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
         }
     }
 
-    /// <summary>Push-to-talk: everything from now on is speech, and pauses do not end the phrase.</summary>
     public void Hold()
     {
         var state = State;
@@ -396,7 +356,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
         state.Stream.Hold();
     }
 
-    /// <summary>Push-to-talk: the phrase ends here.</summary>
     public void Release()
     {
         var state = State;
@@ -404,7 +363,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
         state.Stream.Release();
     }
 
-    /// <summary>Ends the phrase at the audio written so far, as a pause would (for a recording that has no trailing silence).</summary>
     public void EndPhrase()
     {
         var state = State;
@@ -412,12 +370,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
         state.Stream.EndPhrase();
     }
 
-    /// <summary>
-    /// Transcribes and thinks within <paramref name="budget"/> and reports the next thing heard. False when nothing new
-    /// was heard in this slice. A slice never splits a step (an encoder layer, one decoded token, or a model step), so
-    /// every call with work to do makes progress; the token budget counts speech steps and model tokens alike. Call it
-    /// again in the same frame to drain events already found; those cost nothing.
-    /// </summary>
     public bool Step(FrameBudget budget, out Hearing hearing)
     {
         var state = State;
@@ -430,7 +382,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
 
     public bool Step(out Hearing hearing) => Step(FrameBudget.Unlimited, out hearing);
 
-    /// <summary>Drops the phrase in progress, buffered audio and any turn it started (which, as any cancelled turn, forgets the conversation).</summary>
     public void Cancel() => State.Cancel();
 
     public void Dispose()
@@ -454,7 +405,6 @@ public readonly struct NeedleVoice : IDisposable, IEquatable<NeedleVoice>
     public static bool operator !=(NeedleVoice left, NeedleVoice right) => !left.Equals(right);
 }
 
-/// <summary>One thing a voice heard. Valid until the voice's next <see cref="NeedleVoice.Step(FrameBudget, out Hearing)"/>.</summary>
 public readonly ref struct Hearing
 {
     readonly VoiceState state;
@@ -481,7 +431,6 @@ public readonly ref struct Hearing
 
     public HearingKind Kind => State.Queued(index).Kind;
 
-    /// <summary>The words of the phrase: so far for <see cref="HearingKind.Partial"/>, all of them afterwards.</summary>
     public Utf8Span Transcript
     {
         get
@@ -491,7 +440,6 @@ public readonly ref struct Hearing
         }
     }
 
-    /// <summary>The start of <see cref="Transcript"/> that will not change any more.</summary>
     public Utf8Span Committed
     {
         get
@@ -501,10 +449,8 @@ public readonly ref struct Hearing
         }
     }
 
-    /// <summary>The lowest confidence of any word in <see cref="Transcript"/>, 1 when it has none.</summary>
     public double LowestWordConfidence => State.LowestShown;
 
-    /// <summary>The call that just closed, for <see cref="HearingKind.CallReady"/>.</summary>
     public TurnEvent Call
     {
         get
@@ -516,7 +462,6 @@ public readonly ref struct Hearing
         }
     }
 
-    /// <summary>True when the agent answered the phrase (Done, or Unsure after the agent ran).</summary>
     public bool HasAnswer
     {
         get
@@ -527,7 +472,6 @@ public readonly ref struct Hearing
         }
     }
 
-    /// <summary>The agent's answer to the phrase, for Done (and Unsure when <see cref="HasAnswer"/>).</summary>
     public Answer Answer
     {
         get
@@ -542,10 +486,6 @@ public readonly ref struct Hearing
 
 public readonly partial struct NeedleAgent
 {
-    /// <summary>
-    /// Makes a voice that feeds speech into this agent. <paramref name="speech"/> is a Whistle speech model; it stays
-    /// loaded until the voice is disposed. Enum values in the tools are passed to speech as keywords.
-    /// </summary>
     public NeedleVoice Listen(NeedleModel speech, in ListenOptions options = default)
     {
         var state = State;
