@@ -15,6 +15,21 @@ files=(
   "cactus|test_long.wav|audio/test_long.wav"
   "cactus|hotword.wav|audio/hotword.wav"
   "cactus|record.wav|audio/record.wav"
+  "chotu|chotu_tts_v0_3_fp32.onnx|chotu/chotu_tts_v0_3_fp32.onnx"
+  "chotu|config.json|chotu/config.json"
+  "chotu|vocab.json|chotu/vocab.json"
+  "chotu|voices/af_heart.bin|chotu/voices/af_heart.bin"
+  "chotu|voices/af_bella.bin|chotu/voices/af_bella.bin"
+  "chotu|voices/af_nicole.bin|chotu/voices/af_nicole.bin"
+  "chotu|voices/am_adam.bin|chotu/voices/am_adam.bin"
+  "chotu|voices/am_fenrir.bin|chotu/voices/am_fenrir.bin"
+  "chotu|voices/am_michael.bin|chotu/voices/am_michael.bin"
+  "chotu|voices/bf_emma.bin|chotu/voices/bf_emma.bin"
+  "chotu|voices/bm_lewis.bin|chotu/voices/bm_lewis.bin"
+  "misaki|us_gold.json|misaki/us_gold.json"
+  "misaki|us_silver.json|misaki/us_silver.json"
+  "misaki|gb_gold.json|misaki/gb_gold.json"
+  "misaki|gb_silver.json|misaki/gb_silver.json"
 )
 
 usage() {
@@ -40,6 +55,8 @@ base_url() {
     needle3) echo "https://huggingface.co/Cactus-Compute/needle3/resolve/$2" ;;
     whistle) echo "https://huggingface.co/Cactus-Compute/whistle/resolve/$2" ;;
     cactus) echo "https://raw.githubusercontent.com/cactus-compute/engine/$2/cactus-engine/tests/assets" ;;
+    chotu) echo "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/$2" ;;
+    misaki) echo "https://raw.githubusercontent.com/hexgrad/misaki/$2/misaki/data" ;;
     *) fail "unknown source $1" ;;
   esac
 }
@@ -48,6 +65,8 @@ latest_revision() {
   case "$1" in
     needle3 | whistle) curl -fsS "https://huggingface.co/api/models/Cactus-Compute/$1" | grep -o '"sha":"[0-9a-f]\{40\}"' | head -1 | cut -d'"' -f4 ;;
     cactus) curl -fsS "https://github.com/cactus-compute/engine.git/info/refs?service=git-upload-pack" | grep -a -o '[0-9a-f]\{40\} HEAD' | head -1 | cut -d' ' -f1 ;;
+    chotu) curl -fsS "https://huggingface.co/api/models/KingNish/Chotu-TTS-v0.3" | grep -o '"sha":"[0-9a-f]\{40\}"' | head -1 | cut -d'"' -f4 ;;
+    misaki) curl -fsS "https://github.com/hexgrad/misaki.git/info/refs?service=git-upload-pack" | grep -a -o '[0-9a-f]\{40\} HEAD' | head -1 | cut -d' ' -f1 ;;
   esac
 }
 
@@ -124,7 +143,7 @@ fetch_all() {
 update_lock() {
   local staging
   staging="$(mktemp)"
-  for source in needle3 whistle cactus; do
+  for source in needle3 whistle cactus chotu misaki; do
     local revision
     revision="$(latest_revision "$source")"
     [ -n "$revision" ] || fail "could not resolve the newest revision of $source"
