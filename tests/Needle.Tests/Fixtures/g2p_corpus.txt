@@ -1,0 +1,200 @@
+The voice you are hearing right now fits inside zero point nine seven megabytes.
+I read 2,345 books in 1999 for $3.50, didn't I?
+Dr. Smith's NASA-funded app costs 15%.
+Hello world! How are you doing today?
+She sells seashells by the seashore.
+The quick brown fox jumps over the lazy dog.
+We'll meet at 10:30 on March 3rd, 2024.
+It's a beautiful day in the neighborhood.
+They're going to the store to buy some milk and eggs.
+Can't you see that I'm busy?
+The 1990s were a decade of change.
+He was born on the 21st of June.
+Please call me at five o'clock.
+I've got 99 problems but a glitch ain't one.
+My favorite colors are red, green, and blue.
+The weather today is sunny with a high of 75 degrees.
+Our team won the game 3 to 2.
+Wow, that's incredible!
+Do you want to go to the movies tonight?
+The price dropped from £20 to £15.
+An apple a day keeps the doctor away.
+Mr. and Mrs. Johnson live on Elm St.
+I live in a small town near the mountains.
+The children were playing in the park.
+Turn left at the second traffic light.
+This is the best pizza I have ever eaten.
+Learning a new language takes time and patience.
+The meeting has been postponed until next Tuesday.
+I'm reading a book about ancient history.
+Let's grab a coffee after work.
+Our flight departs at 6:45 in the morning.
+The computer crashed and I lost all my work.
+Please remember to turn off the lights.
+The museum is open from 9 to 5.
+Water boils at 100 degrees Celsius.
+I can't believe it's already December!
+The cat sat on the mat and purred.
+He plays the guitar in a rock band.
+They built a new bridge across the river.
+Would you like some tea or coffee?
+The new iPhone costs about $999.
+I need to finish this report by Friday.
+Running every morning keeps me healthy.
+The baby finally fell asleep.
+Their house was painted bright yellow.
+We watched the sunset from the beach.
+I lead the team, and lead is a heavy metal.
+Don't forget to wear a jacket, it's cold outside.
+The CEO of OpenAI spoke at the conference.
+The GPU renders 60 frames per second.
+Please read the instructions carefully before you begin.
+Yesterday I read the whole novel in one sitting.
+The wind was too strong to wind the sail.
+She wound the bandage around the wound.
+The dove dove into the bushes.
+I object to that object being here.
+We must polish the Polish furniture.
+The farm was used to produce produce.
+A minute later he found a minute crack.
+He wanted to record a new record.
+The soldier decided to desert his dessert in the desert.
+Unit 7 reported 3.14159 as the answer.
+It costs €45.99 plus tax.
+Visit www.example.com for more info.
+The year 2005 was a good one, unlike 1905.
+About 1,000,000 people attended.
+She scored 98% on the exam.
+Call 911 in an emergency.
+The ratio was 3:1 in favor.
+Room 404 is down the hall.
+It happened in the 19th century.
+They arrived at 7 a.m. sharp.
+Chapter twelve begins on page 237.
+The temperature fell to -5 degrees overnight.
+I bought 2 apples, 3 oranges, and 12 bananas.
+"Stop!" she shouted.
+He said, "I'll be there soon."
+The (very) old house creaked.
+Well... I'm not sure about that.
+This—right here—is the problem.
+Rock 'n' roll will never die.
+The kids' toys were everywhere.
+James's car is parked outside.
+The U.S. economy grew last year.
+Quantum mechanics describes nature at the smallest scales.
+Photosynthesis converts sunlight into chemical energy.
+The algorithm runs in logarithmic time.
+Supercalifragilisticexpialidocious is a long word.
+Blorptastic wizzles flummoxed the zorg.
+I would like a cup of tea, please.
+Where is the nearest train station?
+She has been working here since 2015.
+They decided to take the long way home.
+The meeting starts at 9:15 tomorrow morning.
+Can you send me the report by Friday?
+We walked along the beach as the sun went down.
+His brother plays the violin in an orchestra.
+The library closes early on Sundays.
+Our neighbors adopted two puppies last week.
+Please keep your seatbelt fastened during the flight.
+The recipe calls for three eggs and a cup of flour.
+He couldn't find his keys anywhere.
+It's raining cats and dogs outside.
+The children laughed at the clown's silly tricks.
+I've never seen such a beautiful garden.
+The museum has over 3,000 paintings.
+She answered every question correctly.
+The spaceship landed safely on Mars.
+Turn the volume down, the baby is sleeping.
+They're planning a surprise party for her birthday.
+My grandmother tells the best stories.
+The store sells fresh bread every morning.
+We need to buy groceries before the weekend.
+The scientist published her findings in a journal.
+Don't forget to water the plants while I'm away.
+The dog chased the ball across the yard.
+He apologized for being late to the meeting.
+The mountain trail was steep and rocky.
+Learning to code can open many doors.
+The concert tickets sold out in five minutes.
+I'll call you back in about an hour.
+The old bridge was finally repaired last year.
+She painted the fence a bright shade of blue.
+The pilot announced that we would land shortly.
+Could you please repeat the question?
+The town celebrates its founding every summer.
+He wrote a letter to his best friend.
+The coffee shop on the corner makes great croissants.
+We watched a documentary about whales.
+The team practiced for hours before the final match.
+Our flight was delayed by two hours.
+The teacher explained the lesson very clearly.
+They moved to a new apartment downtown.
+A gentle breeze rustled the leaves.
+The village was quiet and peaceful at night.
+My computer needs a software update.
+The chef prepared a delicious three-course meal.
+She smiled and waved goodbye.
+The river flows gently through the valley.
+Thank you so much for your help!
+![CI](https://github.com/IAFahim/needle-cs/actions/workflows/ci.yml)
+Local C inference engine with allocation-free hot-path APIs for Needle 3 (tool calling, extraction, retrieval, embeddings) and Whistle (speech-to-text).
+Reads model files directly in place with AVX2, ARM64 NEON (SDOT with a widening fallback for CPUs without FEAT_DotProd), and portable scalar backends, selected at runtime per core. Supports NativeAOT, standard .NET (), , and Unity/Burst.
+Status and upstream compatibility
+Tool calls Triggers, argument repair, grounding checks, and confidence-based refusal. The 4.x API guide covers , , generated interfaces, and streamed turns.
+Allocation The struct-handle APIs offer allocation-free warm paths; the object-returning examples below are a separate convenience API. See the allocation gates under Benchmarking rather than assuming every path allocates nothing.
+Platforms The .NET CI matrix exercises Linux, Windows, and macOS. Unity CI is a separate gate.
+Speech Whistle supports transcription, streaming, and voice-to-tool calls. Known beam-search variance remains open; text acceptance scores are not evidence of speech parity.
+The roadmap lives in plan.md, and every work item is a GitHub issue. Start at the tracking issue 31.
+The first command prints one JSON result per query: the chosen tools, their arguments, the model's reasoning and a confidence score. The second repeats a query and reports prefill and decode timings. Voice works the same way: .
+These steps need no golden fixtures. Only does.
+- Needle 3 Tool Calling: Schema-driven byte-level pushdown automaton grammar constraint, multi-turn sessions, confidence scoring, optional top-K tool retrieval (off by default), structured extraction, and 3072-d embeddings.
+- Whistle Speech-to-Text: 16 kHz WAV resampling, language detection/forcing, keyword biasing, DTW word timestamps, long-audio windowing, streaming, and direct audio-to-tool-call ().
+- Portable & Embeddable: Full scalar fallback for platforms without SIMD, for platforms without , dedicated-thread wrappers (, ), and automatic placement of worker threads on the fastest physical cores (Linux; disables, forces the NEON widening-fallback tier).
+The same code as a Unity (no ECS, no Burst needed) is the Squad commander sample of the package (Package Manager, Samples). Three things worth knowing:
+- Set when each order is independent (almost always in a game). Otherwise every query continues the previous conversation and confidence decays.
+- Replies below arrive as but still carry their calls. Ask the player to rephrase instead of acting on them.
+Unmanaged channel (game thread → worker, Burst-callable)
+Creating a session never changes the affinity or priority of the thread that creates it. Worker threads park shortly after finishing work (about 300 microseconds by default, 50 for ) and makes calls run inline on the caller while the workers sleep.
+caps the decode work of one call by token count, by milliseconds, or both; an over-budget call fails with and leaves the session ready for the next frame. Prefill and tool shortlisting run uncapped.
+Latest tested comparator: Cactus 4.2.2
+The same-input Cactus 4.2.2 comparison used the unchanged pinned Needle 3 weights, 192 text cases, and four threads:
+Hosted Linux needle-cs Cactus 4.1.0 Cactus 4.2.2
+The 4.x acceptance run tested six tool-call suites: needle-cs scored 180/192 on both Linux x64 and ARM64; the pinned upstream engine scored 177/192 on x64 and 176/192 on ARM64. This was a tool-call comparison, not blanket parity.
+Measured on a 4-core Sapphire Rapids VM, NativeAOT, 4 threads, "what's it like in Lagos right now?" with the three-tool test set:
+needle-cs 73-84 ms 1.37-1.55 ms/token
+Upstream 3.3.3 95-129 ms about 1.75 ms/token
+The 4-thread numbers include the faster Hadamard MLP (W12). The detailed profile and the plan to reach 25 ms per call are in plan.md.
+Reference numbers on an i9-14900K, NativeAOT
+Workload Latency / Speed Peak RSS (Private)
+Tool calling, 19-prompt / 56-token decode (8 threads) ~46 ms / query (1365 tok/s decode) 56 MB (16 MB)
+Whistle 20s clip (8 threads) ~60 ms (3900 tok/s decode) 54 MB (32 MB)
+Voice-to-tool (4.5s clip) ~65 ms 90 MB (34 MB)
+The full parity suite (golden logits, greedy decode, tokenizer) passes on AVX2, NEON (both dot-product tiers, validated under qemu-aarch64), and scalar.
+Requirements: the .NET 10 SDK (the 8.0 SDK fails with ), Python 3 with and , and .
+The plugin DLLs in are committed and stamped with a hash of . After changing anything under , rebuild and commit both:
+The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and player benches, and a clean Git-URL-style import) run with on any machine with Unity 7, and in the workflow on a self-hosted runner. How to run them and set up the runner: testing-and-ci.md.
+- Source code: Apache License 2.0.
+- Game builds that ship the weights must comply with the Apache License 2.0 for those files: include its license text and keep the attribution notices. Credits are in NOTICE.
+- Upstream reference engines are for comparisons only. fetches the legacy 3.3.3 wheel for the old baseline; fetches the 4.x comparator pinned in . Neither is required by the C runtime. Do not commit or ship the downloaded binaries with needle-cs.
+- Clean-room: no code from , which has a custom non-Apache license, may be used here. Details are in CONTRIBUTING.md.
+Loading models on mobile and consoles
+Files inside an Android APK (StreamingAssets) cannot be memory-mapped. Either read them into a and call , stream them with , or copy the file once to and call on that path. iOS can map the file from the bundle path directly.
+First request in a player build
+One harness covers end-to-end latency, the per-stage profile, kernels, allocations and the upstream native library. Build the CLI first ().
+- Native allocation counts need a build with the counters compiled in: . Otherwise the field is (JSON) or (text).
+- Allocation gate: and make the command exit with status 1 when the median per call exceeds the limit.
+- Kernel GB/s is weight bytes per call over the best time, with the weights cycled across layers; GMAC/s counts multiply-accumulates (Kron only for ). The barrier rows need an idle machine: if workers do not get a core, the calling thread drains the empty tasks alone and the figure collapses.
+Every performance claim compares two builds on the same machine, interleaved, best of at least 5 rounds:
+replays hand-written player commands through a real (reset between prompts) and scores the calls against expected values. Use it to choose a refusal threshold, to check that a tool set is usable, and to gate runtime policies (, , , and later jump-forward) before turning them on.
+- exact is the fraction of in-domain prompts whose complete call list was right and was not refused. tool and args score the model output before refusal, so they show routing and extraction quality on their own. no-call is the fraction of out-of-domain prompts that produced no executed call.
+These come from the misses in the suite above; re-measure on your own tools.
+- Use enums for closed vocabularies and booleans or integers for toggles. The settings set (enums, booleans, slots) scored 83.8% exact, the rpg set with free-text item and member names 47.2%. Free-text arguments are where the model copies the wrong word ().
+- Do not require arguments the player will not say. "light a torch" has no target, and the model invents one. Default the argument in game code or give the tool a separate no-target variant.
+- Expect long chains to drift. Two-call sentences are mostly right, but "move to 1 1, then 2 2, then 3 3" came back as (1,2),(2,3) and "go to 10 10, then 20 20" as a single . Split three-command sentences in the UI or execute and re-prompt.
+- Do not cap or skip reasoning. cost 8.5 points and cost 31 points of exact accuracy.
+- Pin for tests. The date and time change the prompt, and 14 prompts flipped between right and wrong (8 lost, 6 gained, no net change) when it was on. Leave it on only if your tools need the date.
+Read first (it is not on every branch yet; see tracking issue 31). Every work item has a GitHub issue, and the plan and the issue are self-contained.
+The repository's own source code is licensed under the Apache License, Version 2.0.
+Third-party materials and their licenses are listed in NOTICE.
