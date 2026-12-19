@@ -1124,7 +1124,7 @@ internal static unsafe class HadamardMlp
 
     public static int TeamBackFloats(int width) => 3 * ((width + 15) & ~15);
 
-    public static void ApplyTeam(MlpBatch* b, float* residual, float* output, float* scratch, float* back, float* tileScratch, TeamBarrier* barrier, int member, int members)
+    public static void ApplyTeam(MlpBatch* b, float* residual, float* output, float* scratch, float* back, float* tileScratch, TeamBarrier* barrier, int member, int members, float* sharedScratch = null)
     {
         var w = b->Weights;
         var dim = b->Dim;
@@ -1135,12 +1135,22 @@ internal static unsafe class HadamardMlp
         var back1 = back;
         var back2 = back1 + stride;
         var back3 = back2 + stride;
-        BeginToken(b, residual, scratch);
+        var weighOnce = sharedScratch != null;
+        if (!weighOnce) BeginToken(b, residual, scratch);
+        else
+        {
+            Layout(scratch, dim, width, out var privateWeights, out var normalized, out var input, out _);
+            Ops.ZeroCenteredRms(residual, b->PreNorm, dim, normalized);
+            if (member == 0) ConditionWeights(w->CondV, normalized, dim, privateWeights);
+            ScaleInput(normalized, w->D1, dim, ((dim + cols - 1) / cols) * cols, input);
+        }
         Layout(scratch, dim, width, out var weights, out _, out var front, out _);
         var inputRows = (dim + cols - 1) / cols;
         TeamShard(rows / TileRows, member, members, out var r0, out var r1);
         KronSlice(front, inputRows, w->W1A, w->W1B, rows, cols, r0, r1, back1, tileScratch);
         Pool.Barrier(barrier);
+        if (weighOnce)
+            Layout(sharedScratch, dim, width, out weights, out _, out _, out _);
         var activation = front;
 #if NEEDLE_SIMD
         if ((Simd.Wide && members == 4 || Simd.UseNeon) && rows == 32 && cols == 32)

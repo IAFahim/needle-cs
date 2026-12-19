@@ -1444,7 +1444,14 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             Cols = cols,
             Scale = 1f,
         };
-        HadamardMlp.ApplyTeam(&batch, residual, job.Residual, scratch, job.MlpBack, tileScratch, job.Barrier, member, members);
+#if NEEDLE_SIMD
+        var sharedScratch = Simd.Wide && members == 4 && rows == 32 && cols == 32
+            ? job.MlpPrivate + ((dim + 15) & ~15)
+            : null;
+#else
+        float* sharedScratch = null;
+#endif
+        HadamardMlp.ApplyTeam(&batch, residual, job.Residual, scratch, job.MlpBack, tileScratch, job.Barrier, member, members, sharedScratch);
         if (member == 0) job.Clock.Lap(Stage.Mlp);
     }
 
