@@ -206,7 +206,6 @@ internal static unsafe class Gemv
         else Rows<TPlanes, Avx2Dot>(w, a, token, y, rowStart, rowEnd);
     }
 
-    // Test hooks: the same rows through the managed AVX2 block or through the EVEX kernel.
     internal static void RowsForTest(in Cq w, in Activations a, int token, float* y, int rowStart, int rowEnd, bool evex)
     {
         if (w.Bits == 2) Rows<PermuteTwoBitPlanes, Avx2Dot>(w, a, token, y, rowStart, rowEnd, evex);
@@ -245,8 +244,6 @@ internal static unsafe class Gemv
             y[n] = Single<TPlanes, TDot>(w.Indices + (long)n * rowBytes, w.Norms + (long)n * groups, groups, stride, n < convertibleRows, tables, weightedScales, offsets, values, scaled);
     }
 
-    // Runs every whole four-row block in [n, end) through the AVX512-VNNI machine-code kernel and
-    // returns the first row it left for the managed tail. Same float order as Block, so bit-identical.
     static int EvexBlocks<TPlanes>(in Cq w, int n, int end, int stride, in PlaneTables tables, float* weightedScales, float* offsets, sbyte* values, float* scaled, float* y)
         where TPlanes : struct, IPlaneLayout
     {
@@ -276,7 +273,6 @@ internal static unsafe class Gemv
         return n + blocks * RowBlock;
     }
 
-    // Every whole two-row pair in [n, end) for four tokens through the EVEX kernel (same order as Pair4).
     static int EvexPairs<TPlanes>(in Cq w, int n, int end, int stride, int cols, in PlaneTables tables, float* weightedScales, float* offsets, sbyte* values, float* scaled, long prefetchDistance, float* y, int ldy, int tokens)
         where TPlanes : struct, IPlaneLayout
     {

@@ -193,8 +193,6 @@ public sealed unsafe partial class Whistle
 
     enum SpanStage : byte { Idle, Stem, EncoderStart, EncoderLayer, EncoderFinish, Memory, Prime, Decode, Done }
 
-    // Everything one greedy pass carries from one step to the next. TranscribeUtf8 runs the steps back to back; a
-    // speech stream runs them a slice at a time. Same code, same order, so the transcripts are the same bit for bit.
     struct SpanPass
     {
         public SpanStage Stage;
@@ -250,11 +248,6 @@ public sealed unsafe partial class Whistle
         return count;
     }
 
-    /// <summary>
-    /// Starts a greedy pass over <paramref name="pcm"/> (at most <see cref="MaxSeconds"/>): the audio is copied and
-    /// turned into features at once, the rest runs in <see cref="StepSpanPass"/>. False when the pass already ended
-    /// (silence or too little audio).
-    /// </summary>
     bool BeginSpanPass(ReadOnlySpan<float> pcm, string? language)
     {
         span = default;
@@ -270,7 +263,6 @@ public sealed unsafe partial class Whistle
         return true;
     }
 
-    /// <summary>Runs one stage of the pass: the stem, one encoder layer, the cross memory, priming or one token. True when done.</summary>
     bool StepSpanPass()
     {
         switch (span.Stage)
@@ -361,7 +353,6 @@ public sealed unsafe partial class Whistle
         return true;
     }
 
-    /// <summary>Starts a greedy pass to be run with <see cref="StepSpan"/>. False when it ended at once (silence).</summary>
     internal bool BeginSpan(ReadOnlySpan<float> pcm, string? language, IReadOnlyList<string>? keywords)
     {
         if (language != null && Array.IndexOf(languages, language) < 0) throw new ArgumentException($"language is one of {string.Join(" ", languages)}");
@@ -378,7 +369,6 @@ public sealed unsafe partial class Whistle
 
     internal bool SpanDone => span.Stage == SpanStage.Done;
 
-    /// <summary>Writes the finished pass's words, with times shifted by <paramref name="shift"/> seconds.</summary>
     internal SpeechSpan FinishSpan(Span<byte> utf8, Span<WordSlice> words, double shift)
     {
         if (span.Empty) return new SpeechSpan(0, 0, null, 0, 0, 0, false);

@@ -33,7 +33,6 @@ internal sealed partial class AgentState
         CallSource = Calls;
     }
 
-    /// <summary>An agent state that holds fixed calls and no model, for tests of the views.</summary>
     internal AgentState(string[] toolNames, (int Tool, string Arguments)[] calls)
     {
         fixedNames = new byte[toolNames.Length][];
@@ -114,11 +113,6 @@ internal sealed partial class AgentState
     }
 }
 
-/// <summary>
-/// A conversation with a Needle model about a fixed set of tools. Ask in plain text, get calls back.
-/// An agent is a handle: copying it copies the handle, not the conversation, and a disposed or
-/// <c>default</c> agent throws <see cref="ObjectDisposedException"/>. One agent serves one thread at a time.
-/// </summary>
 public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent>
 {
     readonly int slot;
@@ -130,7 +124,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
         this.generation = generation;
     }
 
-    /// <summary>Loads the model and makes an agent that owns it. Disposing the agent frees the model.</summary>
     public static NeedleAgent Open(string modelPath, string toolsJson, in AgentOptions options = default)
     {
         var model = new ModelState(Model.Open(modelPath));
@@ -144,7 +137,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
         }
     }
 
-    /// <summary>Loads the model and makes an agent for the tools of a <c>[Tools]</c> interface.</summary>
     public static NeedleAgent Open<TTools>(string modelPath, in AgentOptions options = default) where TTools : class =>
         Open(modelPath, ToolCatalog<TTools>.Json, options);
 
@@ -170,31 +162,22 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
 
     AgentState State => HandleTable<AgentState>.Get(slot, generation, nameof(NeedleAgent));
 
-    /// <summary>The engine-level session, for APIs that still take one.</summary>
     public NeedleSession Session => State.Session;
 
-    /// <summary>The longest request, in UTF-8 bytes, that fits.</summary>
     public int MaxInputBytes => State.Session.MaxInputBytes;
 
-    /// <summary>Asks in plain text. The answer stays readable until the next call on this agent.</summary>
     public Answer Ask(ReadOnlySpan<byte> utf8) => Turn(State, utf8, false);
 
     public Answer Ask(ReadOnlySpan<char> text) => Turn(State, text, false);
 
     public Answer Ask(string text) => Turn(State, (text ?? "").AsSpan(), false);
 
-    /// <summary>Hands a tool's result back to the model and gets its next step.</summary>
     public Answer Continue(ReadOnlySpan<byte> resultJsonUtf8) => Turn(State, resultJsonUtf8, true);
 
     public Answer Continue(ReadOnlySpan<char> resultJson) => Turn(State, resultJson, true);
 
     public Answer Continue(string resultJson) => Turn(State, (resultJson ?? "").AsSpan(), true);
 
-    /// <summary>
-    /// Asks and writes the calls as a JSON array into <paramref name="callsJson"/>, which the caller owns.
-    /// <see cref="OperationStatus.DestinationTooSmall"/> means the buffer was too small; <see cref="OperationStatus.InvalidData"/>
-    /// means the turn failed (see <paramref name="details"/>). Refused and text answers are <see cref="OperationStatus.Done"/>.
-    /// </summary>
     public OperationStatus Ask(ReadOnlySpan<byte> utf8, Span<byte> callsJson, out Reply details)
     {
         var state = State;
@@ -205,7 +188,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
         return details.Failure == FailureReason.CallsBufferTooSmall ? OperationStatus.DestinationTooSmall : OperationStatus.InvalidData;
     }
 
-    /// <summary>Replaces the system facts (who the user is, the scene, today's date) and starts a new conversation.</summary>
     public void SetSystem(string? facts)
     {
         var state = State;
@@ -217,7 +199,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
 
     public void SetSystem(ReadOnlySpan<byte> factsUtf8) => SetSystem(factsUtf8.IsEmpty ? null : Encoding.UTF8.GetString(factsUtf8));
 
-    /// <summary>Forgets the conversation but keeps the tools and the system facts.</summary>
     public void Forget()
     {
         var state = State;
@@ -227,7 +208,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
         state.Session.Reset();
     }
 
-    /// <summary>Stops a turn running on another thread as soon as it can. Safe to call from any thread.</summary>
     public void Cancel()
     {
         if (!HandleTable<AgentState>.TryGet(slot, generation, out var state)) return;
@@ -235,7 +215,6 @@ public readonly partial struct NeedleAgent : IDisposable, IEquatable<NeedleAgent
         state.Session.RequestCancel();
     }
 
-    /// <summary>Runs the kernels once so the first real turn is not the slow one.</summary>
     public void WarmUp()
     {
         var state = State;

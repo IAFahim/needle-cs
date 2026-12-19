@@ -20,7 +20,6 @@ internal enum CpuTier : byte
     Avx512Vnni,
 }
 
-// What the dispatcher needs to know about a CPU, as plain flags so tests can describe any machine.
 internal readonly struct CpuFeatures
 {
     public bool Avx2 { get; init; }
@@ -40,8 +39,6 @@ internal readonly struct CpuFeatures
         $"Avx2 {Avx2}, AvxVnni {AvxVnni}, AvxVnniInt8 {AvxVnniInt8}, Avx512 {Avx512}, Avx512Vnni {Avx512Vnni}, AdvSimd {AdvSimd}, Dp {Dp}";
 }
 
-// Environment switches that steer the auto pick (NEEDLE_SCALAR, NEEDLE_NOVNNI, NEEDLE_NODP) and
-// NEEDLE_NOEVEX, which keeps the AVX512-VNNI machine code off even when NEEDLE_TIER asks for it.
 internal readonly struct TierSwitches
 {
     public bool Scalar { get; init; }
@@ -160,8 +157,6 @@ internal static class Tiers
     internal const CpuTier Active = CpuTier.Scalar;
 #endif
 
-    // Pure dispatch: the tier for a CPU, the NEEDLE_TIER override and the environment switches.
-    // Ranking (fastest first) is measured, see plan.md "x86 tier selection (Avx512Vnni)".
     internal static CpuTier Resolve(string? raw, CpuFeatures cpu, in TierSwitches switches)
     {
         if (switches.NoEvex) cpu = cpu with { Avx512Vnni = false };

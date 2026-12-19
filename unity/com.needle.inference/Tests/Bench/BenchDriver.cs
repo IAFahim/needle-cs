@@ -249,9 +249,6 @@ namespace Needle.Bench
             }
         }
 
-        // The netstandard2.1 core has no hardware intrinsics, so its own tier always reads scalar;
-        // the kernels that run come from the net10.0 sidecar when the runtime loads it. Report the
-        // sidecar's tier when it is loaded, the core's otherwise, and the kernel provider.
         internal static string SimdTier()
         {
             string tier = ReadTier("Needle.Tiers, Needle.Inference.Net10") ?? ReadTier("Needle.Tiers, Needle.Inference") ?? "unknown";

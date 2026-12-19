@@ -36,7 +36,6 @@ namespace Needle.Bench.Tests
                 sets,
                 out json);
 
-            // TestContext.Progress reaches neither the -logFile nor the NUnit XML of a batch run.
             Debug.Log("[bench-ns21] " + json);
             TestContext.Progress.WriteLine(json);
             string output = Environment.GetEnvironmentVariable("NEEDLE_BENCH_OUT");
@@ -50,8 +49,6 @@ namespace Needle.Bench.Tests
             Assert.That(failures, Is.EqualTo(0), "golden-set call outputs did not reproduce");
         }
 
-        // The bench needs the weights. Without them it is Ignored, so projects that list the package
-        // in "testables" still pass; CI sets NEEDLE_REQUIRE_MODEL=1 to make a missing file a failure.
         static void Require(string path, string what)
         {
             if (!string.IsNullOrEmpty(path) && File.Exists(path)) return;

@@ -9,7 +9,6 @@ using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
-/// <summary>Model-free checks of the pieces behind streamed turns.</summary>
 public class CallScannerTests
 {
     [Fact]
@@ -21,13 +20,12 @@ public class CallScannerTests
         {
             var whole = TurnLog.WholeCharacters(text, length);
             Assert.InRange(whole, Math.Max(0, length - 3), length);
-            // Whatever is reported decodes cleanly and is a prefix of the text.
             var decoded = System.Text.Encoding.UTF8.GetString(text, 0, whole);
             Assert.DoesNotContain('\uFFFD', decoded);
             cuts.Add(whole);
         }
         Assert.Equal(text.Length, cuts[^1]);
-        Assert.Equal(2, TurnLog.WholeCharacters(text, 3)); // "27" and the first byte of the degree sign
+        Assert.Equal(2, TurnLog.WholeCharacters(text, 3));
         Assert.Equal(4, TurnLog.WholeCharacters(text, 4));
     }
 
@@ -96,7 +94,6 @@ public class CallScannerTests
     }
 }
 
-/// <summary>Streamed turns against the model: the answer is Ask's bit for bit, and the events describe it.</summary>
 public sealed class TurnStreamTests : IDisposable
 {
     readonly ITestOutputHelper output;
@@ -111,8 +108,6 @@ public sealed class TurnStreamTests : IDisposable
 
     public void Dispose() => model.Dispose();
 
-    // The scalar backend runs the core shard again at a fraction of the speed; there one thread count, one budget
-    // (the finest slicing) and a few cases keep the shard inside its time limit. Every budget runs on the fast tiers.
     internal static bool Scalar => Environment.GetEnvironmentVariable("NEEDLE_SCALAR") == "1";
 
     static IEnumerable<SessionCase> Cases(int threads) => Scalar ? SessionCases.All(threads).Take(3) : SessionCases.All(threads);
@@ -226,7 +221,6 @@ public sealed class TurnStreamTests : IDisposable
         {
             Assert.Equal(c.Started.Count, c.Closed.Count);
             var final = answer.Kind == AnswerKind.Calls ? answer.Calls : answer.Suppressed;
-            // With one call, the provisional repair saw the same list as the final one.
             if (c.Closed.Count == 1 && final.Count == 1)
                 Assert.Equal(final[0].ToString(), c.Closed[0]);
             if ((answer.Details.Flags & (ReplyFlags.Repaired | ReplyFlags.Negated | ReplyFlags.Invalid)) == 0)
@@ -378,7 +372,6 @@ public sealed class TurnStreamTests : IDisposable
         var tools = SessionCases.DefaultTools();
         var options = new AgentOptions { Threads = Assets.ThreadsFor(2), AutoDate = Toggle.Off, Stateless = true };
         const string query = "set a timer for 12 minutes and play some Miles Davis";
-        // Each round is compared with the same round asked directly: the second turn sees the first.
         var expectedRounds = new string[2];
         using (var asker = model.Agent(tools, options))
             for (var round = 0; round < 2; round++) expectedRounds[round] = Fingerprint(asker.Ask(query));

@@ -8,7 +8,6 @@ using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
-/// <summary>Voice activity and the microphone ring. No model needed.</summary>
 public sealed class VoiceActivityTests
 {
     static float[] Tone(double seconds, float amplitude)
@@ -40,7 +39,6 @@ public sealed class VoiceActivityTests
         Assert.Equal(2, edges.Count);
         Assert.Equal(1, edges[0].Edge);
         Assert.Equal(-1, edges[1].Edge);
-        // Speech is confirmed after three loud frames and ended after 0.7 s of quiet ones.
         Assert.Equal(Wav.SampleRate + VoiceActivity.StartFrames * VoiceActivity.FrameSamples, edges[0].At);
         Assert.Equal(2 * Wav.SampleRate + 35 * VoiceActivity.FrameSamples, edges[1].At);
     }
@@ -56,7 +54,6 @@ public sealed class VoiceActivityTests
         Assert.True(started);
         foreach (var x in new float[Wav.SampleRate]) vad.Push(x);
         Assert.False(vad.InSpeech);
-        // A steady background loud enough to pass for speech at first is learned as the floor within seconds.
         var edges = new List<int>();
         foreach (var x in Noise(20, 0.02f, 4))
         {
@@ -114,7 +111,6 @@ public sealed class VoiceActivityTests
     }
 }
 
-/// <summary>Incremental streaming speech against offline transcription. Needs whistle.cact and ref/audio.</summary>
 public sealed class VoiceStreamTests : IDisposable
 {
     static string WhistlePath => Path.Combine(Assets.Root, "ref/hf/whistle/whistle.cact");
@@ -235,14 +231,13 @@ public sealed class VoiceStreamTests : IDisposable
             var offline = whistle.TranscribeUtf8(pcm.AsSpan(start, length), text, words, "en");
             Assert.Equal(Encoding.UTF8.GetString(text, 0, offline.Utf8Length), pass.Committed);
         }
-        // Committed audio is never transcribed again: final passes do not overlap.
         for (var i = 1; i < finals.Count; i++) Assert.True(finals[i].Start >= finals[i - 1].Start + finals[i - 1].Seconds - 1e-9);
     }
 
     [Fact]
     public void CostGrowsLinearlyWithTheAudio()
     {
-        if (TurnStreamTests.Scalar) return; // the fast tiers cover it; the scalar pass of the heavy shard has a time limit
+        if (TurnStreamTests.Scalar) return;
         var clip = Clip("record.wav");
         var shortStream = new VoiceStream(whistle, "en");
         Stream(shortStream, Repeated(clip, 2, 1.2), 0.25, out _);
@@ -252,7 +247,6 @@ public sealed class VoiceStreamTests : IDisposable
         var longRatio = longStream.EncodedSeconds / longStream.ReceivedSeconds;
         output.WriteLine($"short {shortStream.EncodedSeconds:0.0}/{shortStream.ReceivedSeconds:0.0} s, long {longStream.EncodedSeconds:0.0}/{longStream.ReceivedSeconds:0.0} s");
         Assert.Equal(6, CountOf(transcript, "speed of sound"));
-        // Re-reading everything would make the long stream's ratio about three times the short one's.
         Assert.InRange(longRatio, 0, shortRatio * 1.25);
         Assert.True(longStream.BufferedSeconds < 2, "committed audio is dropped");
     }
@@ -260,10 +254,9 @@ public sealed class VoiceStreamTests : IDisposable
     [Fact]
     public void LongSpeechWithoutPausesIsCommittedInWindows()
     {
-        if (TurnStreamTests.Scalar) return; // the fast tiers cover it; the scalar pass of the heavy shard has a time limit
+        if (TurnStreamTests.Scalar) return;
         var clip = Clip("record.wav");
         var pcm = Repeated(clip, 4, 0.1);
-        // With pause commits off, only the window limit commits words before Stop.
         var stream = new VoiceStream(whistle, "en") { MaxWindowSeconds = 6, EndpointSeconds = 0 };
         var passes = Stream(stream, pcm, 0.25, out var transcript);
         output.WriteLine(transcript);
@@ -280,7 +273,6 @@ public sealed class VoiceStreamTests : IDisposable
     }
 }
 
-/// <summary>agent.Listen: speech into the same agent, a slice at a time. Needs the Needle and Whistle models.</summary>
 public sealed class ListenTests : IDisposable
 {
     static string WhistlePath => Path.Combine(Assets.Root, "ref/hf/whistle/whistle.cact");
@@ -479,7 +471,7 @@ public sealed class ListenTests : IDisposable
     [Fact]
     public void ListeningAllocatesNothingOnceWarm()
     {
-        if (TurnStreamTests.Scalar) return; // the fast tiers cover it; the scalar pass of the heavy shard has a time limit
+        if (TurnStreamTests.Scalar) return;
         using var agent = needle.Agent(tools, Options);
         using var voice = agent.Listen(speech, new ListenOptions { Language = "en" });
         var pcm = WithSilence(Clip("record.wav"), 0.3, 1.2);

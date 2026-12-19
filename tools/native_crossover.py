@@ -28,8 +28,8 @@ import zipfile
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from golden import Cact  # noqa: E402
-from golden_whistle import CLIPS, SAMPLE_RATE, Whistle, read_wav  # noqa: E402
+from golden import Cact
+from golden_whistle import CLIPS, SAMPLE_RATE, Whistle, read_wav
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

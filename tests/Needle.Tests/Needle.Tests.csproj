@@ -4,7 +4,6 @@
     <IsPackable>false</IsPackable>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <DefineConstants>$(DefineConstants);NEEDLE_SIMD</DefineConstants>
-    <!-- Generated tool sinks must stay warning-free for hosts that build with warnings as errors. -->
     <WarningsAsErrors>$(WarningsAsErrors);CS0414;CS1522;CS0169;CS0649</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
@@ -18,8 +17,6 @@
     <Compile Include="..\..\src\Needle.Cli\Eval*.cs" LinkBase="Eval" />
     <EmbeddedResource Include="..\..\tools\game_tools.json" LogicalName="game_tools.json" />
   </ItemGroup>
-  <!-- The generator and analyzers are compiled in as plain code too, so GeneratorDiagnosticTests can drive them
-       through Roslyn on small sources (the Analyzer reference below only runs them over this project). -->
   <ItemGroup>
     <Compile Include="..\..\src\Needle.Generators\*.cs" Exclude="..\..\src\Needle.Generators\IsExternalInit.cs" LinkBase="Generators" />
   </ItemGroup>

@@ -3,30 +3,20 @@ using System.Buffers.Text;
 
 namespace Needle;
 
-/// <summary>What the model did with a request.</summary>
 public enum AnswerKind : byte
 {
-    /// <summary>It called one or more tools.</summary>
     Calls,
-    /// <summary>It answered in words instead of calling a tool.</summary>
     Text,
-    /// <summary>It produced calls, but they were withheld; they are in <see cref="Answer.Suppressed"/>.</summary>
     Refused,
-    /// <summary>It chose to call nothing.</summary>
     Declined,
-    /// <summary>The turn could not finish; <see cref="Answer.Why"/> says why.</summary>
     Failed,
-    /// <summary><see cref="NeedleAgent.Cancel"/> stopped the turn.</summary>
     Cancelled,
 }
 
-/// <summary>Why an answer is not <see cref="Answer.Ok"/>.</summary>
 public enum AnswerWhy : byte
 {
     None,
-    /// <summary>Confidence fell below the floor (<see cref="AgentOptions.RefuseBelow"/>).</summary>
     LowConfidence,
-    /// <summary>A value in the calls does not appear in the request (the 4.x grounding gate).</summary>
     Ungrounded,
     Declined,
     Cancelled,
@@ -39,19 +29,9 @@ public enum AnswerWhy : byte
     ToolContextFailed,
     FrameBudget,
     Failed,
-    /// <summary>
-    /// Every call broke a schema <c>minimum</c> or <c>maximum</c> (an <see cref="ArgAttribute"/> limit) and was withheld.
-    /// The kind is <see cref="AnswerKind.Declined"/>; a turn that kept some calls is <see cref="AnswerKind.Calls"/> with
-    /// <see cref="ReplyFlags.Invalid"/> in <see cref="Answer.Details"/>.
-    /// </summary>
     OutOfRange,
 }
 
-/// <summary>
-/// The model's answer to one request. It reads the agent's own buffers, so it costs nothing, and it is only
-/// valid until the next call on the same agent; reading it after that throws <see cref="InvalidOperationException"/>.
-/// <c>foreach</c> over an answer walks its calls.
-/// </summary>
 public readonly ref struct Answer
 {
     readonly AgentState state;
@@ -79,13 +59,10 @@ public readonly ref struct Answer
 
     public AnswerKind Kind => Live.Kind;
 
-    /// <summary>True when there is something to act on: calls or text.</summary>
     public bool Ok => Live.Kind is AnswerKind.Calls or AnswerKind.Text;
 
-    /// <summary>Why the answer is not <see cref="Ok"/>; <see cref="AnswerWhy.None"/> when it is.</summary>
     public AnswerWhy Why => Live.Why;
 
-    /// <summary>The calls to run, in order. Empty unless <see cref="Kind"/> is <see cref="AnswerKind.Calls"/>.</summary>
     public CallList Calls
     {
         get
@@ -95,7 +72,6 @@ public readonly ref struct Answer
         }
     }
 
-    /// <summary>Calls the model made but that were withheld (4.x <c>suppressed_calls</c>).</summary>
     public CallList Suppressed
     {
         get
@@ -105,7 +81,6 @@ public readonly ref struct Answer
         }
     }
 
-    /// <summary>What the model said when it answered in words.</summary>
     public Utf8Span Text
     {
         get
@@ -115,7 +90,6 @@ public readonly ref struct Answer
         }
     }
 
-    /// <summary>What the model thought before it answered.</summary>
     public Utf8Span Thinking
     {
         get
@@ -125,13 +99,10 @@ public readonly ref struct Answer
         }
     }
 
-    /// <summary>Combined confidence from 0 to 1.</summary>
     public float Confidence => Live.Last.Confidence;
 
-    /// <summary>Values that the grounding gate could not find in the request, one per line.</summary>
     public Utf8Span Ungrounded => new(Live.Ungrounded);
 
-    /// <summary>Everything else: repair flags, both confidences, token counts and timings.</summary>
     public Reply Details => Live.Last;
 
     public CallList.Enumerator GetEnumerator() => Calls.GetEnumerator();
@@ -160,7 +131,6 @@ public readonly ref struct Answer
     static bool IsSpace(byte b) => b is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t';
 }
 
-/// <summary>The calls of one answer.</summary>
 public readonly ref struct CallList
 {
     readonly AgentState state;
@@ -205,7 +175,6 @@ public readonly ref struct CallList
     }
 }
 
-/// <summary>One tool call: the tool's name and its arguments as JSON, after 4.x repair.</summary>
 public readonly ref struct Call
 {
     readonly AgentState state;
@@ -230,13 +199,10 @@ public readonly ref struct Call
         }
     }
 
-    /// <summary>The tool's name, as written in the tools JSON.</summary>
     public Utf8Span Name => new(state.ToolName(Span.Tool));
 
-    /// <summary>The position of the tool in the tools JSON.</summary>
     public int Tool => Span.Tool;
 
-    /// <summary>The arguments as a JSON object.</summary>
     public Utf8Span Arguments
     {
         get
@@ -250,7 +216,6 @@ public readonly ref struct Call
 
     public bool Is(ReadOnlySpan<byte> nameUtf8) => Name.Equals(nameUtf8);
 
-    /// <summary>Finds one argument. Strings come without their quotes and with escapes as written; see <see cref="TryGetString(string, Span{byte}, out int)"/>.</summary>
     public bool TryGet(string name, out Utf8Span value) => Found(JsonArgs.TryFind(Arguments.Bytes, name.AsSpan(), out var raw, out _), raw, out value);
 
     public bool TryGet(ReadOnlySpan<byte> nameUtf8, out Utf8Span value) => Found(JsonArgs.TryFind(Arguments.Bytes, nameUtf8, out var raw, out _), raw, out value);
@@ -279,7 +244,6 @@ public readonly ref struct Call
         return JsonArgs.TryFind(Arguments.Bytes, name.AsSpan(), out var raw, out var isString) && !isString && Utf8Parser.TryParse(raw, out value, out var used) && used == raw.Length;
     }
 
-    /// <summary>Copies a string argument into a fixed buffer, escapes decoded, cut at a whole character if it is too long.</summary>
     public bool TryGetText(string name, Span<byte> destination, out int written)
     {
         written = 0;
@@ -288,10 +252,6 @@ public readonly ref struct Call
         return true;
     }
 
-    /// <summary>
-    /// True when this is a call to the tool whose arguments <typeparamref name="TArgs"/> holds, with the arguments read into
-    /// <paramref name="args"/>. The argument structs are generated for each method of a <c>[Tools]</c> interface.
-    /// </summary>
     public bool Is<TArgs>(out TArgs args) where TArgs : struct, IToolArgs<TArgs>
     {
         var reader = default(TArgs);
@@ -311,14 +271,12 @@ public readonly ref struct Call
         return raw.SequenceEqual("false"u8);
     }
 
-    /// <summary>Copies a string argument into <paramref name="destination"/> with its JSON escapes decoded.</summary>
     public bool TryGetString(string name, Span<byte> destination, out int written)
     {
         written = 0;
         return JsonArgs.TryFind(Arguments.Bytes, name.AsSpan(), out var raw, out var isString) && isString && JsonArgs.TryUnescape(raw, destination, out written);
     }
 
-    /// <summary>A string argument as a .NET string, escapes decoded. Allocates.</summary>
     public string? GetString(string name)
     {
         if (!JsonArgs.TryFind(Arguments.Bytes, name.AsSpan(), out var raw, out var isString) || !isString) return null;

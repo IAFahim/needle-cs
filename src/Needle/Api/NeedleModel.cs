@@ -5,7 +5,6 @@ using System.Threading;
 
 namespace Needle;
 
-/// <summary>What went wrong when a <c>Try</c> call returned <c>false</c>.</summary>
 public enum NeedleError : byte
 {
     None,
@@ -18,7 +17,6 @@ public enum NeedleError : byte
     IoFailed,
 }
 
-/// <summary>Owns the loaded weights and counts the agents that use them.</summary>
 internal sealed class ModelState
 {
     public readonly Model Model;
@@ -34,10 +32,6 @@ internal sealed class ModelState
     }
 }
 
-/// <summary>
-/// A loaded Needle model. Weights are memory-mapped and shared by every agent made from it; disposing the
-/// model only frees the weights once the last of those agents is disposed too.
-/// </summary>
 public readonly struct NeedleModel : IDisposable, IEquatable<NeedleModel>
 {
     readonly int slot;
@@ -53,7 +47,6 @@ public readonly struct NeedleModel : IDisposable, IEquatable<NeedleModel>
 
     public static NeedleModel Open(string path, bool prefault) => Adopt(Model.Open(path, prefault));
 
-    /// <summary>Uses weights that already sit in memory, such as a Unity <c>NativeArray</c>. The memory must outlive the model.</summary>
     public static unsafe NeedleModel FromMemory(byte* data, nuint length) => Adopt(Model.FromMemory(data, length));
 
     public static NeedleModel FromBytes(byte[] bytes) => Adopt(Model.FromBytes(bytes));
@@ -97,13 +90,10 @@ public readonly struct NeedleModel : IDisposable, IEquatable<NeedleModel>
 
     internal ModelState State => HandleTable<ModelState>.Get(slot, generation, nameof(NeedleModel));
 
-    /// <summary>The engine-level model, for APIs that still take one.</summary>
     public Model Engine => State.Model;
 
-    /// <summary>Makes an agent that calls the tools described by an OpenAI-style JSON array.</summary>
     public NeedleAgent Agent(string toolsJson, in AgentOptions options = default) => NeedleAgent.Create(State, toolsJson, options);
 
-    /// <summary>Makes an agent for the tools of a <c>[Tools]</c> interface.</summary>
     public NeedleAgent Agent<TTools>(in AgentOptions options = default) where TTools : class =>
         NeedleAgent.Create(State, ToolCatalog<TTools>.Json, options);
 

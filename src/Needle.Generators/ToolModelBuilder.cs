@@ -33,8 +33,6 @@ public sealed class NeedleToolsGenerator : IIncrementalGenerator
         {
             foreach (var diagnostic in built.Diagnostics)
                 context.ReportDiagnostic(Diagnostic.Create(diagnostic.Descriptor, Location.Create(diagnostic.FilePath, diagnostic.Span, diagnostic.LineSpan)));
-            // A [Tools] interface that is not partial gets NDG010 from ToolsAnalyzer; emitting the other half would
-            // only add CS0260 on top of it.
             if (built.Model is { IsPartial: true } model)
                 context.AddSource(model.InterfaceName + ".Tools.g.cs", ModernEmitter.Emit(model));
         });
@@ -75,7 +73,6 @@ internal sealed record ToolArg(
     int MaxLength = 0,
     bool Inferred = false)
 {
-    /// <summary>The longest text the grammar and schema allow, in characters; -1 for no limit.</summary>
     public int TextLimit => Type != ArgType.Text ? -1 : FixedText ? (MaxLength > 0 ? Math.Min(MaxLength, TextCapacity) : TextCapacity) : MaxLength > 0 ? MaxLength : -1;
 
     public bool PassTextThrough => Type == ArgType.Text && FixedText;
@@ -218,8 +215,6 @@ internal static class ToolModelBuilder
         return ApplyLimits(parameter, arg, diagnostics);
     }
 
-    // [Arg(Min, Max, MaxLength, Inferred)]: checked here so a bad limit is an error at the parameter, never a schema
-    // the model reads one way and the repair step another.
     static ToolArg? ApplyLimits(IParameterSymbol parameter, ToolArg arg, ImmutableArray<DiagnosticInfo>.Builder diagnostics)
     {
         var attribute = parameter.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ArgAttributeName);

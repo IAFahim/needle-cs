@@ -1,11 +1,5 @@
 name: Unity
 
-# The Unity side of needle-cs: com.needle.inference's tests in the Editor (EditMode and PlayMode),
-# a clean import of the package as a Git-URL install sees it, and the bench on the Editor and on
-# IL2CPP and CoreCLR players, next to the native library on the same machine. Everything that
-# needs Unity runs on a self-hosted runner with the labels self-hosted, Linux, X64 and unity
-# (setup: unity/com.needle.inference/Documentation~/testing-and-ci.md); tools/unity-ci.sh does
-# the work, so the same steps run by hand on any machine with Unity.
 
 on:
   push:
@@ -88,13 +82,9 @@ jobs:
   unity:
     name: Unity Editor, players and bench (self-hosted)
     needs: package-check
-    # A self-hosted runner on a public repository would run a fork's code on the owner's PC, so
-    # pull requests from forks stop at package-check.
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !inputs.windows
     runs-on: [self-hosted, Linux, X64, unity]
     timeout-minutes: 240
-    # One Unity job at a time on the PC, and never cancelled halfway, so the benches are not timed
-    # while another run competes for the cores.
     concurrency:
       group: unity-self-hosted
       cancel-in-progress: false
@@ -108,8 +98,6 @@ jobs:
       UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
       UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-    # Every step after checkout runs even when an earlier one failed, so one broken step (a clip
-    # that will not download, say) does not hide the results of the others; the job still fails.
     steps:
       - uses: actions/checkout@v4
 
@@ -139,10 +127,6 @@ jobs:
       - name: Gate .NET channel and host latency
         run: tools/unity-ci.sh latency
 
-      # The native library spins its own worker threads and slows down sharply when anything else
-      # uses the CPU, so it runs first, on the idle machine, and once more after the Unity runs to
-      # show how much the machine drifted. The CPU load and the busiest processes are printed
-      # before each bench so a skewed number can be explained.
       - name: Bench the native library on the idle machine
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -214,8 +198,6 @@ jobs:
 
   windows:
     name: Windows checks (self-hosted)
-    # Only on request: a manual run with windows ticked. Reads the machine, builds, and runs the
-    # model-free tests and the CPU tier report; it installs nothing.
     if: github.event_name == 'workflow_dispatch' && inputs.windows
     runs-on: [self-hosted, Windows]
     timeout-minutes: 60

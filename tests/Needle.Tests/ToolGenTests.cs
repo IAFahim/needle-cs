@@ -37,8 +37,6 @@ public partial interface IDeviceCommands
     [Tool("Calibrate the sensor.")] void Calibrate(double gain);
 }
 
-// No text arguments: the generated sink must not carry text scratch state (issue: unused fields
-// and an empty switch broke builds with warnings as errors).
 [NeedleTools]
 public partial interface ICounterCommands
 {
@@ -46,7 +44,6 @@ public partial interface ICounterCommands
     [Tool("Reset the counter.")] void Reset();
 }
 
-// No arguments at all.
 [NeedleTools]
 public partial interface IPingCommands
 {

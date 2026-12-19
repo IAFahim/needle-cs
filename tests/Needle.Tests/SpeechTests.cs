@@ -44,7 +44,6 @@ public sealed class SpeechTests : IDisposable
     [Fact]
     public void TranscriptIsBitIdenticalAtEveryThreadCount()
     {
-        // Every encoder stage bit for bit, plus the transcript and every word probability (from the decode logits).
         var clip = Clip("test_long.wav").AsSpan(0, 25 * 16000).ToArray();
         string? expected = null;
         System.Collections.Generic.List<(string Stage, float[] Values)>? expectedStages = null;

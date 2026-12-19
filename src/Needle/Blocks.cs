@@ -838,24 +838,15 @@ internal unsafe struct AttentionBatch
     int* arrivals;
     int tilesPerGroup, chunks, planGroups;
 
-    // A decode row whose context reaches SplitFrom positions is split into a fixed number of position chunks,
-    // merged in chunk order, so the softmax sums in the same order at every thread count. The count is the
-    // split the thread-dependent planner made at four threads (ceil(4 / kv heads)); threads only decide how the
-    // chunks are spread across workers, never the arithmetic.
     const int SplitFrom = 4 * MinChunkPositions;
     public const int MaxSplitChunks = 8;
 
-    /// <summary>Position chunks per (row, kv head) for a model with this many kv heads.</summary>
     public static int SplitChunks(int kvHeads) => Math.Clamp((4 + kvHeads - 1) / kvHeads, 1, MaxSplitChunks);
 
-    /// <summary>Set by causal self-attention callers: every row of a multi-token batch (prefill, speculative
-    /// verify) is split exactly as that row would be when decoded alone.</summary>
     public bool CausalRows;
 
     public static void Run(Pool pool, AttentionBatch* batch, int tokens) => Run(pool, batch, tokens, null, null);
 
-    /// <summary>Runs the batch; partials (tokens × kv heads × MaxSplitChunks × PartialFloats floats) and
-    /// arrivals (tokens × kv heads ints) are the caller's preallocated buffers for a split.</summary>
     public static void Run(Pool pool, AttentionBatch* batch, int tokens, float* partials, int* arrivals)
     {
         batch->Plan(pool.Threads, tokens, partials, arrivals);
@@ -879,8 +870,6 @@ internal unsafe struct AttentionBatch
         var group = Heads / KvHeads;
         var splittable = Attention.CanSplitPositions && group > 1 && Probabilities == null;
         planGroups = tokens * KvHeads;
-        // Multi-token rows split only for causal callers that hand in buffers (a per-call stack buffer would
-        // grow with the batch); a single row's buffer is small.
         var rowsSplit = tokens == 1 || CausalRows && partials != null && arrivals != null;
         var longest = 0;
         if (splittable && rowsSplit)
@@ -901,7 +890,6 @@ internal unsafe struct AttentionBatch
         this.arrivals = arrivals;
     }
 
-    /// <summary>Chunks a row of this many positions is split into: a function of the positions alone.</summary>
     static int RowChunks(int count, int chunks) => count < SplitFrom ? 1 : Math.Clamp(count / MinChunkPositions, 1, chunks);
 
     public int TeamTasks => planGroups * (chunks == 1 ? tilesPerGroup : chunks);
@@ -979,7 +967,6 @@ internal unsafe struct AttentionBatch
         var needed = RowChunks(count, b->chunks);
         if (needed == 1)
         {
-            // A short row runs whole, exactly as a lone decode row of that length does.
             if (chunk == 0) ExecuteWhole(b, token, kv, first, count);
             return;
         }
@@ -1090,7 +1077,7 @@ internal static unsafe class HadamardMlp
     {
         if (rowStart >= rowEnd) return;
 #if NEEDLE_SIMD
-        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left + rowStart, right, rows, cols, rowEnd - rowStart, result + (long)rowStart * cols); return; }
+        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left + rowStart, right, rows, cols, rowEnd - rowStart, result + (long)rowStart * cols, tileScratch); return; }
 #endif
         KronRange(z, activeRows, left, right, rows, cols, rowStart, rowEnd, result, tileScratch);
     }
@@ -1126,7 +1113,7 @@ internal static unsafe class HadamardMlp
             Layout(sharedScratch, dim, width, out weights, out _, out _, out _);
         var activation = front;
 #if NEEDLE_SIMD
-        if (Simd.Wide && members == 4 && rows == 32 && cols == 32)
+        if ((Simd.Wide && members == 4 || Simd.UseNeon) && rows == 32 && cols == 32)
         {
             activation = back3;
             PermuteModulateActivateRange(b->PermA, back1, w->D2, weights, w->CondU, w->B2, width, activation, r0 * cols, r1 * cols);
@@ -1263,7 +1250,7 @@ internal static unsafe class HadamardMlp
 #if NEEDLE_SIMD
         if (Simd.UseNeon)
         {
-            if (offsetStart == 0 && offsetEnd == width) Neon.PermuteModulateActivate(permutation, source, d2, weights, condU, b2, width, destination);
+            Neon.PermuteModulateActivateRange(permutation, source, d2, weights, condU, b2, width, destination, offsetStart, offsetEnd);
             return;
         }
 #endif
@@ -1313,7 +1300,7 @@ internal static unsafe class HadamardMlp
 #if NEEDLE_SIMD
         if (Simd.UseNeon)
         {
-            if (offsetStart == 0) Neon.PermuteScale(permutation, source, scale, offsetEnd, destination);
+            Neon.PermuteScaleRange(permutation, source, scale, destination, offsetStart, offsetEnd);
             return;
         }
 #endif
@@ -1461,7 +1448,7 @@ internal static unsafe class HadamardMlp
     {
         if (!Blocked(rows, cols)) { Scalar.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
 #if NEEDLE_SIMD
-        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left, right, rows, cols, resultRows, result); return; }
+        if (Simd.UseNeon) { Neon.Kron(z, activeRows, left, right, rows, cols, resultRows, result, tileScratch); return; }
         if (Simd.Wide && cols % 32 == 0) { KronAvx512(z, activeRows, left, right, rows, cols, resultRows, result); return; }
         KronAvx2Range(z, activeRows, left, right, rows, cols, 0, resultRows, result, tileScratch);
 #endif

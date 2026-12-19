@@ -9,12 +9,6 @@ using UnityEngine.TestTools;
 
 namespace Needle.Unity.PlayMode.Tests
 {
-    // The setup that showed GrammarRejectedToken in the Editor (issue #74): a host with stateless
-    // queries, the Game thread policy and tools/game_tools.json, whose seven tools are more than
-    // RetrievalTopK, so the grammar is rebuilt whenever retrieval picks a different subset. A rebuilt
-    // grammar that lands on a freed one's address must not get the freed one's cached token masks.
-    // Whether the allocator reuses an address varies from run to run, so the test asks every game
-    // query NEEDLE_REPRO_ROUNDS times (default 3) and fails if any answer was a grammar failure.
     public sealed class GrammarRegressionTests
     {
         static readonly string[] Queries = new string[]

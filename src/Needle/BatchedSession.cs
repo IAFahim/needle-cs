@@ -383,7 +383,6 @@ public sealed unsafe class BatchedSession : IDisposable
         lane.TurnOne = false;
         lane.PromptTokens = count;
         if (!toolResult && lane.Triggers != null) lane.Route = lane.Triggers.Match(input);
-        // A lane rewinds to its primed tools every turn, so repair sees what a stateless session sees.
         if (lane.History != null)
         {
             if (!toolResult)
