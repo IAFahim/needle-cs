@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -212,14 +213,34 @@ public sealed unsafe class Tokenizer : IDisposable
 
     static uint Hash(byte* bytes, int length)
     {
-        var h = 2166136261u;
-        for (var i = 0; i < length; i++) h = (h ^ bytes[i]) * 16777619u;
-        return h;
+        ulong first, last;
+        var h = (ulong)length * 0x9E3779B97F4A7C15UL;
+        if (length >= 8)
+        {
+            first = Unsafe.ReadUnaligned<ulong>(bytes);
+            last = Unsafe.ReadUnaligned<ulong>(bytes + length - 8);
+            for (var i = 8; i < length - 8; i += 8) h = (h ^ Unsafe.ReadUnaligned<ulong>(bytes + i)) * 0xC2B2AE3D27D4EB4FUL;
+        }
+        else if (length >= 4)
+        {
+            first = Unsafe.ReadUnaligned<uint>(bytes);
+            last = Unsafe.ReadUnaligned<uint>(bytes + length - 4);
+        }
+        else
+        {
+            first = Unsafe.ReadUnaligned<ushort>(bytes);
+            last = bytes[length - 1];
+        }
+        h = (h ^ first) * 0xC2B2AE3D27D4EB4FUL;
+        h = (h ^ last) * 0x165667B19E3779F9UL;
+        h ^= h >> 29;
+        return (uint)((h * 0xC2B2AE3D27D4EB4FUL) >> 32);
     }
 
     void Insert(int id)
     {
         var n = pieceLength[id];
+        if (n == 0) return;
         if (n is 1 or 2)
         {
             var p = Piece(id);

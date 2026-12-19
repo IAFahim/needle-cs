@@ -198,6 +198,60 @@ public sealed unsafe class UpstreamBughuntTests
     }
 
     [Fact]
+    public void EmptyPiecesLoadAndNeverMatchAHashedLookup()
+    {
+        var pieces = BaseVocabulary();
+        pieces.Add(("", 5, 0));
+        foreach (var c in "abc") pieces.Add((c.ToString(), 0, 0));
+        pieces.Add(("ab", 0, 0));
+        var abc = pieces.Count;
+        pieces.Add(("abc", 1, 0));
+        pieces.Add(("", 7, 0));
+        var blob = SyntheticBlob(pieces, false);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length);
+            var ids = new int[8];
+            Assert.Equal(1, tokenizer.Encode("abc"u8, ids, false));
+            Assert.Equal(abc, ids[0]);
+        }
+    }
+
+    [Fact]
+    public void HashedPieceLookupKeepsFirstDuplicateAtEveryLengthAndComparesEveryByte()
+    {
+        const string text = "Zq7#kLm2vX9pR4tW8yB1nC6hJ3dF5gH0sQaE";
+        var pieces = BaseVocabulary();
+        foreach (var c in text) pieces.Add((c.ToString(), 0, 0));
+        var first = new int[text.Length + 1];
+        for (var k = 2; k <= text.Length; k++)
+        {
+            first[k] = pieces.Count;
+            pieces.Add((text[..k], k, 0));
+            pieces.Add((text[..k], 100 + k, 0));
+        }
+        var blob = SyntheticBlob(pieces, false);
+        fixed (byte* p = blob)
+        {
+            using var tokenizer = SyntheticTokenizer(p, blob.Length);
+            var ids = new int[64];
+            for (var k = 3; k <= text.Length; k++)
+            {
+                Assert.Equal(1, tokenizer.Encode(Encoding.ASCII.GetBytes(text[..k]), ids, false));
+                Assert.Equal(first[k], ids[0]);
+            }
+            foreach (var at in new[] { 2, 5, 9, 13, 20, 27, text.Length - 1 })
+            {
+                var changed = Encoding.ASCII.GetBytes(text);
+                changed[at] = (byte)text[0];
+                var count = tokenizer.Encode(changed, ids, false);
+                Assert.True(count > 1);
+                Assert.Equal(first[at], ids[0]);
+            }
+        }
+    }
+
+    [Fact]
     public void CapacitySizedRunOfOverlappingMergesKeepsEveryToken()
     {
         const int n = 65536;
