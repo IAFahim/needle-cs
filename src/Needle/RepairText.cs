@@ -35,8 +35,6 @@ internal sealed class RepairText
 
     public int Capacity => Source.Length;
 
-    /// <summary>Bytes of Source that came from Load (the system text in a conversation history); the
-    /// turns appended after it follow.</summary>
     public int Preamble;
 
     public void Clear()
@@ -64,7 +62,6 @@ internal sealed class RepairText
         var need = SourceLength + 1 + source.Length - limit;
         if (need > 0)
         {
-            // Full: drop the oldest text, on a line boundary, so the newest turn is always kept.
             if (need >= SourceLength) { SourceLength = 0; Preamble = 0; }
             else
             {
@@ -116,7 +113,6 @@ internal sealed class RepairText
             else if (c == (byte)'.' && inWord && IsDigit(src[i - 1]) && i + 1 < src.Length && IsDigit(src[i + 1])) mapped = c;
             else
             {
-                // "Dr. Patel" is one name, not two clauses: a period after a title abbreviation does not end a clause.
                 if ((c is (byte)',' or (byte)';' or (byte)'.' or (byte)'!' or (byte)'?' or (byte)':' or (byte)'\n' or (byte)'(' or (byte)')') &&
                     !(c == (byte)'.' && inWord && IsTitle(new ReadOnlySpan<byte>(Norm, WordStart[Words], Length - WordStart[Words]))))
                     breakPending = true;
@@ -157,7 +153,6 @@ internal sealed class RepairText
 
     int negationClause = -1;
 
-    // "don't turn on the lights or the fan" negates both, so "or" after a negation does not start a new clause.
     static bool IsNegation(ReadOnlySpan<byte> word) =>
         word.SequenceEqual("dont"u8) || word.SequenceEqual("not"u8) || word.SequenceEqual("never"u8) || word.SequenceEqual("neither"u8) ||
         word.SequenceEqual("wont"u8) || word.SequenceEqual("shouldnt"u8) || word.SequenceEqual("cant"u8);
@@ -229,7 +224,6 @@ internal sealed class RepairText
 
     public bool HasWord(ReadOnlySpan<byte> word, int clause = -1) => FindPhrase(word, clause) >= 0;
 
-    /// <summary>A number stated in the turns after the preamble (the conversation, not the system text).</summary>
     public bool HasTurnNumber(double value)
     {
         for (var i = 0; i < NumberCount; i++)
@@ -237,7 +231,6 @@ internal sealed class RepairText
         return false;
     }
 
-    /// <summary>Whether a number is stated as written: "negative 5" states -5, not 5.</summary>
     public bool HasSignedNumber(double value)
     {
         for (var i = 0; i < NumberCount; i++)

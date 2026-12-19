@@ -76,11 +76,6 @@ internal static unsafe class OsThreads
         catch (Exception) { return Environment.CurrentManagedThreadId; }
     }
 
-    /// <summary>
-    /// Idle CPU time of the whole machine, summed over every logical CPU, in seconds since boot
-    /// (Windows: GetSystemTimes; Linux: /proc/stat idle plus iowait). False where the OS does not
-    /// say (macOS, or a sandbox that hides /proc/stat). No allocation.
-    /// </summary>
     public static bool TrySystemIdleSeconds(out double seconds)
     {
         seconds = 0;
@@ -99,7 +94,6 @@ internal static unsafe class OsThreads
         return false;
     }
 
-    /// <summary>CPU time the calling thread has used, in 100 ns units; false where not known. No allocation.</summary>
     public static bool TryCurrentThreadCpu(out long ticks)
     {
         ticks = 0;
@@ -135,7 +129,6 @@ internal static unsafe class OsThreads
         var buffer = stackalloc byte[Size];
         var length = LinuxRead(fd, buffer, Size);
         LinuxClose(fd);
-        // First line: "cpu  user nice system idle iowait ..." in clock ticks (USER_HZ, 100 per second).
         if (length < 8 || buffer[0] != (byte)'c' || buffer[1] != (byte)'p' || buffer[2] != (byte)'u' || buffer[3] != (byte)' ') return false;
         var field = 0;
         long idle = 0;

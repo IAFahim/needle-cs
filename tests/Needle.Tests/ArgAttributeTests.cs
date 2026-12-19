@@ -25,8 +25,6 @@ public partial interface IRangeCommands
     [Tool("Walk to a map position.")] void Walk([Arg(Min = -50, Max = 50, Inferred = true)] float x, [Arg(Min = -50, Max = 50, Inferred = true)] float y);
 }
 
-// [Arg(Min, Max, MaxLength, Inferred)]: what the generator writes into the schema, and how the repair step
-// enforces it on the JSON path (NeedleAgent, Call.Is) and on the typed path (CallReplay into a generated sink).
 public sealed unsafe class ArgAttributeTests
 {
     [Fact]
@@ -175,7 +173,6 @@ public sealed unsafe class ArgAttributeTests
         Assert.Equal(AnswerWhy.Declined, state.Why);
     }
 
-    // The typed path: the generated grammar drives the generated sink, then CallReplay repairs and replays.
     sealed class TypedRig : IDisposable
     {
         readonly string schema = Encoding.UTF8.GetString(RangeCommands.Schema);

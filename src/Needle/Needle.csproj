@@ -21,8 +21,6 @@
     <InternalsVisibleTo Include="Needle.Unity.Tests" />
     <InternalsVisibleTo Include="Needle.Kernels.Burst" />
   </ItemGroup>
-  <!-- tools/pack-unity.sh stamps the Unity plugin DLLs with a hash of the sources they were built
-       from, so the check mode of tools/pack-unity.sh can tell when the committed DLLs are stale. -->
   <ItemGroup Condition="'$(NeedleSourceStamp)' != ''">
     <AssemblyMetadata Include="Needle.SourceStamp" Value="$(NeedleSourceStamp)" />
   </ItemGroup>

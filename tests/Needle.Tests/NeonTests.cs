@@ -533,6 +533,74 @@ public sealed unsafe class NeonTests
     }
 
     [Theory]
+    [InlineData(2, 127)]
+    [InlineData(2, 0)]
+    [InlineData(4, 127)]
+    [InlineData(4, 0)]
+    public void PrefillTilesHoldExtremeCodebookBytesAndActivations(int bits, int codebookByte)
+    {
+        if (!Simd.UseNeon) return;
+        const int rows = 9;
+        const int cols = 768;
+        const int tokens = 71;
+        var tokenValues = new[] { -128, 127, -127, 126, 0 };
+        var w = MakeWeights(rows, cols, bits, 90 + bits + codebookByte);
+        for (var i = 0; i < 32; i++) w.Book->Bytes[i] = (byte)codebookByte;
+        var groups = cols / Cq.GroupSize;
+        var stride = (groups + 7) & ~7;
+        var values = (sbyte*)Marshal.AllocHGlobal(tokens * cols);
+        var scales = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var offsets = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        for (var t = 0; t < tokens; t++)
+        {
+            var value = tokenValues[t % tokenValues.Length];
+            for (var i = 0; i < cols; i++) values[t * cols + i] = (sbyte)value;
+            for (var g = 0; g < stride; g++)
+            {
+                scales[t * stride + g] = g < groups ? 0.01f : 0f;
+                offsets[t * stride + g] = g < groups ? Codebook.Bias * value * Cq.GroupSize : 0f;
+            }
+        }
+        var activations = new Activations(values, scales, offsets, cols);
+        var expected = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        var actual = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        Scalar.MatMulRows(w, activations, tokens, expected, rows, 0, rows);
+        Neon.MatMulRows(w, activations, tokens, actual, rows, 0, rows);
+        for (var t = 0; t < tokens; t++)
+            AssertMatMulClose(actual + t * rows, expected + t * rows, rows, $"PrefillExtreme{bits} byte {codebookByte} token {t}");
+        foreach (var pointer in new[] { (nint)values, (nint)scales, (nint)offsets, (nint)expected, (nint)actual }) Marshal.FreeHGlobal(pointer);
+        FreeWeights(w);
+    }
+
+    [Theory]
+    [InlineData(2, 9, 768, 64)]
+    [InlineData(2, 6, 384, 71)]
+    [InlineData(4, 5, 768, 66)]
+    [InlineData(4, 11, 256, 133)]
+    public void ManyTokenMatMulMatchesScalar(int bits, int rows, int cols, int tokens)
+    {
+        if (!Simd.UseNeon) return;
+        var w = MakeWeights(rows, cols, bits, rows * 29 + cols + bits + tokens);
+        var groups = cols / Cq.GroupSize;
+        var stride = (groups + 7) & ~7;
+        var x = (float*)Marshal.AllocHGlobal(tokens * cols * 4);
+        Fill(x, tokens * cols, rows * 4000 + tokens * 13 + bits);
+        var values = (sbyte*)Marshal.AllocHGlobal(tokens * cols);
+        var scales = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var offsets = (float*)Marshal.AllocHGlobal(tokens * stride * 4);
+        var activations = new Activations(values, scales, offsets, cols);
+        Quant.Prepare(x, tokens, cols, bits, activations);
+        var expected = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        var actual = (float*)Marshal.AllocHGlobal(tokens * rows * 4);
+        Scalar.MatMulRows(w, activations, tokens, expected, rows, 0, rows);
+        Neon.MatMulRows(w, activations, tokens, actual, rows, 0, rows);
+        for (var t = 0; t < tokens; t++)
+            AssertMatMulClose(actual + t * rows, expected + t * rows, rows, $"ManyTokens{bits} {rows}x{cols}x{tokens} token {t}");
+        foreach (var pointer in new[] { (nint)x, (nint)values, (nint)scales, (nint)offsets, (nint)expected, (nint)actual }) Marshal.FreeHGlobal(pointer);
+        FreeWeights(w);
+    }
+
+    [Theory]
     [InlineData(2, 9, 768, 1, 0, 9)]
     [InlineData(2, 9, 768, 1, 2, 6)]
     [InlineData(2, 9, 768, 4, 1, 8)]
@@ -639,8 +707,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Neon.Kron is one fused multiply-add per term, accumulated in index order from zero; this is that
-    // order written with MathF.FusedMultiplyAdd, so the comparison is bit for bit.
     [Theory]
     [InlineData(24, 32, 32, 32)]
     [InlineData(32, 32, 32, 16)]
@@ -713,8 +779,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Neon.Prepare against Neon.Hadamard (the original vector rotation) and the original truncating
-    // quantiser, bit for bit, including tokens after the first.
     [Theory]
     [InlineData(2)]
     [InlineData(4)]
@@ -762,8 +826,6 @@ public sealed unsafe class NeonTests
         }
     }
 
-    // Sharding the hyper prepare by groups (Ops.RmsStats, then PrepareFakeGroupsRange per shard)
-    // must reproduce PrepareRmsFakeA8 bit for bit wherever Quant.CanSplitRmsFakeA8 says so.
     [Theory]
     [InlineData(2, 768)]
     [InlineData(4, 3072)]
@@ -820,7 +882,6 @@ public sealed unsafe class NeonTests
             Assert.Equal(BitConverter.SingleToInt32Bits(Scalar.HalfToSingle(norms[g]) * 0.37f), BitConverter.SingleToInt32Bits(factors[g]));
     }
 
-    // A token decoded alone (TapsHead) and inside a prefill chunk (Taps3) must convolve identically.
     [Fact]
     public void TapsHeadIsBitExactToTaps3()
     {
@@ -895,8 +956,6 @@ public sealed unsafe class NeonTests
         AssertBits(actual, expected, 4 * dim, "CombineDiff4x4");
     }
 
-    // The fused attention gate (per-head gate and peaks, then the groups at the folded peak) must
-    // prepare the same activations as PrepareGateFakeA8 over the whole row.
     [Fact]
     public void FusedAttentionGateMatchesGateFakeA8()
     {

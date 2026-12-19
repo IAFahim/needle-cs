@@ -26,10 +26,6 @@ jobs:
     name: Model and golden fixtures
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # The goldens are float32 numpy, and both numpy's own loops and OpenBLAS pick kernels by CPU, so
-    # the same script gave Whistle references that differ by runner (macOS arm64 'test' encoder cosine
-    # 0.999497 against one cache, above 0.9995 against two others, same code). One x86 code path for
-    # every runner makes the fixtures a function of the scripts alone.
     env:
       OPENBLAS_CORETYPE: Sandybridge
       OPENBLAS_NUM_THREADS: "1"
@@ -115,44 +111,6 @@ jobs:
     env:
       AVX_VNNI_PARITY_TEST: Needle.Tests.AttentionTileTests.VnniTileMatchesAvx2BitForBit
       AVX512_PARITY_TEST: Needle.Tests.AttentionTileTests.WideFourHeadValuesMatchAvx2BitForBit
-    # Per-job policy (never a blanket flag; originally for issue #32). Every
-    # leg below is required-green; expected-fail returns only for new,
-    # unobserved probes, and only with an issue link. Evidence is completed
-    # runs on master (cancelled legs are cancel-in-progress scheduling
-    # fallout, not results):
-    #  - linux-x64 is the primary gate (suite + NEEDLE_SCALAR=1 rerun +
-    #    netstandard2.1 + NativeAOT publish/smoke).
-    #  - linux-arm64 covers NeonTests natively plus the NEON widening
-    #    fallback tier (NEEDLE_NODP=1); tier log on 41375210271: NeonDot.
-    #  - windows-x64 runs the AVX tier matrix it supports (tier log: Avx2,
-    #    no VNNI/512 on windows-latest). Heavy joined unit+core as
-    #    required-green: green on every completed run since 41348708967
-    #    (verified 6/6 across 41366006614-41427532179). The #38/#48
-    #    speech-numerics flake cited before (LongClip failed once on
-    #    41348708967) has not recurred on windows since.
-    #  - macos-arm64 unit (6/6 green) and core (3/3 executed) promoted;
-    #    heavy promoted on two consecutive green completions (41372129451,
-    #    41375210271). Tier log: NeonDot (AdvSimd+Dp), so NeonTests execute
-    #    natively here too; unit+core now also run the NEEDLE_NODP=1
-    #    fallback. Heavy stays neon:false: it already runs longest and the
-    #    fallback is covered by unit+core. History: 41366006614 heavy
-    #    failed WhistleStageTests.StagesMatchTheNumpyReference plus two
-    #    ZeroAllocation 5-minute timeouts (see #40); watch for recurrence.
-    #    The hang watchdog now covers macos-arm64 for the same reason
-    #    (BSD top lacks the per-thread flags, so only the dotnet-stack
-    #    dumps apply there).
-    #  - linux-x64-noavx512 (DOTNET_EnableAVX512=0 on .NET 10, EnableAVX512F=0 before; AVX2
-    #    fallback path) promoted after 5 consecutive green runs; history:
-    #    41366006614 failed GenerationMatchesReferenceGreedyDecode +
-    #    LongContextStaysCloseToNative, the same flake family as the
-    #    required legs, not tier-specific.
-    # macos-arm64 moved from macos-14 to macos-15 on 2026-11-27: GitHub now
-    # rejects the macos-14 image ('macos-14-arm64-us-default' is not
-    # supported), so all three macos legs were cancelled before starting.
-    # No macos-x64 leg: the last stable Intel image (macos-13) retired Dec
-    # 2025; Intel-only coverage stays on windows/linux x64. No
-    # windows-arm64 leg yet (image GA Aug 2026): unobserved with no owner,
-    # so no probe leg either — see plan.md for the validation plan.
     strategy:
       fail-fast: false
       matrix:
@@ -271,7 +229,6 @@ jobs:
       - name: Log host SIMD capabilities
         run: |
           grep -o 'avx512[a-z0-9]*\|avx2\|vnni\|fma' /proc/cpuinfo 2>/dev/null | sort -u || lscpu 2>/dev/null | grep -i 'flags\|arch' || sysctl -a 2>/dev/null | grep -iE 'machdep.cpu.features|hw.optional.arm' || echo NO_CPUINFO
-          # Model name distinguishes runner hardware that shares the same flag set.
           grep -m1 'model name' /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.brand_string 2>/dev/null || powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' 2>/dev/null || true
 
       - name: Hang watchdog (stacks + per-thread CPU before the blame fuse)
@@ -293,7 +250,6 @@ jobs:
             core) echo 'FILTER=FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' >> $GITHUB_ENV ;;
             heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests' >> $GITHUB_ENV ;;
           esac
-          # .NET 10 renamed the knob to EnableAVX512 and ignores EnableAVX512F; set both.
           if [ "${{ matrix.noavx512 }}" = "true" ]; then echo 'DOTNET_EnableAVX512F=0' >> $GITHUB_ENV; echo 'DOTNET_EnableAVX512=0' >> $GITHUB_ENV; fi
 
       - name: Log the kernel tier this runner selects
@@ -375,9 +331,6 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      # The suite's sessions run team barriers that busy-wait, so several multi-threaded tests at
-      # once on a 2-core runner starve each other (hang snapshots: load average 11, 67% system
-      # time, 11 spinning needle-* threads). Run test collections one at a time.
       - name: Route three Linux allocation checks to their own test hosts
         if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
         run: |

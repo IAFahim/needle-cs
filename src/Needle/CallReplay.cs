@@ -3,11 +3,6 @@ using Needle.Tools;
 
 namespace Needle;
 
-// Typed-path argument repair. The typed path decodes straight into user structs, so it also records the
-// constrained bytes (the same aliased call text the JSON path keeps). After the call list closes, that text is
-// restored to original names and repaired exactly as on the JSON path. When repair rewrote nothing, the commands
-// the sink already produced stand. When it did, the repaired calls are replayed through a fresh grammar pass into
-// a copy of the sink taken before the turn, translating original names back to the aliases the grammar expects.
 internal static unsafe class CallReplay
 {
     internal const RepairOutcome Rewrites = RepairOutcome.Repaired | RepairOutcome.Negated | RepairOutcome.Invalid | RepairOutcome.Duplicate;
@@ -37,7 +32,6 @@ internal static unsafe class CallReplay
         var outcome = ArgumentRepair.Apply(plan, scratch, request, history, today, restored, required, spans, ref callCount, out var repaired);
         restoredLength = repaired <= restored.Length ? repaired : required;
         if ((outcome & Rewrites) == 0) return outcome;
-        // Apply only reports a rewrite once the repaired calls, spans and count are in place.
         sink = before;
         if (!Replay(program, aliases, new ReadOnlySpan<byte>(restored, 0, restoredLength), spans[..callCount], ref sink, commands, ref stored, candidates))
             failure = FailureReason.MalformedCalls;
@@ -46,14 +40,10 @@ internal static unsafe class CallReplay
 
     public static ReplyStatus Status(int callCount, float confidence, float refuseBelow, ulong route, RepairOutcome outcome)
     {
-        // 4.x: a call below the floor is withheld unless a trigger routed it; a grounding gate withholds it either way.
         var refused = confidence < refuseBelow && route == 0 || (outcome & RepairOutcome.Ungrounded) != 0;
         return callCount == 0 ? ReplyStatus.Declined : refused ? ReplyStatus.Refused : ReplyStatus.Called;
     }
 
-    // Drives restored calls (original names, compact JSON, as CallRestorer and ArgumentRepair write them) through
-    // the grammar into the sink. Tool names come from the span's tool index; property keys are matched against the
-    // aliases of the object the grammar is in, so a name reused at two depths finds the right alias at each.
     public static bool Replay<TSink, TCommand>(GrammarProgram* program, AliasTable aliases, ReadOnlySpan<byte> json, ReadOnlySpan<CallSpan> spans,
         ref TSink sink, Span<TCommand> commands, ref int stored, GrammarCandidateSinks<TSink>? candidates = null)
         where TSink : struct, ICallSink<TCommand>

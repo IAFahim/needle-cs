@@ -15,7 +15,6 @@ public partial interface IHomeCommands
     [Tool("Lock or unlock a door.")] void LockDoor([Param("Door")] string door, [Param("Locked")] bool locked);
 }
 
-// Records every grammar event, so a replay can be compared with a direct decode of the aliased text.
 struct TraceSink : ICallSink<int>
 {
     public List<string> Events;
@@ -49,7 +48,6 @@ struct TraceSink : ICallSink<int>
     }
 }
 
-// Model-free: drives the generated grammar the way GenerateCallsTyped does, then runs the same repair step.
 public sealed unsafe class TypedRepairTests
 {
     sealed class Rig : IDisposable
@@ -76,7 +74,6 @@ public sealed unsafe class TypedRepairTests
 
         public void Dispose() => GrammarLoader.Free(program);
 
-        // Bytes allocated by the repair step alone, after one warm-up pass.
         public long RepairAllocations(string query, string generated, int rounds)
         {
             var q = Encoding.UTF8.GetBytes(query);
@@ -204,7 +201,6 @@ public sealed unsafe class TypedRepairTests
         using var rig = new Rig();
         var sink = new HomeSink();
         var (_, _, _, _) = rig.Run("turn on the hallway light", Call("turn_on_light", """{"room":"hallway"}"""), sink);
-        // A sink that already counted calls in earlier turns keeps counting from there after a replay.
         var (commands, outcome, _, calls) = rig.Run("turn off the kitchen light", Call("turn_on_light", """{"room":"kitchen"}"""), sink);
         Assert.True(outcome.HasFlag(RepairOutcome.Repaired));
         Assert.Equal(1, calls);
@@ -220,7 +216,6 @@ public sealed unsafe class TypedRepairTests
         Assert.True(outcome.HasFlag(RepairOutcome.Ungrounded));
         var command = Assert.Single(commands);
         Assert.Equal(30, command.SetBrightness.Level);
-        // The gate withholds the call whatever the confidence, and even when a trigger routed it.
         Assert.Equal(ReplyStatus.Refused, CallReplay.Status(calls, 0.99f, 0.1f, 0, outcome));
         Assert.Equal(ReplyStatus.Refused, CallReplay.Status(calls, 0.99f, 0.1f, 1, outcome));
         Assert.True(NeedleSession.ToFlags(outcome).HasFlag(ReplyFlags.Ungrounded));

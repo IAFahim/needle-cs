@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Runs the Unity side of needle-cs from the command line, the way .github/workflows/unity.yml does
-# on the self-hosted Unity runner. Every step writes its log, NUnit XML and bench JSON under
-# out/unity/ and exits non-zero when a test fails, when no test ran, or when Unity itself fails.
-#
-#   tools/unity-ci.sh lint                 package checks that need no Unity (metas, GUIDs, DLL stamps)
-#   tools/unity-ci.sh editmode             EditMode tests of com.needle.inference in unity/NeedleDemo
-#   tools/unity-ci.sh playmode             PlayMode tests (the host answering while frames tick)
-#   tools/unity-ci.sh fresh-install        imports only the git-tracked package into an empty project
-#   tools/unity-ci.sh bench-editmode       golden-set bench inside the Editor, needle.bench-e2e/1 JSON
-#   tools/unity-ci.sh player il2cpp|coreclr  builds the bench player and runs it, needle.bench-e2e/1 JSON
-#   tools/unity-ci.sh all                  everything above, in that order
-#   tools/unity-ci.sh load <label>         records the CPU load before a bench in out/unity/load.txt
-#
-# Environment:
-#   UNITY_EDITOR          path to the Unity binary (default: ~/Unity/Hub/Editor/<ProjectVersion>/Editor/Unity)
-#   NEEDLE_REF_CACHE      folder that tools/fetch.sh fills once and later runs reuse; ref/ is linked to it
-#   NEEDLE_UNITY_LIBRARY  folder kept between runs for the demo project's Library
-#                         (default: $NEEDLE_REF_CACHE/unity-library when NEEDLE_REF_CACHE is set)
-#   NEEDLE_REQUIRE_MODEL  1 turns a missing model file into a failure instead of an Ignored test
-#   NEEDLE_THREADS, NEEDLE_REPS, NEEDLE_WARMUPS, NEEDLE_SETS  passed to the benches
-#   NEEDLE_TEST_FILTER    run only the tests whose full names match (Unity -testFilter: names or a regex)
-#   NEEDLE_REPRO_ROUNDS   rounds of game queries in the grammar regression test (default 3)
-#   UNITY_SERIAL, UNITY_EMAIL, UNITY_PASSWORD  only used when the Editor has no license yet
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -39,8 +16,6 @@ find_editor() {
     [ -x "$UNITY_EDITOR" ] || die "UNITY_EDITOR=$UNITY_EDITOR is not an executable."
     echo "$UNITY_EDITOR"; return
   fi
-  # The project names 7000.0.0a16, but newer Unity 7 alphas open it too; take that exact one
-  # when it is installed, otherwise the newest Unity 7 editor under the Hub folder.
   local version candidate newest
   version="$(editor_version)"
   candidate="$HOME/Unity/Hub/Editor/$version/Editor/Unity"
@@ -52,7 +27,6 @@ find_editor() {
 }
 
 link_cache() {
-  # ref/ holds the weights and clips (several GB); keep one copy outside the checkout.
   if [ -n "${NEEDLE_REF_CACHE:-}" ]; then
     mkdir -p "$NEEDLE_REF_CACHE"
     if [ -d "$root/ref" ] && [ ! -L "$root/ref" ]; then
@@ -61,7 +35,6 @@ link_cache() {
     fi
     ln -sfn "$NEEDLE_REF_CACHE" "$root/ref"
   fi
-  # The demo's Library takes minutes to import from scratch; checkout's clean step would delete it.
   local library="${NEEDLE_UNITY_LIBRARY:-${NEEDLE_REF_CACHE:+$NEEDLE_REF_CACHE/unity-library}}"
   if [ -n "$library" ]; then
     mkdir -p "$library"
@@ -71,7 +44,6 @@ link_cache() {
 }
 
 ensure_license() {
-  # A machine where someone has signed in to Unity Hub already has a license; nothing to do.
   [ -n "${UNITY_SERIAL:-}" ] || return 0
   local editor="$1"
   if ls "$HOME/.local/share/unity3d/Unity/"*.ulf >/dev/null 2>&1 || ls "$HOME/.config/unity3d/Unity/licenses/"* >/dev/null 2>&1; then
@@ -84,7 +56,6 @@ ensure_license() {
     || die "Unity activation failed; see out/unity/activate.log."
 }
 
-# Reads an NUnit 3 result file and fails on missing results, zero tests or any failure.
 check_results() {
   local xml="$1" label="$2"
   [ -s "$xml" ] || die "$label: Unity wrote no test results ($xml). See the log next to it."
@@ -111,28 +82,23 @@ PY
 }
 
 refuse_open_project() {
-  # A second Editor on the same project fights over Library/ and the results files.
   if pgrep -af 'Unity' 2>/dev/null | grep -F -- "$1" | grep -vq 'unity-ci.sh'; then
     die "An Editor already has $1 open; close it first."
   fi
 }
 
-# unity_tests <label> <EditMode|PlayMode> <assemblies> <project>: one Unity run, results checked.
 unity_tests() {
   local label="$1" platform="$2" assemblies="$3" path="$4"
-  # Returns 1 when tests failed (worth a second run) and exits 3 when the run is broken.
   local editor status=0
   editor="$(find_editor)" || exit 3
   ensure_license "$editor" || exit 3
   refuse_open_project "$path" || exit 3
   rm -f "$out/$label.xml"
   say "$label: $editor -runTests -testPlatform $platform ($assemblies)"
-  # No -quit with -runTests: the test runner quits by itself.
   "$editor" -batchmode -nographics -projectPath "$path" \
     -runTests -testPlatform "$platform" -assemblyNames "$assemblies" \
     ${NEEDLE_TEST_FILTER:+-testFilter "$NEEDLE_TEST_FILTER"} \
     -testResults "$out/$label.xml" -logFile "$out/$label.log" || status=$?
-  # Unity exits 2 when tests failed, and 1 when compiling, the license or the run itself broke.
   if grep -q 'error CS[0-9]' "$out/$label.log" 2>/dev/null; then
     grep 'error CS[0-9]' "$out/$label.log" | sort -u | head -n 20 >&2
     say "$label: compile errors; see out/unity/$label.log."; exit 3
@@ -145,10 +111,6 @@ unity_tests() {
   check_results "$out/$label.xml" "$label"
 }
 
-# run_tests <label> <EditMode|PlayMode> <assemblies> [project]
-# A cold Library (first run, or the first after a manifest change) can fail the checks that need
-# Burst-compiled code, because Burst compiles in the background. A failing run is therefore run
-# once more and the second run decides; the first run's files are kept as <label>-cold.*.
 run_tests() {
   local label="$1" platform="$2" assemblies="$3" path="${4:-$project}"
   local rc=0
@@ -186,10 +148,6 @@ cmd_playmode() {
 }
 
 cmd_fresh_install() {
-  # Imports exactly what a git-URL install gets: the tracked files of the package and nothing the
-  # working tree has on top (the cause of #56). It goes in as a tarball, which Unity treats as
-  # immutable like a Git URL, so a file without a .meta is dropped instead of getting a new one.
-  # The package's own tests then check its DLLs and kernels.
   local fresh="$out/fresh-install"
   rm -rf "$fresh"
   mkdir -p "$fresh/stage/package" "$fresh/project/Packages" "$fresh/project/Assets"
@@ -218,8 +176,6 @@ cmd_bench_editmode() {
   grep -q 'needle.bench-e2e/1' "$out/bench-editmode.json" || die "bench-editmode: the JSON is not needle.bench-e2e/1."
 }
 
-# The lines of a player build log that say why the build failed. The log ends with shutdown
-# noise, so its tail rarely does; this prints the compiler, IL2CPP and build-step errors instead.
 build_errors() {
   local log="$1"
   [ -f "$log" ] || { say "no build log at $log"; return 0; }
@@ -233,13 +189,6 @@ build_errors() {
   fi
 }
 
-# IL2CPP's Linux toolchain (clang++ and ld.lld in ~/.local/share/unity3d/cache/sysroots) is built
-# against libncurses.so.6 and libxml2.so.2. Arch-based systems ship neither name: ncurses there is
-# libncursesw.so.6 plus libtinfo.so.6, and libxml2 has a newer soname. Rather than patch the cached
-# toolchain or the system, point the build's library path at a folder in out/ holding two links:
-# libncurses.so.6 to the system's libtinfo.so.6 (clang only uses terminfo from it), and
-# libxml2.so.2 to the 64-bit copy that Unity ships in its own sysroots. Nothing outside the
-# checkout changes, and nothing is linked when the system already has the library.
 il2cpp_shims() {
   local editor="$1" shims="$out/il2cpp-shims" target candidate libs
   rm -rf "$shims"
@@ -257,7 +206,6 @@ il2cpp_shims() {
   fi
   if ! grep -q 'libxml2\.so\.2 .*x86-64' <<<"$libs"; then
     while IFS= read -r candidate; do
-      # ELF class 2 (64-bit) and machine 0x3e (x86-64), so a 32-bit copy is never picked.
       if [ "$(od -An -tx1 -j4 -N1 "$candidate" | tr -d ' ')" = 02 ] && [ "$(od -An -tx1 -j18 -N1 "$candidate" | tr -d ' ')" = 3e ]; then
         ln -s "$candidate" "$shims/libxml2.so.2"
         say "player il2cpp: no libxml2.so.2 on this system; the toolchain uses $candidate through $shims"
@@ -281,8 +229,6 @@ cmd_player() {
   editor="$(find_editor)"
   ensure_license "$editor"
   if [ "$backend" = il2cpp ]; then
-    # Only a positive answer counts: if the folder layout is not what this expects, the build runs
-    # and its own errors decide.
     local support
     support="$(dirname "$editor")/Data/PlaybackEngines/LinuxStandaloneSupport"
     if [ -d "$support" ] && ! find "$support" -maxdepth 3 -iname '*il2cpp*' | grep -q .; then
@@ -310,8 +256,6 @@ cmd_player() {
   say "player $backend: wrote $json"
 }
 
-# Records the CPU load before a bench in out/unity/load.txt (label, logical cores, 1-minute load)
-# and prints the busiest processes, so a skewed bench can be explained.
 cmd_load() {
   local label="${1:-bench}"
   mkdir -p "$out"

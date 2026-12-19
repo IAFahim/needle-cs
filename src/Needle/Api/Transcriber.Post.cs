@@ -12,11 +12,6 @@ internal sealed partial class TranscriberState
     public void StopMailbox() => Mailbox?.Stop();
 }
 
-/// <summary>
-/// One transcription in flight per transcriber, run on the transcriber's own thread. The caller copies its audio in,
-/// keeps rendering, and takes the transcript on a later frame. The thread sleeps on an event while idle, so a post
-/// wakes it at once and it uses no CPU between requests.
-/// </summary>
 internal sealed class TranscriberMailbox
 {
     const int Idle = 0, Queued = 1, Running = 2, Done = 3;
@@ -134,20 +129,12 @@ internal sealed class TranscriberMailbox
 
 public readonly partial struct Transcriber
 {
-    /// <summary>
-    /// Starts transcribing 16 kHz mono audio on the transcriber's own thread and returns at once. False when a posted
-    /// transcription is still running. Copies the audio, so the caller's buffer is free on return. Take the transcript
-    /// with <see cref="TryTake"/> on a later frame.
-    /// </summary>
     public bool TryPost(ReadOnlySpan<float> pcm16k) => State.OpenMailbox().TryPost(pcm16k, Wav.SampleRate, default);
 
-    /// <summary>Like <see cref="TryPost(ReadOnlySpan{float})"/>, in a given language such as <c>"en"u8</c>.</summary>
     public bool TryPost(ReadOnlySpan<float> pcm16k, ReadOnlySpan<byte> language) => State.OpenMailbox().TryPost(pcm16k, Wav.SampleRate, language);
 
-    /// <summary>Like <see cref="TryPost(ReadOnlySpan{float})"/>, for mono audio at any sample rate, such as a 48 kHz microphone. It is resampled on the calling thread.</summary>
     public bool TryPost(ReadOnlySpan<float> pcm, int sampleRate, ReadOnlySpan<byte> language = default) => State.OpenMailbox().TryPost(pcm, sampleRate, language);
 
-    /// <summary>Like <see cref="TryPost(ReadOnlySpan{float})"/>, but throws if a posted transcription is still running.</summary>
     public void Post(ReadOnlySpan<float> pcm16k)
     {
         if (!TryPost(pcm16k)) throw Running();
@@ -163,13 +150,8 @@ public readonly partial struct Transcriber
         if (!TryPost(pcm, sampleRate, language)) throw Running();
     }
 
-    /// <summary>True while a posted transcription is queued or running.</summary>
     public bool IsBusy => State.Mailbox is { } mailbox && mailbox.Busy;
 
-    /// <summary>
-    /// Takes the transcript of the last post once it is ready, without blocking. The transcript stays readable until the
-    /// next post or call on this transcriber.
-    /// </summary>
     public bool TryTake(out Transcript transcript)
     {
         var state = State;
@@ -182,7 +164,6 @@ public readonly partial struct Transcriber
         return false;
     }
 
-    /// <summary>Blocks until the posted transcription finishes and takes it. For tools and tests, not frame loops.</summary>
     public Transcript Take()
     {
         var state = State;

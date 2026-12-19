@@ -11,25 +11,9 @@ using UnityEngine.TestTools;
 
 namespace Needle.Unity.PlayMode.Tests
 {
-    // Measures what a game pays for inference, against the Unity targets of the 4.x plan
-    // (docs/design/native-api-4x.md, section 10): main-thread cost per ask, managed allocation on
-    // the main thread, frame-time spikes while the model runs, and engine latency per ask.
-    //
-    // Each frame runs a fixed piece of main-thread work (a stand-in for game code) and times it.
-    // Frames with no request in flight are the baseline; frames with one in flight show how much the
-    // inference threads slow the game thread down by competing for cores. The report goes to
-    // NEEDLE_GAMEPATH_OUT (JSON) and the log. The test fails only on what must always hold: every
-    // ask answered, no managed allocation by submit or poll, and submit and poll under
-    // NEEDLE_FRAME_BUDGET_MS at the 99th percentile (the single worst one is reported: on a busy
-    // machine the OS can preempt any call). The 20 us per ask and the frame-spike targets are
-    // reported, not enforced, until they are met on the CI machine. Main-thread cost per ask is the
-    // submit plus the poll that returned the reply; the empty polls of the frames in between are
-    // reported on their own, per poll.
     public sealed class GamePathBench
     {
         const int IdleFrames = 240;
-        // About a millisecond of game work per frame on a desktop CPU, so a batch-mode Editor runs
-        // frames at a game-like rate instead of thousands per ask.
         const int WorkIterations = 250000;
         const double MainThreadTargetUs = 20.0;
 
@@ -75,7 +59,6 @@ namespace Needle.Unity.PlayMode.Tests
                 Session = new NeedleOptions { Threading = ThreadPolicy.Game.WithThreads(threads) },
             });
 
-            // Warm-up ask: the first one pays for JIT and page faults on the worker side.
             ChannelReply reply = default;
             Assert.IsTrue(channel.TrySubmitQuery(encoded[0], out ulong warmTicket), "the request ring refused the warm-up query");
             var deadline = Stopwatch.StartNew();
@@ -171,7 +154,6 @@ namespace Needle.Unity.PlayMode.Tests
             Assert.Less(Percentile(pollUs, 99) / 1000.0, PlayModeAssets.FrameBudgetMs, "polling cost the main thread more than the frame budget at the 99th percentile");
         }
 
-        // A fixed piece of main-thread work, timed. It does not allocate.
         static double FrameWorkMs()
         {
             long start = Stopwatch.GetTimestamp();

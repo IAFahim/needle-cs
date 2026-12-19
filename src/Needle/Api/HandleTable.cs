@@ -2,10 +2,6 @@ using System;
 
 namespace Needle;
 
-/// <summary>
-/// Slot plus generation table behind the public handle structs. A handle that outlives its object, or a
-/// <c>default</c> handle, fails cleanly instead of touching freed memory.
-/// </summary>
 internal static class HandleTable<T> where T : class
 {
     struct Entry

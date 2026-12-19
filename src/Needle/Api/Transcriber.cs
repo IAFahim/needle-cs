@@ -4,20 +4,14 @@ using System.Text;
 
 namespace Needle;
 
-/// <summary>What came out of a piece of audio.</summary>
 public enum TranscriptKind : byte
 {
-    /// <summary>Someone spoke; the words are in <see cref="Transcript.Text"/>.</summary>
     Speech,
-    /// <summary>The audio was silent or held no words.</summary>
     Silence,
-    /// <summary>The audio could not be transcribed; <see cref="Transcript.Why"/> says why.</summary>
     Failed,
-    /// <summary><see cref="Transcriber.Cancel"/> stopped the call. Any words decoded before that are in <see cref="Transcript.Text"/>.</summary>
     Cancelled,
 }
 
-/// <summary>Why a transcript is not <see cref="Transcript.Ok"/>.</summary>
 public enum TranscriptWhy : byte
 {
     None,
@@ -108,11 +102,6 @@ internal sealed partial class TranscriberState
     }
 }
 
-/// <summary>
-/// Turns audio into text. A transcriber is a handle: copying it copies the handle, not the decoder, and a disposed or
-/// <c>default</c> transcriber throws <see cref="ObjectDisposedException"/>. One transcriber serves one thread at a time;
-/// after the first call on each audio length it allocates nothing.
-/// </summary>
 public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber>
 {
     readonly int slot;
@@ -124,7 +113,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         this.generation = generation;
     }
 
-    /// <summary>Loads the model and makes a transcriber that owns it. Disposing the transcriber frees the model.</summary>
     public static Transcriber Open(string modelPath, in TranscriberOptions options = default)
     {
         using var model = SpeechModel.Open(modelPath);
@@ -162,18 +150,14 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         }
     }
 
-    /// <summary>The engine-level transcriber, for APIs that still take one.</summary>
     public Whistle Engine => State.Whistle;
 
-    /// <summary>Language codes the model knows, such as <c>en</c> and <c>de</c>.</summary>
     public int LanguageCount => State.LanguagesUtf8.Length;
 
     public Utf8Span Language(int index) => new(State.LanguagesUtf8[index]);
 
-    /// <summary>Transcribes 16 kHz mono audio. The transcript stays readable until the next call on this transcriber.</summary>
     public Transcript Transcribe(ReadOnlySpan<float> pcm16k) => Run(Idle, pcm16k, -1, pcm16k.Length / (double)Wav.SampleRate);
 
-    /// <summary>Transcribes 16 kHz mono audio in a given language, such as <c>"en"u8</c>. An empty code detects the language.</summary>
     public Transcript Transcribe(ReadOnlySpan<float> pcm16k, ReadOnlySpan<byte> language)
     {
         var state = Idle;
@@ -187,7 +171,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         return Run(state, pcm16k, index, pcm16k.Length / (double)Wav.SampleRate);
     }
 
-    /// <summary>Transcribes mono audio at any sample rate, such as a 48 kHz microphone. It is resampled into the transcriber's own buffer.</summary>
     public Transcript Transcribe(ReadOnlySpan<float> pcm, int sampleRate, ReadOnlySpan<byte> language = default)
     {
         var state = Idle;
@@ -210,7 +193,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         return Transcribe(new ReadOnlySpan<float>(state.Resampled, 0, length), language);
     }
 
-    /// <summary>Words to listen for, such as character and place names. Set them once; each call then allocates nothing.</summary>
     public void SetKeywords(params string[]? keywords)
     {
         var state = Idle;
@@ -218,7 +200,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         state.Keywords = keywords == null || keywords.Length == 0 ? null : (string[])keywords.Clone();
     }
 
-    /// <summary>Stops a transcription running on another thread as soon as it can. Safe to call from any thread.</summary>
     public void Cancel()
     {
         if (!HandleTable<TranscriberState>.TryGet(slot, generation, out var state)) return;
@@ -226,7 +207,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
         state.Whistle.Cancel();
     }
 
-    /// <summary>Runs the model once on silence-free noise so the first real call is not the slow one.</summary>
     public void WarmUp()
     {
         var state = Idle;
@@ -296,11 +276,6 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
     public static bool operator !=(Transcriber left, Transcriber right) => !left.Equals(right);
 }
 
-/// <summary>
-/// The text of one piece of audio. It reads the transcriber's own buffers, so it costs nothing, and it is only valid
-/// until the next call on the same transcriber; reading it after that throws <see cref="InvalidOperationException"/>.
-/// <c>foreach</c> over a transcript walks its words when word timings are on.
-/// </summary>
 public readonly ref struct Transcript
 {
     readonly TranscriberState state;
@@ -328,12 +303,10 @@ public readonly ref struct Transcript
 
     public TranscriptKind Kind => Live.Kind;
 
-    /// <summary>True when someone spoke and the text is complete.</summary>
     public bool Ok => Live.Kind == TranscriptKind.Speech;
 
     public TranscriptWhy Why => Live.Why;
 
-    /// <summary>What was said, as UTF-8.</summary>
     public Utf8Span Text
     {
         get
@@ -343,7 +316,6 @@ public readonly ref struct Transcript
         }
     }
 
-    /// <summary>The spoken language code, such as <c>en</c>. Empty for silence.</summary>
     public Utf8Span Language
     {
         get
@@ -353,10 +325,8 @@ public readonly ref struct Transcript
         }
     }
 
-    /// <summary>The text did not fit <see cref="TranscriberOptions.MaxTextBytes"/>, so the end is missing.</summary>
     public bool Truncated => Live.Last.Truncated;
 
-    /// <summary>Each word with its time and confidence. Empty unless <see cref="TranscriberOptions.Words"/> is on.</summary>
     public WordList Words
     {
         get
@@ -366,16 +336,12 @@ public readonly ref struct Transcript
         }
     }
 
-    /// <summary>Length of the audio, in seconds.</summary>
     public double AudioSeconds => Live.AudioSeconds;
 
-    /// <summary>Time spent encoding the audio, in milliseconds.</summary>
     public double EncodeMs => Live.Last.EncodeMs;
 
-    /// <summary>Time from the call to the first text token, in milliseconds.</summary>
     public double TimeToFirstTokenMs => Live.Last.TimeToFirstTokenMs;
 
-    /// <summary>Decoded text tokens per second.</summary>
     public double DecodeTps => Live.Last.DecodeTps;
 
     public WordList.Enumerator GetEnumerator() => Words.GetEnumerator();
@@ -395,7 +361,6 @@ public readonly ref struct Transcript
     }
 }
 
-/// <summary>One recognised word.</summary>
 public readonly ref struct SpokenWord
 {
     internal SpokenWord(Utf8Span text, double start, double end, float probability)
@@ -408,19 +373,15 @@ public readonly ref struct SpokenWord
 
     public Utf8Span Text { get; }
 
-    /// <summary>Start of the word in the audio, in seconds.</summary>
     public double Start { get; }
 
-    /// <summary>End of the word in the audio, in seconds.</summary>
     public double End { get; }
 
-    /// <summary>How sure the model is of this word, from 0 to 1.</summary>
     public float Probability { get; }
 
     public override string ToString() => Text.ToString();
 }
 
-/// <summary>The words of a transcript, valid as long as the transcript is.</summary>
 public readonly ref struct WordList
 {
     readonly TranscriberState state;

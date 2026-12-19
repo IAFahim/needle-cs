@@ -5,13 +5,6 @@ using UnityEngine;
 
 namespace Needle.Unity.Tests
 {
-    // Finds the model files the end-to-end tests need. Every path can be set with an environment
-    // variable; otherwise the tests look for a needle-cs checkout above the Unity project (the
-    // case for unity/NeedleDemo) and use its ref/ folder, which tools/fetch.sh fills.
-    //
-    // A missing file makes the test Ignored, so projects that list the package in "testables"
-    // without the weights still pass. CI sets NEEDLE_REQUIRE_MODEL=1, which turns a missing file
-    // into a failure.
     public static class NeedleTestAssets
     {
         public static string RepoRoot

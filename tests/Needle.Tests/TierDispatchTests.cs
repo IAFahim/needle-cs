@@ -180,7 +180,6 @@ public sealed unsafe class EvexVnniKernelTests : IDisposable
                 yield return new object[] { bits, rows, cols };
     }
 
-    // The EVEX kernel must give exactly the managed block's bits, not merely close values.
     [Theory]
     [MemberData(nameof(Shapes))]
     public void EvexBlocksAreBitIdenticalToManagedBlocks(int bits, int rows, int cols)

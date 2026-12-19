@@ -4,8 +4,6 @@ using NUnit.Framework;
 
 namespace Needle.Unity.Tests
 {
-    // The unmanaged channel the game thread and Burst jobs talk through, without a model: the test
-    // plays the worker side itself.
     public sealed unsafe class ChannelTests
     {
         internal static void Publish(NeedleChannel channel, ulong ticket, ReplyStatus status, string calls, float confidence = 0.9f)

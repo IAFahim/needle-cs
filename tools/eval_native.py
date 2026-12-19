@@ -23,8 +23,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from native_bench import locate_library  # noqa: E402
-import eval_rule  # noqa: E402
+from native_bench import locate_library
+import eval_rule
 
 OUTPUT_CAPACITY = 65536
 
