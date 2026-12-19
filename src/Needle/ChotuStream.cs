@@ -59,9 +59,12 @@ public sealed unsafe class ChotuStream : IDisposable
         SetVoice(voice);
     }
 
-    void AllocateWork(int frameCapacity)
+    void AllocateWork(int frameCapacity, int keepTokens = 0)
     {
-        if (work.Base != null) work.Free();
+        var old = work;
+        var oldX = x;
+        var oldDur = dur;
+        var oldEnds = ends;
         maxFrames = frameCapacity;
         var n = maxTokens;
         var f = frameCapacity;
@@ -109,9 +112,17 @@ public sealed unsafe class ChotuStream : IDisposable
         specRe = Next();
         specIm = Next();
         frameBuf = Next();
+        if (old.Base == null) return;
+        if (keepTokens > 0)
+        {
+            Buffer.MemoryCopy(oldX, x, keepTokens * EncDim * 4, keepTokens * EncDim * 4);
+            Buffer.MemoryCopy(oldDur, dur, keepTokens * 4, keepTokens * 4);
+            Buffer.MemoryCopy(oldEnds, ends, keepTokens * 4, keepTokens * 4);
+        }
+        old.Free();
     }
 
-    static int KeysPad(int rows) => (DecWindow + Sinks + rows + 15) / 16 * 16;
+    static int KeysPad(int rows) => (DecWindow + Sinks + rows + 8 + 32 + 15) / 16 * 16;
 
     public void SetVoice(ReadOnlySpan<float> voice)
     {
@@ -187,14 +198,9 @@ public sealed unsafe class ChotuStream : IDisposable
             return Run(ids, n, commit, output, audio.Length);
     }
 
-    public static readonly double[] Stage = new double[4];
-    public static readonly double[] Prof = new double[4];
-
     int Run(int* ids, int n, int commit, float* output, int capacity)
     {
-        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Encoder(ids, n, commit);
-        var t1 = System.Diagnostics.Stopwatch.GetTimestamp();
         var total = 0;
         for (var t = 0; t < n; t++)
         {
@@ -204,13 +210,9 @@ public sealed unsafe class ChotuStream : IDisposable
         var committed = ends[commit - 1];
         var needFrames = Math.Min(total, committed + 1 + DecLook * Loops);
         if (committed * Hop > capacity) throw new ArgumentException($"audio buffer holds {capacity} samples, this step makes {committed * Hop}");
-        if (needFrames > maxFrames) AllocateWork(Math.Max(needFrames, maxFrames * 2));
+        if (needFrames > maxFrames) AllocateWork(Math.Max(needFrames, maxFrames * 2), n);
         Decoder(n, total, committed, needFrames);
-        var t2 = System.Diagnostics.Stopwatch.GetTimestamp();
-        var featRows = Math.Min(total, committed + 1);
-        Vocoder(committed, featRows > committed, output);
-        var t3 = System.Diagnostics.Stopwatch.GetTimestamp();
-        Stage[0] += t1 - t0; Stage[1] += t2 - t1; Stage[2] += t3 - t2;
+        Vocoder(committed, Math.Min(total, committed + 1) > committed, output);
         encPos += commit;
         decPos += committed;
         noisePos += committed;
@@ -478,9 +480,7 @@ public sealed unsafe class ChotuStream : IDisposable
             SpeechKernels.Gemm(frameH, DecDim, nIn, DecDim, b.Qkv, b.QkvB, qkv, 3 * DecDim, 3 * DecDim, false);
             var ck = decK + l * DecHeads * DecWindow * DecHead;
             var cv = decV + l * DecHeads * DecWindow * DecHead;
-            var ta = System.Diagnostics.Stopwatch.GetTimestamp();
             Attend(qkv, nIn, nQ, decPos, DecHeads, DecHead, DecWindow, DecLook, ropeDec, ck, cv, loop.SinkK, loop.SinkV, att);
-            Stage[3] += System.Diagnostics.Stopwatch.GetTimestamp() - ta;
             SpeechKernels.Gemm(att, DecDim, nQ, DecDim, b.Out, b.OutB, frames, DecDim, DecDim, true);
             for (var t = 0; t < nQ; t++) SpeechKernels.LayerNorm(frames + t * DecDim, b.Norm2W, b.Norm2B, frameH + t * DecDim, DecDim);
             SpeechKernels.Gemm(frameH, DecDim, nQ, DecDim, b.Up, b.UpB, ffn, 2 * DecHidden, 2 * DecHidden, false);
@@ -565,16 +565,10 @@ public sealed unsafe class ChotuStream : IDisposable
             var start = f == 0 ? phase : phase + running;
             running += inc;
             start -= MathF.Floor(start / TwoPi) * TwoPi;
-            var q0 = System.Diagnostics.Stopwatch.GetTimestamp();
             Excitation(f0, w, start, tilt, vuv, excite);
-            var q1 = System.Diagnostics.Stopwatch.GetTimestamp();
             fft.Forward(excite, specRe, specIm);
-            var q2 = System.Diagnostics.Stopwatch.GetTimestamp();
             Spectrum(f, r, vuv, creak, specRe, specIm);
-            var q3 = System.Diagnostics.Stopwatch.GetTimestamp();
             fft.Inverse(specRe, specIm, frameBuf);
-            var q4 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Prof[0] += q1 - q0; Prof[1] += q2 - q1 + q4 - q3; Prof[2] += q3 - q2;
             var outFrame = output + f * Hop;
             for (var s = 0; s < Tail; s++) outFrame[s] = Math.Min(Math.Max(frameBuf[s] * m.Window[s] + olaTail[s], -0.99f), 0.99f);
             for (var s = Tail; s < Hop; s++) outFrame[s] = Math.Min(Math.Max(frameBuf[s] * m.Window[s], -0.99f), 0.99f);

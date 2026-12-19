@@ -758,7 +758,7 @@ public sealed class EnglishG2P
         {
             var start = at;
             while (at < text.Length && !char.IsWhiteSpace(text[at])) at++;
-            var chunk = text.Substring(start, at - start);
+            var chunk = ExpandTime(text.Substring(start, at - start));
             var wsStart = at;
             while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
             var ws = at > wsStart ? " " : "";
@@ -808,7 +808,8 @@ public sealed class EnglishG2P
             var prev = i > 0 && IsWordTag(tokens[i - 1].Tag) ? tokens[i - 1].Text : null;
             var next = i + 1 < tokens.Count && IsWordTag(tokens[i + 1].Tag) ? tokens[i + 1].Text : null;
             var lower = t.Text.ToLowerInvariant();
-            if (lower == "that")
+            if (lower.StartsWith("that'", StringComparison.Ordinal) || lower.StartsWith("that’", StringComparison.Ordinal)) t.Tag = "DT";
+            else if (lower == "that")
             {
                 if (next == null || ThatAsDeterminerNext.Contains(next)) t.Tag = "DT";
                 else if ((prev != null && Complementizers.Contains(prev)) || PronounsAfterThat.Contains(next)) t.Tag = "IN";
@@ -824,6 +825,22 @@ public sealed class EnglishG2P
     }
 
     static bool IsWordTag(string tag) => tag is "NN" or "NNP" or "DT" or "TO" or "IN" or "PRP" or "CD" or "VB" or "VBD" or "VBN" or "NOUN" or "RB";
+
+    static readonly Regex Clock = new(@"^(\d{1,2}):(\d{2})([.,!?;]*)$", RegexOptions.CultureInvariant);
+
+    static string ExpandTime(string chunk)
+    {
+        var m = Clock.Match(chunk);
+        if (!m.Success) return chunk;
+        var hour = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        var minute = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+        if (hour > 24 || minute > 59) return chunk;
+        var words = NumberWords.Cardinal(hour);
+        if (minute == 0) words += " o'clock";
+        else if (minute < 10) words += " oh " + NumberWords.Cardinal(minute);
+        else words += " " + NumberWords.Cardinal(minute);
+        return words + m.Groups[3].Value;
+    }
 
     const string LeadingPunct = "\"“‘'([{$£€#…—–-";
     const string TrailingPunct = "\"”’')]}.,;:!?…—–%";
@@ -931,7 +948,8 @@ public sealed class EnglishG2P
                     j++;
                     var c = token.Copy();
                     c.Text = m.Value;
-                    if (!PunctTags.Contains(token.Tag)) c.Tag = AllIn(m.Value, Puncts + "()[]{}–") ? Punct(m.Value, j == 0).Tag : WordTag(m.Value);
+                    if (!PunctTags.Contains(token.Tag) && m.Length != token.Text.Length)
+                        c.Tag = AllIn(m.Value, "—–()[]{}\"“”…") ? Punct(m.Value, j == 1).Tag : WordTag(m.Value);
                     c.Whitespace = "";
                     c.IsHead = true;
                     c.Prespace = false;

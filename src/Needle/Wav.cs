@@ -10,6 +10,35 @@ public static class Wav
 
     public static float[] Read(string path) => Decode(File.ReadAllBytes(path));
 
+    public static void Write(string path, ReadOnlySpan<float> samples, int sampleRate) => File.WriteAllBytes(path, Encode(samples, sampleRate));
+
+    public static byte[] Encode(ReadOnlySpan<float> samples, int sampleRate)
+    {
+        var bytes = new byte[44 + samples.Length * 2];
+        void Text(int at, string s) { for (var i = 0; i < 4; i++) bytes[at + i] = (byte)s[i]; }
+        void Int(int at, int v) { bytes[at] = (byte)v; bytes[at + 1] = (byte)(v >> 8); bytes[at + 2] = (byte)(v >> 16); bytes[at + 3] = (byte)(v >> 24); }
+        void Short(int at, int v) { bytes[at] = (byte)v; bytes[at + 1] = (byte)(v >> 8); }
+        Text(0, "RIFF");
+        Int(4, 36 + samples.Length * 2);
+        Text(8, "WAVE");
+        Text(12, "fmt ");
+        Int(16, 16);
+        Short(20, 1);
+        Short(22, 1);
+        Int(24, sampleRate);
+        Int(28, sampleRate * 2);
+        Short(32, 2);
+        Short(34, 16);
+        Text(36, "data");
+        Int(40, samples.Length * 2);
+        for (var i = 0; i < samples.Length; i++)
+        {
+            var v = (int)Math.Round(Math.Max(-1f, Math.Min(1f, samples[i])) * 32767f);
+            Short(44 + 2 * i, v);
+        }
+        return bytes;
+    }
+
     public static float[] Decode(ReadOnlySpan<byte> data)
     {
         if (data.Length < 12 || !data[..4].SequenceEqual("RIFF"u8) || !data.Slice(8, 4).SequenceEqual("WAVE"u8)) throw new InvalidDataException("not a WAV file");

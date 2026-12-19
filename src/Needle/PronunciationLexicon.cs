@@ -151,32 +151,109 @@ internal sealed class PronunciationLexicon
 
     static List<KeyValuePair<string, string>> ParseEntries(string json)
     {
-        var root = JsonValue.Parse(json.AsSpan());
-        if (root.Kind != JsonKind.Object) throw new InvalidDataException("lexicon must be a JSON object");
-        var list = new List<KeyValuePair<string, string>>(root.Members.Count);
-        var sb = new StringBuilder();
-        foreach (var member in root.Members)
+        var list = new List<KeyValuePair<string, string>>(200000);
+        var sb = new StringBuilder(64);
+        var at = 0;
+        Skip(json, ref at);
+        Expect(json, ref at, '{');
+        Skip(json, ref at);
+        if (Peek(json, at) == '}') return list;
+        while (true)
         {
-            var v = member.Value;
-            if (v.Kind == JsonKind.String)
+            Skip(json, ref at);
+            var key = ReadString(json, ref at, sb);
+            Skip(json, ref at);
+            Expect(json, ref at, ':');
+            Skip(json, ref at);
+            if (Peek(json, at) == '"') list.Add(new KeyValuePair<string, string>(key, ReadString(json, ref at, sb)));
+            else
             {
-                list.Add(new KeyValuePair<string, string>(member.Key, v.Text));
-                continue;
+                Expect(json, ref at, '{');
+                var tagged = new StringBuilder();
+                tagged.Append(TaggedMark);
+                var first = true;
+                Skip(json, ref at);
+                while (Peek(json, at) != '}')
+                {
+                    var tag = ReadString(json, ref at, sb);
+                    Skip(json, ref at);
+                    Expect(json, ref at, ':');
+                    Skip(json, ref at);
+                    if (!first) tagged.Append(';');
+                    tagged.Append(tag).Append('=');
+                    if (Peek(json, at) == '"') tagged.Append(ReadString(json, ref at, sb));
+                    else
+                    {
+                        if (string.CompareOrdinal(json, at, "null", 0, 4) != 0) throw new InvalidDataException($"lexicon entry {key} has a value that is not a string or null");
+                        at += 4;
+                        tagged.Append(NoneMark);
+                    }
+                    first = false;
+                    Skip(json, ref at);
+                    if (Peek(json, at) == ',') at++;
+                    Skip(json, ref at);
+                }
+                at++;
+                list.Add(new KeyValuePair<string, string>(key, tagged.ToString()));
             }
-            if (v.Kind != JsonKind.Object) throw new InvalidDataException($"lexicon entry {member.Key} is not a string or object");
-            sb.Clear();
-            sb.Append(TaggedMark);
-            var first = true;
-            foreach (var tagged in v.Members)
-            {
-                if (!first) sb.Append(';');
-                sb.Append(tagged.Key).Append('=');
-                if (tagged.Value.Kind == JsonKind.String) sb.Append(tagged.Value.Text);
-                else sb.Append(NoneMark);
-                first = false;
-            }
-            list.Add(new KeyValuePair<string, string>(member.Key, sb.ToString()));
+            Skip(json, ref at);
+            var c = Peek(json, at);
+            at++;
+            if (c == '}') break;
+            if (c != ',') throw new InvalidDataException($"bad lexicon JSON near offset {at}");
         }
         return list;
+    }
+
+    static char Peek(string s, int at) => at < s.Length ? s[at] : throw new InvalidDataException("truncated lexicon JSON");
+
+    static void Skip(string s, ref int at)
+    {
+        while (at < s.Length && (s[at] == ' ' || s[at] == '\n' || s[at] == '\r' || s[at] == '\t')) at++;
+    }
+
+    static void Expect(string s, ref int at, char c)
+    {
+        if (Peek(s, at) != c) throw new InvalidDataException($"expected '{c}' in lexicon JSON at offset {at}");
+        at++;
+    }
+
+    static string ReadString(string s, ref int at, StringBuilder sb)
+    {
+        Expect(s, ref at, '"');
+        var start = at;
+        while (at < s.Length && s[at] != '"' && s[at] != '\\') at++;
+        if (Peek(s, at) == '"')
+        {
+            var plain = s.Substring(start, at - start);
+            at++;
+            return plain;
+        }
+        sb.Clear();
+        sb.Append(s, start, at - start);
+        while (true)
+        {
+            var c = Peek(s, at++);
+            if (c == '"') return sb.ToString();
+            if (c != '\\')
+            {
+                sb.Append(c);
+                continue;
+            }
+            var e = Peek(s, at++);
+            switch (e)
+            {
+                case 'n': sb.Append('\n'); break;
+                case 't': sb.Append('\t'); break;
+                case 'r': sb.Append('\r'); break;
+                case 'b': sb.Append('\b'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'u':
+                    sb.Append((char)int.Parse(s.Substring(at, 4), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture));
+                    at += 4;
+                    break;
+                default: sb.Append(e); break;
+            }
+        }
     }
 }
