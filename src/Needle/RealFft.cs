@@ -131,6 +131,27 @@ internal sealed unsafe class RealFft
                             Avx.Store(ai, xi + ti);
                         }
                     }
+                    if (SpeechKernels.Path == SpeechPath.Vector128)
+                    {
+                        var vs = Vector128.Create(sign);
+                        for (; k + 4 <= h; k += 4)
+                        {
+                            var wr = Vector128.Load(wr0 + k);
+                            var wi = Vector128.Load(wi0 + k) * vs;
+                            var ar = re + start + k;
+                            var ai = im + start + k;
+                            var br = Vector128.Load(ar + h);
+                            var bi = Vector128.Load(ai + h);
+                            var tr = br * wr - bi * wi;
+                            var ti = br * wi + bi * wr;
+                            var xr = Vector128.Load(ar);
+                            var xi = Vector128.Load(ai);
+                            (xr - tr).Store(ar + h);
+                            (xi - ti).Store(ai + h);
+                            (xr + tr).Store(ar);
+                            (xi + ti).Store(ai);
+                        }
+                    }
 #endif
                     for (; k < h; k++)
                     {

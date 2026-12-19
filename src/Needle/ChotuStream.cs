@@ -234,7 +234,34 @@ public sealed unsafe class ChotuStream : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static void Rotate(float* v, float* table, int half)
     {
-        for (var i = 0; i < half; i++)
+        var i = 0;
+#if NEEDLE_SIMD
+        if (SpeechKernels.Path >= SpeechPath.Vector256)
+        {
+            for (; i + 8 <= half; i += 8)
+            {
+                var c = Avx.LoadVector256(table + i);
+                var sn = Avx.LoadVector256(table + half + i);
+                var a = Avx.LoadVector256(v + i);
+                var b = Avx.LoadVector256(v + half + i);
+                Avx.Store(v + i, a * c - b * sn);
+                Avx.Store(v + half + i, b * c + a * sn);
+            }
+        }
+        else if (SpeechKernels.Path == SpeechPath.Vector128)
+        {
+            for (; i + 4 <= half; i += 4)
+            {
+                var c = Vector128.Load(table + i);
+                var sn = Vector128.Load(table + half + i);
+                var a = Vector128.Load(v + i);
+                var b = Vector128.Load(v + half + i);
+                (a * c - b * sn).Store(v + i);
+                (b * c + a * sn).Store(v + half + i);
+            }
+        }
+#endif
+        for (; i < half; i++)
         {
             var c = table[i];
             var s = table[half + i];
@@ -305,7 +332,8 @@ public sealed unsafe class ChotuStream : IDisposable
                     var ss = SpeechKernels.Dot(v, v, hd);
                     var inv = 1f / MathF.Sqrt(Math.Max(ss, 1e-12f));
                     var dst = vn + t * dim + hh * hd;
-                    for (var i = 0; i < hd; i++) dst[i] = v[i] * inv;
+                    for (var i = 0; i < hd; i++) dst[i] = 0f;
+                    SpeechKernels.Axpy(inv, v, dst, hd);
                 }
             }
         }
@@ -354,13 +382,30 @@ public sealed unsafe class ChotuStream : IDisposable
                     s[1] = s[1] * scale;
                     var sum = SpeechKernels.ExpShiftSum(s, Sinks, max) + SpeechKernels.ExpShiftSum(cache + cs, window - cs, max) + SpeechKernels.ExpShiftSum(fresh + ns, ne - ns, max);
                     var inv = 1f / sum;
+                    SpeechKernels.Scale(s, inv, Sinks);
+                    SpeechKernels.Scale(cache + cs, inv, window - cs);
+                    SpeechKernels.Scale(fresh + ns, inv, ne - ns);
+                    for (var j = cLo; j < cs; j++) cache[j] = 0f;
+                    for (var j = nLo; j < ns; j++) fresh[j] = 0f;
+                    for (var j = ne; j < nHi; j++) fresh[j] = 0f;
                     var o = output + i * dim + hh * hd;
-                    for (var d = 0; d < hd; d++) o[d] = 0f;
-                    SpeechKernels.Axpy(s[0] * inv, sv, o, hd);
-                    SpeechKernels.Axpy(s[1] * inv, sv + hd, o, hd);
-                    SpeechKernels.WeightedRows(cache + cs, inv, hv + cs * hd, window - cs, hd, o);
-                    SpeechKernels.WeightedRows(fresh + ns, inv, rows + ns * stride + 2 * dim + hh * hd, ne - ns, stride, o, hd);
-                    var u = vn + i * dim + hh * hd;
+                    for (var d = 0; d < hd; d++) o[d] = s[0] * sv[d] + s[1] * sv[hd + d];
+                }
+                for (var r = 0; r < count; r += 2)
+                {
+                    var pair = r + 1 < count;
+                    var o0 = output + (i0 + r) * dim + hh * hd;
+                    var o1 = pair ? output + (i0 + r + 1) * dim + hh * hd : null;
+                    var s0 = sc[r];
+                    var s1 = pair ? sc[r + 1] : null;
+                    if (cLo < window)
+                        SpeechKernels.WeightedRows2(s0 + Sinks + cLo, s1 == null ? null : s1 + Sinks + cLo, hv + cLo * hd, window - cLo, hd, o0, o1, hd);
+                    SpeechKernels.WeightedRows2(s0 + Sinks + window + nLo, s1 == null ? null : s1 + Sinks + window + nLo, rows + nLo * stride + 2 * dim + hh * hd, nHi - nLo, stride, o0, o1, hd);
+                }
+                for (var r = 0; r < count; r++)
+                {
+                    var o = output + (i0 + r) * dim + hh * hd;
+                    var u = vn + (i0 + r) * dim + hh * hd;
                     SpeechKernels.Axpy(-SpeechKernels.Dot(o, u, hd), u, o, hd);
                 }
             }
@@ -552,6 +597,15 @@ public sealed unsafe class ChotuStream : IDisposable
                 Avx.Store(dst + c, acc);
             }
         }
+        else if (SpeechKernels.Path == SpeechPath.Vector128)
+        {
+            for (; c + 4 <= VocDim; c += 4)
+            {
+                var acc = Vector128.Load(bias + c);
+                for (var k = 0; k < Kernel; k++) acc += Vector128.Load(input + k * dil * VocDim + c) * Vector128.Load(taps + k * VocDim + c);
+                acc.Store(dst + c);
+            }
+        }
 #endif
         for (; c < VocDim; c++)
         {
@@ -598,6 +652,21 @@ public sealed unsafe class ChotuStream : IDisposable
                 var den = Vector256<float>.One - vden0 * c2 + va2;
                 Avx.Store(dst + s, num / den / vrms * (vvuv * Avx.LoadVector256(m.Window + s)));
                 idx += eight;
+            }
+        }
+        else if (SpeechKernels.Path == SpeechPath.Vector128)
+        {
+            var idx = Vector128.Create(0f, 1f, 2f, 3f);
+            for (; s + 4 <= Fft; s += 4)
+            {
+                var arg = Vector128.Create(start) + Vector128.Create(w) * idx;
+                var c2 = VectorMath.Cos(arg);
+                var c4 = VectorMath.Cos(Vector128.Create(n) * arg);
+                var c3 = VectorMath.Cos(Vector128.Create(n1) * arg);
+                var num = Vector128.Create(a) * c2 - Vector128.Create(a2) - Vector128.Create(aN1) * c3 + Vector128.Create(aN2) * c4;
+                var den = Vector128<float>.One - Vector128.Create(den0) * c2 + Vector128.Create(a2);
+                (num / den / Vector128.Create(rms) * (Vector128.Create(vuv) * Vector128.Load(m.Window + s))).Store(dst + s);
+                idx += Vector128.Create(4f);
             }
         }
 #endif
@@ -663,6 +732,37 @@ public sealed unsafe class ChotuStream : IDisposable
                 var ei = Avx.LoadVector256(im + k) + Avx.LoadVector256(ci + k) * vcw;
                 Avx.Store(re + k, er * hr - ei * hi + Avx.LoadVector256(nr + k) * nmag);
                 Avx.Store(im + k, er * hi + ei * hr + Avx.LoadVector256(ni + k) * nmag);
+            }
+        }
+        else if (SpeechKernels.Path == SpeechPath.Vector128)
+        {
+            var vgate = Vector128.Create(gate);
+            var vmps = Vector128.Create(m.MinPhaseScale);
+            var vvuv = Vector128.Create(vuv);
+            var vcw = Vector128.Create(cw);
+            var one = Vector128<float>.One;
+            var b0 = Vector128.Create(bap[0]);
+            var b1 = Vector128.Create(bap[1]);
+            var b2 = Vector128.Create(bap[2]);
+            var b3 = Vector128.Create(bap[3]);
+            var b4 = Vector128.Create(bap[4]);
+            var bm = m.BapMat;
+            for (; k + 4 <= Bins; k += 4)
+            {
+                var mag = VectorMath.Exp(Vector128.Min(Vector128.Max(Vector128.Load(e + k), Vector128.Create(-12f)), Vector128.Create(6f))) * vgate;
+                VectorMath.SinCos(Vector128.Load(e + Bins + k) * vmps, out var sn, out var cs);
+                var a = mag * (Vector128.Load(h2 + k) + one);
+                var bb = mag * Vector128.Load(h2 + Bins + k);
+                var hr = a * cs - bb * sn;
+                var hi = a * sn + bb * cs;
+                var ap = b0 * Vector128.Load(bm + k) + b1 * Vector128.Load(bm + Bins + k) + b2 * Vector128.Load(bm + 2 * Bins + k)
+                    + b3 * Vector128.Load(bm + 3 * Bins + k) + b4 * Vector128.Load(bm + 4 * Bins + k);
+                ap = Vector128.Min(Vector128.Max(ap, Vector128.Create(0.03f)), one);
+                var nmag = mag * (one - vvuv * (one - ap)) * VectorMath.Exp(Vector128.Min(Vector128.Max(Vector128.Load(h2 + 2 * Bins + k), Vector128.Create(-4f)), Vector128.Create(3f)));
+                var er = Vector128.Load(re + k) + Vector128.Load(cr + k) * vcw;
+                var ei = Vector128.Load(im + k) + Vector128.Load(ci + k) * vcw;
+                (er * hr - ei * hi + Vector128.Load(nr + k) * nmag).Store(re + k);
+                (er * hi + ei * hr + Vector128.Load(ni + k) * nmag).Store(im + k);
             }
         }
 #endif

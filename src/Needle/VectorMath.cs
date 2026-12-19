@@ -119,6 +119,24 @@ internal static class VectorMath
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<float> Exp(Vector512<float> x)
+    {
+        x = Avx512F.Min(Avx512F.Max(x, Vector512.Create(ExpLo)), Vector512.Create(ExpHi));
+        var fx = Avx512F.RoundScale(Avx512F.FusedMultiplyAdd(x, Vector512.Create(Log2E), Vector512.Create(0.5f)), 0x09);
+        x = Avx512F.FusedMultiplyAddNegated(fx, Vector512.Create(C1), x);
+        x = Avx512F.FusedMultiplyAddNegated(fx, Vector512.Create(C2), x);
+        var z = x * x;
+        var y = Avx512F.FusedMultiplyAdd(Vector512.Create(P0), x, Vector512.Create(P1));
+        y = Avx512F.FusedMultiplyAdd(y, x, Vector512.Create(P2));
+        y = Avx512F.FusedMultiplyAdd(y, x, Vector512.Create(P3));
+        y = Avx512F.FusedMultiplyAdd(y, x, Vector512.Create(P4));
+        y = Avx512F.FusedMultiplyAdd(y, x, Vector512.Create(P5));
+        y = Avx512F.FusedMultiplyAdd(y, z, x) + Vector512<float>.One;
+        var pow = Avx512F.ShiftLeftLogical(Avx512F.ConvertToVector512Int32(fx) + Vector512.Create(127), 23).AsSingle();
+        return y * pow;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<float> Exp(Vector128<float> x)
     {
         x = Vector128.Min(Vector128.Max(x, Vector128.Create(ExpLo)), Vector128.Create(ExpHi));

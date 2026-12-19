@@ -25,6 +25,7 @@ internal static unsafe class SpeechKernels
     public static readonly SpeechPath Path = Tiers.Active switch
     {
         CpuTier.Scalar => SpeechPath.Scalar,
+        _ when Environment.GetEnvironmentVariable("NEEDLE_SPEECH_V128") != null && Vector128.IsHardwareAccelerated => SpeechPath.Vector128,
         CpuTier.Neon or CpuTier.NeonDot => Vector128.IsHardwareAccelerated ? SpeechPath.Vector128 : SpeechPath.Scalar,
         _ when Tiers.Detected.Avx512 && Avx512F.IsSupported && Vector512.IsHardwareAccelerated && Environment.GetEnvironmentVariable("NEEDLE_NOEVEX") == null => SpeechPath.Vector512,
         _ => Avx2.IsSupported && Fma.IsSupported ? SpeechPath.Vector256 : SpeechPath.Scalar,
@@ -413,6 +414,40 @@ internal static unsafe class SpeechKernels
         float* s0 = scores[0] + offset, s1 = scores[1] + offset, s2 = scores[2] + offset, s3 = scores[3] + offset;
         float* q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3];
 #if NEEDLE_SIMD
+        if (Path == SpeechPath.Vector512)
+        {
+            for (; j + 32 <= to; j += 32)
+            {
+                Vector512<float> a0 = default, a1 = default, a2 = default, a3 = default;
+                Vector512<float> b0 = default, b1 = default, b2 = default, b3 = default;
+                var col = kt + j;
+                for (var d = 0; d < hd; d++)
+                {
+                    var kv = Vector512.Load(col + d * ldk);
+                    var kw = Vector512.Load(col + d * ldk + 16);
+                    var x0 = Vector512.Create(q0[d]);
+                    var x1 = Vector512.Create(q1[d]);
+                    var x2 = Vector512.Create(q2[d]);
+                    var x3 = Vector512.Create(q3[d]);
+                    a0 = Avx512F.FusedMultiplyAdd(x0, kv, a0);
+                    a1 = Avx512F.FusedMultiplyAdd(x1, kv, a1);
+                    a2 = Avx512F.FusedMultiplyAdd(x2, kv, a2);
+                    a3 = Avx512F.FusedMultiplyAdd(x3, kv, a3);
+                    b0 = Avx512F.FusedMultiplyAdd(x0, kw, b0);
+                    b1 = Avx512F.FusedMultiplyAdd(x1, kw, b1);
+                    b2 = Avx512F.FusedMultiplyAdd(x2, kw, b2);
+                    b3 = Avx512F.FusedMultiplyAdd(x3, kw, b3);
+                }
+                a0.Store(s0 + j);
+                a1.Store(s1 + j);
+                a2.Store(s2 + j);
+                a3.Store(s3 + j);
+                b0.Store(s0 + j + 16);
+                b1.Store(s1 + j + 16);
+                b2.Store(s2 + j + 16);
+                b3.Store(s3 + j + 16);
+            }
+        }
         if (Path >= SpeechPath.Vector256)
         {
             for (; j + 16 <= to; j += 16)
@@ -518,11 +553,22 @@ internal static unsafe class SpeechKernels
                 Avx.Store(s + i, v);
                 mv = Avx.Max(mv, v);
             }
-            max = Vector256.Max(mv, Avx.Permute2x128(mv, mv, 1)).GetLower().ToScalar();
             var l = Vector256.Max(mv, Avx.Permute2x128(mv, mv, 1)).GetLower();
             l = Vector128.Max(l, Sse.Shuffle(l, l, 0b_01_00_11_10));
             l = Vector128.Max(l, Sse.Shuffle(l, l, 0b_10_11_00_01));
             max = l.ToScalar();
+        }
+        else if (Path == SpeechPath.Vector128 && n >= 4)
+        {
+            var sv = Vector128.Create(scale);
+            var mv = Vector128.Create(float.NegativeInfinity);
+            for (; i + 4 <= n; i += 4)
+            {
+                var v = Vector128.Load(s + i) * sv;
+                v.Store(s + i);
+                mv = Vector128.Max(mv, v);
+            }
+            max = Math.Max(Math.Max(mv.GetElement(0), mv.GetElement(1)), Math.Max(mv.GetElement(2), mv.GetElement(3)));
         }
 #endif
         for (; i < n; i++)
@@ -539,6 +585,18 @@ internal static unsafe class SpeechKernels
         var i = 0;
         var sum = 0f;
 #if NEEDLE_SIMD
+        if (Path == SpeechPath.Vector512 && n >= 16)
+        {
+            var sh = Vector512.Create(shift);
+            var acc = Vector512<float>.Zero;
+            for (; i + 16 <= n; i += 16)
+            {
+                var e = VectorMath.Exp(Vector512.Load(s + i) - sh);
+                e.Store(s + i);
+                acc += e;
+            }
+            sum = Vector512.Sum(acc);
+        }
         if (Path >= SpeechPath.Vector256)
         {
             var sh = Vector256.Create(shift);
@@ -549,7 +607,7 @@ internal static unsafe class SpeechKernels
                 Avx.Store(s + i, e);
                 acc += e;
             }
-            sum = Vector256.Sum(acc);
+            sum += Vector256.Sum(acc);
         }
         else if (Path == SpeechPath.Vector128)
         {
@@ -637,6 +695,141 @@ internal static unsafe class SpeechKernels
         }
 #endif
         for (var j = 0; j < count; j++) Axpy(weights[j] * scale, rows + j * stride, o, hd);
+    }
+
+    public static void Scale(float* x, float alpha, int n)
+    {
+        var i = 0;
+#if NEEDLE_SIMD
+        if (Path >= SpeechPath.Vector256)
+        {
+            var av = Vector256.Create(alpha);
+            for (; i + 8 <= n; i += 8) Avx.Store(x + i, Avx.LoadVector256(x + i) * av);
+        }
+        else if (Path == SpeechPath.Vector128)
+        {
+            var av = Vector128.Create(alpha);
+            for (; i + 4 <= n; i += 4) (Vector128.Load(x + i) * av).Store(x + i);
+        }
+#endif
+        for (; i < n; i++) x[i] *= alpha;
+    }
+
+    public static void WeightedRows2(float* w0, float* w1, float* rows, int count, int stride, float* o0, float* o1, int hd)
+    {
+#if NEEDLE_SIMD
+        if (Path >= SpeechPath.Vector256 && hd == 40 && o1 != null)
+        {
+            var a0 = Avx.LoadVector256(o0);
+            var a1 = Avx.LoadVector256(o0 + 8);
+            var a2 = Avx.LoadVector256(o0 + 16);
+            var a3 = Avx.LoadVector256(o0 + 24);
+            var a4 = Avx.LoadVector256(o0 + 32);
+            var b0 = Avx.LoadVector256(o1);
+            var b1 = Avx.LoadVector256(o1 + 8);
+            var b2 = Avx.LoadVector256(o1 + 16);
+            var b3 = Avx.LoadVector256(o1 + 24);
+            var b4 = Avx.LoadVector256(o1 + 32);
+            for (var j = 0; j < count; j++)
+            {
+                var r = rows + j * stride;
+                var x = Vector256.Create(w0[j]);
+                var y = Vector256.Create(w1[j]);
+                var v0 = Avx.LoadVector256(r);
+                var v1 = Avx.LoadVector256(r + 8);
+                var v2 = Avx.LoadVector256(r + 16);
+                var v3 = Avx.LoadVector256(r + 24);
+                var v4 = Avx.LoadVector256(r + 32);
+                a0 = Fma.MultiplyAdd(x, v0, a0);
+                a1 = Fma.MultiplyAdd(x, v1, a1);
+                a2 = Fma.MultiplyAdd(x, v2, a2);
+                a3 = Fma.MultiplyAdd(x, v3, a3);
+                a4 = Fma.MultiplyAdd(x, v4, a4);
+                b0 = Fma.MultiplyAdd(y, v0, b0);
+                b1 = Fma.MultiplyAdd(y, v1, b1);
+                b2 = Fma.MultiplyAdd(y, v2, b2);
+                b3 = Fma.MultiplyAdd(y, v3, b3);
+                b4 = Fma.MultiplyAdd(y, v4, b4);
+            }
+            Avx.Store(o0, a0);
+            Avx.Store(o0 + 8, a1);
+            Avx.Store(o0 + 16, a2);
+            Avx.Store(o0 + 24, a3);
+            Avx.Store(o0 + 32, a4);
+            Avx.Store(o1, b0);
+            Avx.Store(o1 + 8, b1);
+            Avx.Store(o1 + 16, b2);
+            Avx.Store(o1 + 24, b3);
+            Avx.Store(o1 + 32, b4);
+            return;
+        }
+        if (Path >= SpeechPath.Vector128 && (hd & 3) == 0)
+        {
+            var dummy = stackalloc float[hd];
+            var p1 = o1 != null ? o1 : dummy;
+            var ww = w1 != null ? w1 : w0;
+            for (var d0 = 0; d0 < hd; d0 += 16)
+            {
+                var vecs = Math.Min(16, hd - d0) >> 2;
+                Vector128<float> a0 = Vector128.Load(o0 + d0), b0 = Vector128.Load(p1 + d0);
+                Vector128<float> a1 = vecs > 1 ? Vector128.Load(o0 + d0 + 4) : default, b1 = vecs > 1 ? Vector128.Load(p1 + d0 + 4) : default;
+                Vector128<float> a2 = vecs > 2 ? Vector128.Load(o0 + d0 + 8) : default, b2 = vecs > 2 ? Vector128.Load(p1 + d0 + 8) : default;
+                Vector128<float> a3 = vecs > 3 ? Vector128.Load(o0 + d0 + 12) : default, b3 = vecs > 3 ? Vector128.Load(p1 + d0 + 12) : default;
+                var r = rows + d0;
+                if (vecs == 4)
+                {
+                    for (var j = 0; j < count; j++, r += stride)
+                    {
+                        var x = Vector128.Create(w0[j]);
+                        var y = Vector128.Create(ww[j]);
+                        var v0 = Vector128.Load(r);
+                        var v1 = Vector128.Load(r + 4);
+                        var v2 = Vector128.Load(r + 8);
+                        var v3 = Vector128.Load(r + 12);
+                        a0 = Fmadd(x, v0, a0);
+                        a1 = Fmadd(x, v1, a1);
+                        a2 = Fmadd(x, v2, a2);
+                        a3 = Fmadd(x, v3, a3);
+                        b0 = Fmadd(y, v0, b0);
+                        b1 = Fmadd(y, v1, b1);
+                        b2 = Fmadd(y, v2, b2);
+                        b3 = Fmadd(y, v3, b3);
+                    }
+                }
+                else
+                {
+                    for (var j = 0; j < count; j++, r += stride)
+                    {
+                        var x = Vector128.Create(w0[j]);
+                        var y = Vector128.Create(ww[j]);
+                        var v0 = Vector128.Load(r);
+                        a0 = Fmadd(x, v0, a0);
+                        b0 = Fmadd(y, v0, b0);
+                        if (vecs > 1)
+                        {
+                            var v1 = Vector128.Load(r + 4);
+                            a1 = Fmadd(x, v1, a1);
+                            b1 = Fmadd(y, v1, b1);
+                        }
+                        if (vecs > 2)
+                        {
+                            var v2 = Vector128.Load(r + 8);
+                            a2 = Fmadd(x, v2, a2);
+                            b2 = Fmadd(y, v2, b2);
+                        }
+                    }
+                }
+                a0.Store(o0 + d0);
+                b0.Store(p1 + d0);
+                if (vecs > 1) { a1.Store(o0 + d0 + 4); b1.Store(p1 + d0 + 4); }
+                if (vecs > 2) { a2.Store(o0 + d0 + 8); b2.Store(p1 + d0 + 8); }
+                if (vecs > 3) { a3.Store(o0 + d0 + 12); b3.Store(p1 + d0 + 12); }
+            }
+            return;
+        }
+#endif
+        WeightedRows(w0, 1f, rows, count, stride, o0, hd);
+        if (o1 != null) WeightedRows(w1, 1f, rows, count, stride, o1, hd);
     }
 
     public static float Dot(float* a, float* b, int n)
