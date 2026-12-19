@@ -513,7 +513,7 @@ internal static unsafe class Neon
         if (v < groups)
         {
             var left = groups - v;
-            var f = AdvSimd.Multiply(AdvSimd.LoadVector128(factors + v), Partial(scales + v, left));
+            var f = AdvSimd.Multiply(Partial(factors + v, left), Partial(scales + v, left));
             AdvSimd.Store(scaled + v, f);
             bias = AdvSimd.FusedMultiplyAdd(bias, f, Partial(offsets + v, left));
         }
@@ -839,12 +839,11 @@ internal static unsafe class Neon
             }
             else
             {
-                var safe = AdvSimd.Max(sums, Vector128.Create(1f));
                 var mask = AdvSimd.CompareGreaterThan(sums, Vector128<float>.Zero);
-                r0 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r0, safe), r0);
-                r1 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r1, safe), r1);
-                r2 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r2, safe), r2);
-                r3 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r3, safe), r3);
+                r0 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r0, sums), r0);
+                r1 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r1, sums), r1);
+                r2 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r2, sums), r2);
+                r3 = AdvSimd.BitwiseSelect(mask, AdvSimd.Arm64.Divide(r3, sums), r3);
             }
         }
         AdvSimd.Store(result, r0);

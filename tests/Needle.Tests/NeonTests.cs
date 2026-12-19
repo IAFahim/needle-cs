@@ -1047,4 +1047,57 @@ public sealed unsafe class NeonTests
         foreach (var pointer in new[] { (nint)x, (nint)values, (nint)scales, (nint)offsets, (nint)expected, (nint)actual }) Marshal.FreeHGlobal(pointer);
         FreeWeights(w);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(7)]
+    public void ScaleFactorsIgnoresFactorLanesPastTheLastGroup(int groups)
+    {
+        if (!Simd.UseNeon) return;
+        var stride = (groups + 7) & ~7;
+        var factors = stackalloc float[stride];
+        var scales = stackalloc float[stride];
+        var offsets = stackalloc float[stride];
+        var scaled = stackalloc float[stride];
+        for (var g = 0; g < stride; g++)
+        {
+            var inside = g < groups;
+            factors[g] = inside ? 0.25f + g * 0.5f : float.NaN;
+            scales[g] = inside ? 1.5f - g * 0.125f : float.NaN;
+            offsets[g] = inside ? -2f + g : float.NaN;
+        }
+        var bias = Neon.ScaleFactors(factors, scaled, scales, offsets, groups);
+        var expected = 0f;
+        for (var g = 0; g < groups; g++)
+        {
+            Assert.Equal(factors[g] * scales[g], scaled[g]);
+            expected += factors[g] * scales[g] * offsets[g];
+        }
+        Assert.False(float.IsNaN(bias), $"bias is NaN for {groups} groups");
+        Assert.True(MathF.Abs(bias - expected) <= 1e-5f * MathF.Max(1f, MathF.Abs(expected)), $"{bias} vs {expected}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SinkhornMatchesScalarIncludingAnUnderflowedColumn(bool underflow)
+    {
+        if (!Simd.UseNeon) return;
+        var logits = stackalloc float[16];
+        var expected = stackalloc float[16];
+        var actual = stackalloc float[16];
+        for (var r = 0; r < 4; r++)
+        {
+            logits[r * 4] = -3f - 0.25f * r;
+            logits[r * 4 + 1] = underflow ? -200f : 0.5f * r - 1f;
+            logits[r * 4 + 2] = 0.125f * r;
+            logits[r * 4 + 3] = 0.75f - 0.5f * r;
+        }
+        Scalar.Sinkhorn4x4(logits, expected);
+        Neon.Sinkhorn4x4(logits, actual);
+        for (var i = 0; i < 16; i++) Assert.Equal(expected[i], actual[i]);
+    }
 }
