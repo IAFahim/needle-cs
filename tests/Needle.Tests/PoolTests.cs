@@ -534,7 +534,7 @@ public sealed unsafe class TeamBarrierTests
     [Fact]
     public void PinnedTeamSizeIsReportedAndClampedToMembers()
     {
-        using var pool = new Pool(4);
+        using var pool = new Pool(ThreadPolicy.Default.WithThreads(4), sampleSystemIdle: false);
         Assert.Equal(4, pool.TeamMembers);
         pool.PinTeamMembers(2);
         Assert.Equal(2, pool.TeamMembers);
