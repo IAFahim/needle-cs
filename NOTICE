@@ -61,5 +61,30 @@ The repository's own source code is licensed under the Apache License, Version 2
    src/Needle.Cli/EvalSuites.cs and tools/eval_rule.py follow its scoring
    rule. See tests/eval/environments/NOTICE.
 
+7. Chotu-TTS weights and voices (downloaded, not redistributed)
+
+   chotu_tts_v0_3_fp32.onnx, config.json, vocab.json and voices/*.bin
+   https://huggingface.co/KingNish/Chotu-TTS-v0.3
+   The model card declares "license: apache-2.0". Copyright belongs to
+   the model's author. tools/fetch.sh downloads the files into ref/chotu/,
+   which is git-ignored. src/Needle/ChotuModel.cs reads the weights from
+   the ONNX file; the network and vocoder in src/Needle/ChotuStream.cs were
+   written from the graph, not from any copied code. Anyone who ships these
+   files must include the Apache License, Version 2.0 text and keep the
+   attribution notices.
+
+8. misaki English phonemizer and lexicons
+
+   https://github.com/hexgrad/misaki (Python package misaki 0.9.4, and
+   misaki/data/us_gold.json, us_silver.json, gb_gold.json, gb_silver.json
+   at the revision pinned in tools/ref.lock)
+   Licensed under the Apache License, Version 2.0.
+   src/Needle/EnglishG2P.cs ports the rules of misaki's English G2P to C#,
+   and src/Needle/NumberWords.cs follows the English output of num2words
+   (LGPL-2.1, used only as a reference for its output; no code copied).
+   The lexicon files are downloaded into ref/misaki/ and are not part of
+   this repository. tests/Needle.Tests/Fixtures/g2p_*.tsv hold phoneme
+   strings that misaki produced for a corpus written for this repository.
+
 Names such as Needle, Whistle and Cactus belong to their respective owners.
 This project is not affiliated with or endorsed by Cactus Compute, Inc.

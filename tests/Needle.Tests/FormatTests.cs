@@ -252,9 +252,9 @@ public sealed class FormatTests
     public void LockFileIsCompleteAndWellFormed()
     {
         var parsed = ParseLock(LockPath);
-        foreach (var source in new[] { "needle3", "whistle", "cactus" })
+        foreach (var source in new[] { "needle3", "whistle", "cactus", "chotu", "misaki" })
             Assert.Matches("^[0-9a-f]{40}$", parsed.Revisions[source]);
-        Assert.Equal(9, parsed.Files.Count);
+        Assert.Equal(24, parsed.Files.Count);
         Assert.Equal(parsed.Files.Count, parsed.Files.Select(f => f.LocalPath).Distinct().Count());
         foreach (var file in parsed.Files)
         {
