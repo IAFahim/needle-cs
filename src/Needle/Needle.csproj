@@ -10,6 +10,9 @@
   <PropertyGroup Condition="'$(NeedleAllocCounters)' == 'true'">
     <DefineConstants>$(DefineConstants);NEEDLE_ALLOC_COUNTERS</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(NeedlePoisonArena)' == 'true'">
+    <DefineConstants>$(DefineConstants);NEEDLE_POISON_ARENA</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
     <NoWarn>$(NoWarn);CS0162</NoWarn>
   </PropertyGroup>
