@@ -11,7 +11,7 @@ internal static class BenchTts
 {
     public const string DefaultText = "The voice you are hearing right now fits inside zero point nine seven megabytes. It runs on a single CPU core, faster than real time, and it streams audio while the text is still arriving. Every game character, every assistant and every tool can speak without a network connection.";
 
-    public const string Usage = "needle bench-tts <chotu-dir> [--lexicon <misaki-dir>] [--voice af_heart] [--text TEXT] [--chunk 8] [--lookahead 8] [--reps 20] [--json]";
+    public const string Usage = "needle bench-tts <chotu-dir> [--lexicon <misaki-dir>] [--voice af_heart] [--text TEXT] [--ipa] [--chunk 8] [--lookahead 8] [--reps 20] [--json]";
 
     public static int Run(string modelDirectory, string[] options)
     {
@@ -20,6 +20,7 @@ internal static class BenchTts
         var text = DefaultText;
         int chunk = 8, lookahead = 8, reps = 20;
         var json = false;
+        var ipa = false;
         for (var i = 0; i < options.Length; i++)
         {
             string Next() => i + 1 < options.Length ? options[++i] : throw new ArgumentException($"{options[i]} needs a value");
@@ -32,6 +33,7 @@ internal static class BenchTts
                 case "--lookahead": lookahead = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--reps": reps = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--json": json = true; break;
+                case "--ipa": ipa = true; break;
                 default: throw new ArgumentException($"unknown option {options[i]}");
             }
         }
@@ -41,7 +43,7 @@ internal static class BenchTts
         var loadMs = load.Elapsed.TotalMilliseconds;
         var voice = tts.Voice(voiceSpec, out var gb);
         var g2p = Stopwatch.StartNew();
-        var phonemes = tts.Phonemize(text, gb);
+        var phonemes = ipa ? text : tts.Phonemize(text, gb);
         var g2pMs = g2p.Elapsed.TotalMilliseconds;
         var ids = tts.PhonemeIds(phonemes);
         using var stream = new ChotuStream(tts.Model, voice, chunk + lookahead);

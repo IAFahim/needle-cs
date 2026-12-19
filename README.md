@@ -207,18 +207,18 @@ The 4-thread numbers include the faster Hadamard MLP (W12). The detailed profile
 
 ### Text-to-speech
 
-One core of a 2.3 GHz Xeon (AVX-512), `taskset -c 0`, chunk 8 and lookahead 8, 16.7 seconds of speech, best of 10. ONNX Runtime 1.32.0 runs the author's streaming loop on the same files with one intra-op thread.
+One core of a 2.3 GHz Xeon (AVX-512), `taskset -c 0`, chunk 8 and lookahead 8, the same 294 phonemes (16.7 seconds of speech) for every row, NativeAOT, best of 20, interleaved with ONNX Runtime 1.32.0 running the author's streaming loop with one intra-op thread (best of 7).
 
 | Engine | Real time factor | Faster than real time | First audio |
 |---|---|---|---|
-| ONNX Runtime, fp32 model | 0.0117 | 86x | 6.3 ms |
-| ONNX Runtime, int8 model | 0.0126 | 80x | 7.1 ms |
-| needle-cs, AVX-512 | 0.0042 | 236x | 2.3 ms |
-| needle-cs, AVX2 (`NEEDLE_NOEVEX=1`) | 0.0051 | 197x | 2.9 ms |
-| needle-cs, 128-bit path (NEON layout) | 0.0087 | 115x | 5.1 ms |
-| needle-cs, scalar (`NEEDLE_SCALAR=1`) | 0.10 | 10x | 57 ms |
+| ONNX Runtime, fp32 model | 0.0118 | 85x | 6.7 ms |
+| ONNX Runtime, int8 model | 0.0121 | 83x | 6.9 ms |
+| needle-cs, AVX-512 | 0.0041 | 245x | 2.2 ms |
+| needle-cs, AVX2 (`NEEDLE_NOEVEX=1`) | 0.0050 | 200x | 2.8 ms |
+| needle-cs, 128-bit path (NEON layout) | 0.0085 | 118x | 4.9 ms |
+| needle-cs, scalar (`NEEDLE_SCALAR=1`) | 0.097 | 10x | 61 ms |
 
-The C# engine reproduces onnxruntime's fp32 audio at 59 to 70 dB signal-to-noise ratio on every path, with the same frame count and durations. `SpeechSynthesisTests` holds it to at least 50 dB on five golden cases. The weights take 3.6 MB.
+The C# engine reproduces onnxruntime's fp32 audio at 57 to 68 dB signal-to-noise ratio on every path, with the same frame count and durations. `SpeechSynthesisTests` holds it to at least 50 dB on five golden cases. The weights take 3.6 MB, and the whole `bench-tts` process peaks at 24 MB of resident memory.
 
 ### Reference numbers on an i9-14900K, NativeAOT
 
