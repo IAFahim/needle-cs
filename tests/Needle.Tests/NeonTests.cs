@@ -1091,7 +1091,7 @@ public sealed unsafe class NeonTests
         var actual = stackalloc float[16];
         for (var r = 0; r < 4; r++)
         {
-            logits[r * 4] = -3f - 0.25f * r;
+            logits[r * 4] = -30f - 0.25f * r;
             logits[r * 4 + 1] = underflow ? -200f : 0.5f * r - 1f;
             logits[r * 4 + 2] = 0.125f * r;
             logits[r * 4 + 3] = 0.75f - 0.5f * r;
