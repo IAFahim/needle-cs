@@ -227,6 +227,14 @@ internal unsafe struct Arena
         if (aligned > end || count > (nuint)(end - aligned) / (nuint)sizeof(T)) throw new OutOfMemoryException("arena exhausted");
         var next = aligned + count * (nuint)sizeof(T);
         cursor = next;
+#if NEEDLE_POISON_ARENA
+        for (nuint done = 0, total = count * (nuint)sizeof(T); done < total;)
+        {
+            var chunk = total - done > (1u << 30) ? 1u << 30 : (uint)(total - done);
+            System.Runtime.CompilerServices.Unsafe.InitBlockUnaligned(ref aligned[done], 0xFF, chunk);
+            done += chunk;
+        }
+#endif
         return (T*)aligned;
     }
 

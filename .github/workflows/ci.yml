@@ -435,6 +435,10 @@ jobs:
           "$exe" run ref/hf/needle3.cact tools/tools.json "what's it like in Lagos right now?" 1 | tee smoke.txt
           grep -q "get_weather" smoke.txt
 
+      - name: Run shard tests with poisoned arena scratch (NeedlePoisonArena)
+        if: matrix.shard != 'unit' && (matrix.name == 'linux-x64' || matrix.name == 'linux-arm64')
+        run: dotnet test tests/Needle.Tests -c Release -p:NeedlePoisonArena=true --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
+
   native-parity:
     name: AVX-VNNI native parity
     needs: test
