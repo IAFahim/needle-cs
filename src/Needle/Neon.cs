@@ -513,7 +513,7 @@ internal static unsafe class Neon
         if (v < groups)
         {
             var left = groups - v;
-            var f = AdvSimd.Multiply(AdvSimd.LoadVector128(factors + v), Partial(scales + v, left));
+            var f = AdvSimd.Multiply(Partial(factors + v, left), Partial(scales + v, left));
             AdvSimd.Store(scaled + v, f);
             bias = AdvSimd.FusedMultiplyAdd(bias, f, Partial(offsets + v, left));
         }
