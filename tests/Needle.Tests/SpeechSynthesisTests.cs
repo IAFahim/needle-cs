@@ -190,22 +190,26 @@ public sealed class SpeechSynthesisTests
         Assert.True(SpeechAssets.Snr(c.Audio, audio) >= MinimumSnrDb);
     }
 
-    [Fact]
-    public void DuplexStreamMatchesTheOneShotPath()
+    [Theory]
+    [InlineData("Streaming speech arrives while the text is still being written, one fragment at a time.")]
+    [InlineData("Hello world! How are you doing today? I'm fine, thank you.")]
+    [InlineData("Dr. Smith said the door opens at 10:30, so bring the key; it is late.")]
+    public void DuplexStreamMatchesTheOneShotPath(string text)
     {
         using var tts = new TextToSpeech(SpeechAssets.Chotu, SpeechAssets.Lexicon);
-        const string text = "Streaming speech arrives while the text is still being written, one fragment at a time.";
+        var oneShot = tts.Speak(text, "af_heart");
         var voice = tts.Voice("af_heart", out var gb);
-        var whole = new List<float>();
+        var streamed = new List<float>();
         using (var duplex = tts.Stream(voice, gb))
         {
-            void Sink(ReadOnlySpan<float> s) => whole.AddRange(s.ToArray());
-            foreach (var word in text.Split(' ')) duplex.Push(word + " ", Sink);
+            void Sink(ReadOnlySpan<float> s) => streamed.AddRange(s.ToArray());
+            var words = text.Split(' ');
+            for (var i = 0; i < words.Length; i++) duplex.Push(i == 0 ? words[i] : " " + words[i], Sink);
             duplex.Finish(Sink);
         }
-        Assert.True(whole.Count > 24000 * 2, $"expected more than two seconds of audio, got {whole.Count} samples");
-        Assert.All(whole, s => Assert.InRange(s, -0.99f, 0.99f));
-        Assert.True(whole.Select(Math.Abs).Max() > 0.05f);
+        Assert.True(streamed.Count > 24000, $"expected more than a second of audio, got {streamed.Count} samples");
+        Assert.Equal(oneShot.Length, streamed.Count);
+        Assert.Equal(oneShot, streamed.ToArray());
     }
 }
 

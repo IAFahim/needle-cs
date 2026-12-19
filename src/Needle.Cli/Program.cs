@@ -105,7 +105,7 @@ static int Say(string modelDirectory, string text, string wavPath, string[] opti
     var synthMs = synth.Elapsed.TotalMilliseconds;
     Wav.Write(wavPath, audio, tts.SampleRate);
     var seconds = audio.Length / (double)tts.SampleRate;
-    Console.Error.WriteLine($"{seconds:F2} s of audio in {synthMs:F1} ms ({seconds * 1000 / Math.Max(synthMs, 1e-3):F0}x real time, includes JIT warm-up), phonemize {g2pMs:F1} ms, load {loadMs:F1} ms -> {wavPath}");
+    Console.Error.WriteLine($"{seconds:F2} s of audio in {synthMs:F1} ms ({seconds * 1000 / Math.Max(synthMs, 1e-3):F0}x real time, first run), phonemize {g2pMs:F1} ms (includes the lexicon load), load {loadMs:F1} ms -> {wavPath}");
     return 0;
 }
 

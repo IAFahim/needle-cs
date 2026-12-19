@@ -201,7 +201,10 @@ public sealed class SpeakStream : IDisposable
     readonly int[] window;
     readonly int chunk;
     readonly int lookahead;
+    readonly int space;
     bool finished;
+    const int LongClause = 160;
+    static readonly string[] Abbreviations = { "mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "prof", "inc", "ltd", "co", "no", "fig", "approx" };
 
     internal SpeakStream(TextToSpeech tts, ReadOnlySpan<float> voice, bool britishEnglish)
     {
@@ -212,6 +215,9 @@ public sealed class SpeakStream : IDisposable
         g2p = tts.G2P(britishEnglish);
         buffer = new float[ChotuStream.MaxSamples(chunk)];
         window = new int[chunk + lookahead];
+        var probe = new List<int>(1);
+        tts.Vocabulary.Encode(" ", probe);
+        space = probe.Count == 1 ? probe[0] : -1;
         ids.Add(TextToSpeech.Bos);
     }
 
@@ -220,14 +226,12 @@ public sealed class SpeakStream : IDisposable
     public void Push(string fragment, AudioSink sink)
     {
         if (finished) throw new InvalidOperationException("the stream is finished; start a new one");
-        text.Append(fragment);
         if (fragment.Length == 0) return;
-        var last = fragment[fragment.Length - 1];
-        if (last == ' ' || last == '.' || last == ',' || last == '!' || last == '?' || last == ';' || last == ':' || last == '\n')
-        {
-            PhonemizeBuffered();
-            Drain(sink, false);
-        }
+        text.Append(fragment);
+        var cut = ClauseEnd();
+        if (cut <= 0) return;
+        PhonemizeBuffered(cut);
+        Drain(sink, false);
     }
 
     public void PushPhonemes(ReadOnlySpan<int> phonemeIds, AudioSink sink)
@@ -240,17 +244,48 @@ public sealed class SpeakStream : IDisposable
     public void Finish(AudioSink sink)
     {
         if (finished) return;
-        PhonemizeBuffered();
+        PhonemizeBuffered(text.Length);
         ids.Add(TextToSpeech.Eos);
         finished = true;
         Drain(sink, true);
     }
 
-    void PhonemizeBuffered()
+    int ClauseEnd()
     {
-        if (text.Length == 0) return;
-        var phonemes = g2p.Phonemize(text.ToString());
-        text.Clear();
+        for (var i = text.Length - 2; i >= 0; i--)
+        {
+            var c = text[i];
+            if (c == '\n') return i + 1;
+            if (!char.IsWhiteSpace(text[i + 1])) continue;
+            if (c == '!' || c == '?' || c == ';' || c == ':' || c == ',') return i + 1;
+            if (c == '.' && !Abbreviation(i)) return i + 1;
+        }
+        if (text.Length < LongClause) return 0;
+        for (var i = text.Length - 1; i > 0; i--)
+            if (char.IsWhiteSpace(text[i])) return i;
+        return 0;
+    }
+
+    bool Abbreviation(int dot)
+    {
+        var start = dot;
+        while (start > 0 && char.IsLetter(text[start - 1])) start--;
+        if (start == dot) return false;
+        var word = text.ToString(start, dot - start);
+        if (word.Length == 1) return true;
+        foreach (var a in Abbreviations)
+            if (string.Equals(a, word, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    void PhonemizeBuffered(int length)
+    {
+        var piece = text.ToString(0, length);
+        text.Remove(0, length);
+        if (piece.Trim().Length == 0) return;
+        var phonemes = g2p.Phonemize(piece);
+        if (phonemes.Length == 0) return;
+        if (space >= 0 && ids.Count > 1 && ids[ids.Count - 1] != space && !char.IsPunctuation(phonemes[0])) ids.Add(space);
         tts.Vocabulary.Encode(phonemes, ids);
     }
 

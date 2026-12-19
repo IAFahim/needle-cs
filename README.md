@@ -153,6 +153,28 @@ using var voice = new VoiceSession(model, speech, toolsJson);
 var voiceCall = voice.Complete(pcm);
 ```
 
+### Text-to-Speech
+
+`TextToSpeech` speaks English with [Chotu-TTS v0.3](https://huggingface.co/KingNish/Chotu-TTS-v0.3), a 0.8M-parameter streaming model with 8 built-in voices, 24 kHz output and voice blending. The network, vocoder and English phonemizer (a C# port of [misaki](https://github.com/hexgrad/misaki)) run natively in C#: no onnxruntime, no Python, no espeak, and no managed allocation per streaming step.
+
+```csharp
+using var tts = new TextToSpeech("ref/chotu");                 // reads the lexicons from ref/misaki
+float[] audio = tts.Speak("Hello there, traveller!", "af_heart");
+Wav.Write("hello.wav", audio, tts.SampleRate);
+
+var voice = tts.Voice("af_bella:0.6,am_michael:0.4", out var british);  // weighted blend
+using var stream = tts.Stream(voice, british);
+foreach (var fragment in llmTokens) stream.Push(fragment, samples => player.Enqueue(samples));
+stream.Finish(samples => player.Enqueue(samples));
+```
+
+Text pushed into a `SpeakStream` is spoken as soon as a clause is complete, in steps of 8 phonemes with 8 phonemes of lookahead (`ChunkSize`, `Lookahead`). For full control, `ChotuStream.Step` takes phoneme ids and writes audio into your buffer. Words missing from the lexicon are spelled letter by letter by default; `UnknownWords.Drop` skips them, which is what misaki does without its neural fallback.
+
+```sh
+needle say ref/chotu "The voice you are hearing fits inside four megabytes." out.wav --voice bf_emma
+needle bench-tts ref/chotu --reps 20
+```
+
 ## Performance
 
 ### Latest tested comparator: Cactus 4.2.2
@@ -183,6 +205,21 @@ Measured on a 4-core Sapphire Rapids VM, NativeAOT, 4 threads, "what's it like i
 
 The 4-thread numbers include the faster Hadamard MLP (W12). The detailed profile and the plan to reach 25 ms per call are in [plan.md](plan.md).
 
+### Text-to-speech
+
+One core of a 2.3 GHz Xeon (AVX-512), `taskset -c 0`, chunk 8 and lookahead 8, 16.7 seconds of speech, best of 10. ONNX Runtime 1.32.0 runs the author's streaming loop on the same files with one intra-op thread.
+
+| Engine | Real time factor | Faster than real time | First audio |
+|---|---|---|---|
+| ONNX Runtime, fp32 model | 0.0117 | 86x | 6.3 ms |
+| ONNX Runtime, int8 model | 0.0126 | 80x | 7.1 ms |
+| needle-cs, AVX-512 | 0.0042 | 236x | 2.3 ms |
+| needle-cs, AVX2 (`NEEDLE_NOEVEX=1`) | 0.0051 | 197x | 2.9 ms |
+| needle-cs, 128-bit path (NEON layout) | 0.0087 | 115x | 5.1 ms |
+| needle-cs, scalar (`NEEDLE_SCALAR=1`) | 0.10 | 10x | 57 ms |
+
+The C# engine reproduces onnxruntime's fp32 audio at 59 to 70 dB signal-to-noise ratio on every path, with the same frame count and durations. `SpeechSynthesisTests` holds it to at least 50 dB on five golden cases. The weights take 3.6 MB.
+
 ### Reference numbers on an i9-14900K, NativeAOT
 
 | Workload | Latency / Speed | Peak RSS (Private) |
@@ -208,6 +245,8 @@ pip install numpy sentencepiece soxr
 python3 tools/golden.py               # about 15 CPU minutes
 python3 tools/golden_confidence.py    # needs the output of golden.py; takes seconds
 python3 tools/golden_whistle.py       # Whistle stage goldens; soxr resamples the 48 kHz clips; takes seconds
+pip install onnxruntime
+python3 tools/golden_tts.py           # text-to-speech goldens from onnxruntime; takes seconds
 
 # 3. Run the test suite
 dotnet test tests/Needle.Tests -c Release
@@ -246,6 +285,7 @@ The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and pla
 
 - **Source code:** [Apache License 2.0](LICENSE).
 - **Model weights are not in this repository.** `needle3.cact` and `whistle.cact` come from the [Needle 3](https://huggingface.co/Cactus-Compute/needle3) and [Whistle](https://huggingface.co/Cactus-Compute/whistle) Hugging Face repositories, whose model cards declare `license: apache-2.0`. `tools/fetch.sh` downloads them into `ref/`, which is git-ignored. Machines that cannot reach Hugging Face can take the same bytes from the [models-2026-12-07](https://github.com/IAFahim/needle-cs/releases/tag/models-2026-12-07) release and check them against `tools/ref.lock`.
+- **Text-to-speech files are not in this repository either.** The Chotu-TTS model and voices come from [KingNish/Chotu-TTS-v0.3](https://huggingface.co/KingNish/Chotu-TTS-v0.3) and the English lexicons from [misaki](https://github.com/hexgrad/misaki), both Apache-2.0. `tools/fetch.sh` downloads them into `ref/chotu` and `ref/misaki`.
 - **Game builds that ship the weights** must comply with the Apache License 2.0 for those files: include its license text and keep the attribution notices. Credits are in [NOTICE](NOTICE).
 - **Upstream reference engines are for comparisons only.** `tools/fetch.sh` fetches the legacy 3.3.3 wheel for the old baseline; `tools/fetch.sh --engine4` fetches the 4.x comparator pinned in [`tools/ref.lock`](tools/ref.lock). Neither is required by the C# runtime. Do not commit or ship the downloaded binaries with needle-cs.
 - **Clean-room:** no code from [`cactus-compute/engine`](https://github.com/cactus-compute/engine), which has a custom non-Apache license, may be used here. Details are in [CONTRIBUTING.md](CONTRIBUTING.md).
