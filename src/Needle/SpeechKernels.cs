@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 #if NEEDLE_SIMD
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
@@ -32,6 +33,7 @@ internal static unsafe class SpeechKernels
     };
 
     public static bool Wide => Path >= SpeechPath.Vector256;
+
 #else
     public static readonly SpeechPath Path = SpeechPath.Scalar;
 #endif
@@ -126,7 +128,18 @@ internal static unsafe class SpeechKernels
         }
         if (Path == SpeechPath.Vector128)
         {
-            if (rows == Rows) Block6V128(x, lda, k, w, bias, y, ldy, accumulate);
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                var r = 0;
+                for (; r + 4 <= rows; r += 4) Block4Neon(x + (nint)r * lda, lda, k, w, bias, y + (nint)r * ldy, ldy, accumulate);
+                if (r + 2 <= rows)
+                {
+                    Block2Neon(x + (nint)r * lda, lda, k, w, bias, y + (nint)r * ldy, ldy, accumulate);
+                    r += 2;
+                }
+                if (r < rows) Block1(x + (nint)r * lda, k, w, bias, y + (nint)r * ldy, accumulate);
+            }
+            else if (rows == Rows) Block6V128(x, lda, k, w, bias, y, ldy, accumulate);
             else for (var r = 0; r < rows; r++) Block1(x + (nint)r * lda, k, w, bias, y + (nint)r * ldy, accumulate);
             return;
         }
@@ -406,6 +419,116 @@ internal static unsafe class SpeechKernels
             Store128(yy + 2 * ldy, d0, d1, d2, d3, bias, accumulate);
         }
     }
+
+    static void Block4Neon(float* x, int lda, int k, float* w, float* bias, float* y, int ldy, bool accumulate)
+    {
+        Vector128<float> a0 = default, a1 = default, a2 = default, a3 = default;
+        Vector128<float> b0 = default, b1 = default, b2 = default, b3 = default;
+        Vector128<float> c0 = default, c1 = default, c2 = default, c3 = default;
+        Vector128<float> d0 = default, d1 = default, d2 = default, d3 = default;
+        float* r0 = x, r1 = x + lda, r2 = x + 2 * lda, r3 = x + 3 * lda;
+        var wp = w;
+        var kk = 0;
+        for (; kk + 4 <= k; kk += 4)
+        {
+            var x0 = AdvSimd.LoadVector128(r0 + kk);
+            var x1 = AdvSimd.LoadVector128(r1 + kk);
+            var x2 = AdvSimd.LoadVector128(r2 + kk);
+            var x3 = AdvSimd.LoadVector128(r3 + kk);
+            Step4(wp, x0, x1, x2, x3, 0, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3, ref c0, ref c1, ref c2, ref c3, ref d0, ref d1, ref d2, ref d3);
+            Step4(wp + Panel, x0, x1, x2, x3, 1, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3, ref c0, ref c1, ref c2, ref c3, ref d0, ref d1, ref d2, ref d3);
+            Step4(wp + 2 * Panel, x0, x1, x2, x3, 2, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3, ref c0, ref c1, ref c2, ref c3, ref d0, ref d1, ref d2, ref d3);
+            Step4(wp + 3 * Panel, x0, x1, x2, x3, 3, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3, ref c0, ref c1, ref c2, ref c3, ref d0, ref d1, ref d2, ref d3);
+            wp += 4 * Panel;
+        }
+        for (; kk < k; kk++)
+        {
+            var x0 = Vector128.CreateScalarUnsafe(r0[kk]);
+            var x1 = Vector128.CreateScalarUnsafe(r1[kk]);
+            var x2 = Vector128.CreateScalarUnsafe(r2[kk]);
+            var x3 = Vector128.CreateScalarUnsafe(r3[kk]);
+            Step4(wp, x0, x1, x2, x3, 0, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3, ref c0, ref c1, ref c2, ref c3, ref d0, ref d1, ref d2, ref d3);
+            wp += Panel;
+        }
+        Store128(y, a0, a1, a2, a3, bias, accumulate);
+        Store128(y + ldy, b0, b1, b2, b3, bias, accumulate);
+        Store128(y + 2 * ldy, c0, c1, c2, c3, bias, accumulate);
+        Store128(y + 3 * ldy, d0, d1, d2, d3, bias, accumulate);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Step4(float* wp, Vector128<float> x0, Vector128<float> x1, Vector128<float> x2, Vector128<float> x3, [ConstantExpected(Max = 3)] byte lane,
+        ref Vector128<float> a0, ref Vector128<float> a1, ref Vector128<float> a2, ref Vector128<float> a3,
+        ref Vector128<float> b0, ref Vector128<float> b1, ref Vector128<float> b2, ref Vector128<float> b3,
+        ref Vector128<float> c0, ref Vector128<float> c1, ref Vector128<float> c2, ref Vector128<float> c3,
+        ref Vector128<float> d0, ref Vector128<float> d1, ref Vector128<float> d2, ref Vector128<float> d3)
+    {
+        var w0 = AdvSimd.LoadVector128(wp);
+        var w1 = AdvSimd.LoadVector128(wp + 4);
+        var w2 = AdvSimd.LoadVector128(wp + 8);
+        var w3 = AdvSimd.LoadVector128(wp + 12);
+        a0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a0, w0, x0, lane);
+        a1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a1, w1, x0, lane);
+        a2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a2, w2, x0, lane);
+        a3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a3, w3, x0, lane);
+        b0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b0, w0, x1, lane);
+        b1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b1, w1, x1, lane);
+        b2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b2, w2, x1, lane);
+        b3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b3, w3, x1, lane);
+        c0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(c0, w0, x2, lane);
+        c1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(c1, w1, x2, lane);
+        c2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(c2, w2, x2, lane);
+        c3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(c3, w3, x2, lane);
+        d0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(d0, w0, x3, lane);
+        d1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(d1, w1, x3, lane);
+        d2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(d2, w2, x3, lane);
+        d3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(d3, w3, x3, lane);
+    }
+
+    static void Block2Neon(float* x, int lda, int k, float* w, float* bias, float* y, int ldy, bool accumulate)
+    {
+        Vector128<float> a0 = default, a1 = default, a2 = default, a3 = default;
+        Vector128<float> b0 = default, b1 = default, b2 = default, b3 = default;
+        float* r0 = x, r1 = x + lda;
+        var wp = w;
+        var kk = 0;
+        for (; kk + 4 <= k; kk += 4)
+        {
+            var x0 = AdvSimd.LoadVector128(r0 + kk);
+            var x1 = AdvSimd.LoadVector128(r1 + kk);
+            Step2(wp, x0, x1, 0, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            Step2(wp + Panel, x0, x1, 1, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            Step2(wp + 2 * Panel, x0, x1, 2, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            Step2(wp + 3 * Panel, x0, x1, 3, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            wp += 4 * Panel;
+        }
+        for (; kk < k; kk++)
+        {
+            Step2(wp, Vector128.CreateScalarUnsafe(r0[kk]), Vector128.CreateScalarUnsafe(r1[kk]), 0, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            wp += Panel;
+        }
+        Store128(y, a0, a1, a2, a3, bias, accumulate);
+        Store128(y + ldy, b0, b1, b2, b3, bias, accumulate);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Step2(float* wp, Vector128<float> x0, Vector128<float> x1, [ConstantExpected(Max = 3)] byte lane,
+        ref Vector128<float> a0, ref Vector128<float> a1, ref Vector128<float> a2, ref Vector128<float> a3,
+        ref Vector128<float> b0, ref Vector128<float> b1, ref Vector128<float> b2, ref Vector128<float> b3)
+    {
+        var w0 = AdvSimd.LoadVector128(wp);
+        var w1 = AdvSimd.LoadVector128(wp + 4);
+        var w2 = AdvSimd.LoadVector128(wp + 8);
+        var w3 = AdvSimd.LoadVector128(wp + 12);
+        a0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a0, w0, x0, lane);
+        a1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a1, w1, x0, lane);
+        a2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a2, w2, x0, lane);
+        a3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a3, w3, x0, lane);
+        b0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b0, w0, x1, lane);
+        b1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b1, w1, x1, lane);
+        b2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b2, w2, x1, lane);
+        b3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b3, w3, x1, lane);
+    }
 #endif
 
     public static void ScoresT(float** q, float* kt, int ldk, int hd, int from, int to, float** scores, int offset)
@@ -501,6 +624,9 @@ internal static unsafe class SpeechKernels
         }
         else if (Path == SpeechPath.Vector128)
         {
+            if (AdvSimd.Arm64.IsSupported && (hd & 3) == 0)
+                for (; j + 8 <= to; j += 8)
+                    Scores8Neon(q0, q1, q2, q3, kt + j, ldk, hd, s0 + j, s1 + j, s2 + j, s3 + j);
             for (; j + 4 <= to; j += 4)
             {
                 Vector128<float> a0 = default, a1 = default, a2 = default, a3 = default;
@@ -537,6 +663,51 @@ internal static unsafe class SpeechKernels
             s3[j] = a3;
         }
     }
+
+#if NEEDLE_SIMD
+    static void Scores8Neon(float* q0, float* q1, float* q2, float* q3, float* col, int ldk, int hd, float* s0, float* s1, float* s2, float* s3)
+    {
+        Vector128<float> a0 = default, a1 = default, a2 = default, a3 = default;
+        Vector128<float> b0 = default, b1 = default, b2 = default, b3 = default;
+        for (var d = 0; d < hd; d += 4)
+        {
+            var x0 = AdvSimd.LoadVector128(q0 + d);
+            var x1 = AdvSimd.LoadVector128(q1 + d);
+            var x2 = AdvSimd.LoadVector128(q2 + d);
+            var x3 = AdvSimd.LoadVector128(q3 + d);
+            var p = col + (nint)d * ldk;
+            ScoreStep(p, x0, x1, x2, x3, 0, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            ScoreStep(p + ldk, x0, x1, x2, x3, 1, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            ScoreStep(p + 2 * ldk, x0, x1, x2, x3, 2, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+            ScoreStep(p + 3 * ldk, x0, x1, x2, x3, 3, ref a0, ref a1, ref a2, ref a3, ref b0, ref b1, ref b2, ref b3);
+        }
+        a0.Store(s0);
+        b0.Store(s0 + 4);
+        a1.Store(s1);
+        b1.Store(s1 + 4);
+        a2.Store(s2);
+        b2.Store(s2 + 4);
+        a3.Store(s3);
+        b3.Store(s3 + 4);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void ScoreStep(float* p, Vector128<float> x0, Vector128<float> x1, Vector128<float> x2, Vector128<float> x3, [ConstantExpected(Max = 3)] byte lane,
+        ref Vector128<float> a0, ref Vector128<float> a1, ref Vector128<float> a2, ref Vector128<float> a3,
+        ref Vector128<float> b0, ref Vector128<float> b1, ref Vector128<float> b2, ref Vector128<float> b3)
+    {
+        var k0 = AdvSimd.LoadVector128(p);
+        var k1 = AdvSimd.LoadVector128(p + 4);
+        a0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a0, k0, x0, lane);
+        b0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b0, k1, x0, lane);
+        a1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a1, k0, x1, lane);
+        b1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b1, k1, x1, lane);
+        a2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a2, k0, x2, lane);
+        b2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b2, k1, x2, lane);
+        a3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a3, k0, x3, lane);
+        b3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b3, k1, x3, lane);
+    }
+#endif
 
     public static float ScaleMax(float* s, int n, float scale)
     {
@@ -768,6 +939,11 @@ internal static unsafe class SpeechKernels
             var dummy = stackalloc float[hd];
             var p1 = o1 != null ? o1 : dummy;
             var ww = w1 != null ? w1 : w0;
+            if (hd == 40 && AdvSimd.Arm64.IsSupported)
+            {
+                Weighted40Neon(w0, ww, rows, count, stride, o0, p1);
+                return;
+            }
             for (var d0 = 0; d0 < hd; d0 += 16)
             {
                 var vecs = Math.Min(16, hd - d0) >> 2;
@@ -831,6 +1007,67 @@ internal static unsafe class SpeechKernels
         WeightedRows(w0, 1f, rows, count, stride, o0, hd);
         if (o1 != null) WeightedRows(w1, 1f, rows, count, stride, o1, hd);
     }
+
+#if NEEDLE_SIMD
+    static void Weighted40Neon(float* w0, float* w1, float* rows, int count, int stride, float* o0, float* o1)
+    {
+        var a0 = AdvSimd.LoadVector128(o0); var a1 = AdvSimd.LoadVector128(o0 + 4); var a2 = AdvSimd.LoadVector128(o0 + 8);
+        var a3 = AdvSimd.LoadVector128(o0 + 12); var a4 = AdvSimd.LoadVector128(o0 + 16); var a5 = AdvSimd.LoadVector128(o0 + 20);
+        var a6 = AdvSimd.LoadVector128(o0 + 24); var a7 = AdvSimd.LoadVector128(o0 + 28); var a8 = AdvSimd.LoadVector128(o0 + 32);
+        var a9 = AdvSimd.LoadVector128(o0 + 36);
+        var b0 = AdvSimd.LoadVector128(o1); var b1 = AdvSimd.LoadVector128(o1 + 4); var b2 = AdvSimd.LoadVector128(o1 + 8);
+        var b3 = AdvSimd.LoadVector128(o1 + 12); var b4 = AdvSimd.LoadVector128(o1 + 16); var b5 = AdvSimd.LoadVector128(o1 + 20);
+        var b6 = AdvSimd.LoadVector128(o1 + 24); var b7 = AdvSimd.LoadVector128(o1 + 28); var b8 = AdvSimd.LoadVector128(o1 + 32);
+        var b9 = AdvSimd.LoadVector128(o1 + 36);
+        var r = rows;
+        var j = 0;
+        for (; j + 4 <= count; j += 4)
+        {
+            var x = AdvSimd.LoadVector128(w0 + j);
+            var y = AdvSimd.LoadVector128(w1 + j);
+            Weighted40Step(r, x, y, 0, ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8, ref a9, ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, ref b8, ref b9);
+            Weighted40Step(r + stride, x, y, 1, ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8, ref a9, ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, ref b8, ref b9);
+            Weighted40Step(r + 2 * stride, x, y, 2, ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8, ref a9, ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, ref b8, ref b9);
+            Weighted40Step(r + 3 * stride, x, y, 3, ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8, ref a9, ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, ref b8, ref b9);
+            r += 4 * stride;
+        }
+        for (; j < count; j++, r += stride)
+            Weighted40Step(r, Vector128.CreateScalarUnsafe(w0[j]), Vector128.CreateScalarUnsafe(w1[j]), 0, ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8, ref a9, ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, ref b8, ref b9);
+        a0.Store(o0); a1.Store(o0 + 4); a2.Store(o0 + 8); a3.Store(o0 + 12); a4.Store(o0 + 16);
+        a5.Store(o0 + 20); a6.Store(o0 + 24); a7.Store(o0 + 28); a8.Store(o0 + 32); a9.Store(o0 + 36);
+        b0.Store(o1); b1.Store(o1 + 4); b2.Store(o1 + 8); b3.Store(o1 + 12); b4.Store(o1 + 16);
+        b5.Store(o1 + 20); b6.Store(o1 + 24); b7.Store(o1 + 28); b8.Store(o1 + 32); b9.Store(o1 + 36);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void Weighted40Step(float* r, Vector128<float> x, Vector128<float> y, [ConstantExpected(Max = 3)] byte lane,
+        ref Vector128<float> a0, ref Vector128<float> a1, ref Vector128<float> a2, ref Vector128<float> a3, ref Vector128<float> a4,
+        ref Vector128<float> a5, ref Vector128<float> a6, ref Vector128<float> a7, ref Vector128<float> a8, ref Vector128<float> a9,
+        ref Vector128<float> b0, ref Vector128<float> b1, ref Vector128<float> b2, ref Vector128<float> b3, ref Vector128<float> b4,
+        ref Vector128<float> b5, ref Vector128<float> b6, ref Vector128<float> b7, ref Vector128<float> b8, ref Vector128<float> b9)
+    {
+        var v = AdvSimd.LoadVector128(r);
+        a0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a0, v, x, lane); b0 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b0, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 4);
+        a1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a1, v, x, lane); b1 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b1, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 8);
+        a2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a2, v, x, lane); b2 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b2, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 12);
+        a3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a3, v, x, lane); b3 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b3, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 16);
+        a4 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a4, v, x, lane); b4 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b4, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 20);
+        a5 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a5, v, x, lane); b5 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b5, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 24);
+        a6 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a6, v, x, lane); b6 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b6, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 28);
+        a7 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a7, v, x, lane); b7 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b7, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 32);
+        a8 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a8, v, x, lane); b8 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b8, v, y, lane);
+        v = AdvSimd.LoadVector128(r + 36);
+        a9 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(a9, v, x, lane); b9 = AdvSimd.Arm64.FusedMultiplyAddBySelectedScalar(b9, v, y, lane);
+    }
+#endif
 
     public static float Dot(float* a, float* b, int n)
     {
