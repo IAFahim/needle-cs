@@ -63,7 +63,7 @@ namespace Needle.BurstKernels
                     "a precompiled DLL entry cannot be compiled.");
             KernelTable table = Kernels.Active;
             table.MatMulRows = (nint)compiled.Value;
-            Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+gemvx86" : "burst-gemvx86");
+            BurstKernelLifecycle.Publish(table, Kernels.IsInstalled ? Kernels.Provider + "+gemvx86" : "burst-gemvx86");
         }
 
         [BurstCompile(CompileSynchronously = true, FloatMode = FloatMode.Strict)]

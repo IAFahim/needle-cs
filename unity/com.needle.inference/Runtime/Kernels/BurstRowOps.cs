@@ -1366,7 +1366,7 @@ namespace Needle.BurstKernels
             if (table.FakeA8 == 0) { table.FakeA8 = Compile<FakeA8Fn>(InvokeFakeA8, "FakeA8"); changed = true; }
             if (table.Sinkhorn4x4 == 0) { table.Sinkhorn4x4 = Compile<Sinkhorn4x4Fn>(InvokeSinkhorn4x4, "Sinkhorn4x4"); changed = true; }
             if (changed)
-                Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+rowops" : "burst-rowops");
+                BurstKernelLifecycle.Publish(table, Kernels.IsInstalled ? Kernels.Provider + "+rowops" : "burst-rowops");
         }
 
         static nint Compile<T>(T entry, string name) where T : Delegate

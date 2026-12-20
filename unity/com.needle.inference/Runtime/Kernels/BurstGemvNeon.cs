@@ -84,7 +84,7 @@ namespace Needle.BurstKernels
                     "a precompiled DLL entry cannot be compiled.");
             KernelTable table = Kernels.Active;
             table.MatMulRows = (nint)compiled.Value;
-            Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+burst" : "burst");
+            BurstKernelLifecycle.Publish(table, Kernels.IsInstalled ? Kernels.Provider + "+burst" : "burst");
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]

@@ -200,7 +200,7 @@ namespace Needle.BurstKernels
                 changed = true;
             }
             if (changed)
-                Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+burst-misc" : "burst-misc");
+                BurstKernelLifecycle.Publish(table, Kernels.IsInstalled ? Kernels.Provider + "+burst-misc" : "burst-misc");
         }
     }
 }

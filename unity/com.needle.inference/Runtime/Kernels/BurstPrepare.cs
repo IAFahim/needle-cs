@@ -555,8 +555,7 @@ namespace Needle.BurstKernels
                     nearest = (nint)nearestQuantized.Value;
                 }
             }
-            Kernels.Install(table, Kernels.IsInstalled ? Kernels.Provider + "+burst-prepare" : "burst-prepare");
-            if (nearest != 0) Kernels.QuantizeInt8Nearest = nearest;
+            BurstKernelLifecycle.Publish(table, Kernels.IsInstalled ? Kernels.Provider + "+burst-prepare" : "burst-prepare", nearest);
         }
 
         public static double MeasurePrepareCallOverheadNs(int tokens = 2, int cols = 256, int calls = 20000)

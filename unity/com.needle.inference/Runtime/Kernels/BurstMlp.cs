@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Unity.Burst;
+using Unity.Scripting.LifecycleManagement;
 using Unity.Burst.Intrinsics;
 using UnityEngine;
 
@@ -1080,11 +1081,12 @@ namespace Needle.BurstKernels
         }
     }
 
-    public static unsafe class BurstMlpInstaller
+    public static unsafe partial class BurstMlpInstaller
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void HadamardMlpFn(BurstMlpBatch* b, float* residual, float* scratch);
 
+        [AutoStaticsCleanup]
         static bool installAttempted;
 
         public static bool IsInstalled => Needle.Kernels.Active.HadamardMlp != 0;
@@ -1110,7 +1112,7 @@ namespace Needle.BurstKernels
                     "a precompiled DLL entry cannot be compiled.");
             KernelTable table = Needle.Kernels.Active;
             table.HadamardMlp = (nint)compiled.Value;
-            Needle.Kernels.Install(table, Needle.Kernels.IsInstalled ? Needle.Kernels.Provider + "+burst-mlp" : "burst-mlp");
+            BurstKernelLifecycle.Publish(table, Needle.Kernels.IsInstalled ? Needle.Kernels.Provider + "+burst-mlp" : "burst-mlp");
             installAttempted = true;
         }
 
