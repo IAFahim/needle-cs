@@ -147,6 +147,46 @@ public sealed unsafe class AttentionTileTests
             Check(queries, queryScales, heads, keys, keyScales, values, valueScales, kvHeads, kv, first, count, capture, expectedOutput, expectedProbabilities, actualScores, actualOutput, actualProbabilities, 2);
     }
 
+#if NEEDLE_SIMD
+    [Fact]
+    public void SixHeadAvx2ScoresMatchSignedDotsAndKeepGuard()
+    {
+        if (!System.Runtime.Intrinsics.X86.Avx2.IsSupported) return;
+
+        const int heads = 6, dimensions = 48, lanes = 8, stride = 56, first = 1, count = 5, padded = 8;
+        const float guard = -1234f;
+        var queries = stackalloc sbyte[heads * dimensions];
+        var keys = stackalloc sbyte[(first + count) * stride];
+        var queryScales = stackalloc float[heads];
+        var keyScales = stackalloc float[(first + count) * 2];
+        var scores = stackalloc float[(padded + 1) * lanes];
+        for (var i = 0; i < heads * dimensions; i++) queries[i] = (sbyte)((i * 73 & 255) - 128);
+        for (var i = 0; i < (first + count) * stride; i++) keys[i] = (sbyte)((i * 151 + 131 & 255) - 128);
+        for (var h = 0; h < heads; h++) queryScales[h] = (h + 1) * 0.125f;
+        for (var p = 0; p < first + count; p++) keyScales[p * 2] = (p + 1) * 0.0009765625f;
+        new Span<float>(scores, (padded + 1) * lanes).Fill(guard);
+
+        Attention.ScoresAvx2(new AttentionTile
+        {
+            Queries = queries, QueryScales = queryScales, Heads = heads, Keys = keys, KeyScales = keyScales,
+            KeyStride = stride, ScaleStride = 2, First = first, Count = count, Scores = scores
+        });
+
+        for (var p = 0; p < padded; p++)
+        {
+            var row = first + Math.Min(p, count - 1);
+            for (var h = 0; h < heads; h++)
+            {
+                var dot = 0;
+                for (var j = 0; j < dimensions; j++) dot += queries[h * dimensions + j] * keys[row * stride + j];
+                Assert.Equal(dot * keyScales[row * 2] * (queryScales[h] * 0.14433756729740643f), scores[p * lanes + h]);
+            }
+            for (var h = heads; h < lanes; h++) Assert.Equal(0f, scores[p * lanes + h]);
+        }
+        for (var h = 0; h < lanes; h++) Assert.Equal(guard, scores[padded * lanes + h]);
+    }
+#endif
+
     [AvxVnniTheory]
     [InlineData(2, 6, 0, 45, true, false)]
     [InlineData(2, 6, 13, 32, false, true)]
