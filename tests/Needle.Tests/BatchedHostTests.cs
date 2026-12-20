@@ -118,31 +118,21 @@ public sealed class BatchedHostTests
     public void BatchedBurstsPublishInOrderAndBeatLegacySingles()
     {
         const int threads = 4;
+        const int rounds = 5;
         var queries = Array.ConvertAll(BenchPrompts.Game, query => query == "give Lyra 3 potions" ? "move to 300, 80" : query);
-        double batchedMs, legacyMs;
+        var batchedMs = new double[rounds];
+        var legacyMs = new double[rounds];
         using (var batched = new NeedleHost())
         {
             var channel = batched.Start(Options(threads, maxBatch: 16));
-            if (LatencyGate.Enabled) ReceiveAll(channel, SubmitAll(channel, queries));
-            var start = Stopwatch.GetTimestamp();
-            var tickets = SubmitAll(channel, queries);
-            var spin = new SpinWait();
-            var deadline = Environment.TickCount64 + 120_000;
-            for (var i = 0; i < tickets.Length; i++)
+            if (!LatencyGate.Enabled)
             {
-                ChannelReply reply;
-                while (!channel.TryReceive(out reply))
-                {
-                    if (Environment.TickCount64 > deadline) throw new TimeoutException("burst replies stalled");
-                    spin.SpinOnce();
-                }
-                Assert.Equal(tickets[i], reply.Ticket);
-                Assert.True(reply.Reply.Status is ReplyStatus.Called or ReplyStatus.Responded,
-                    $"burst reply {i} should serve real work, got {reply.Reply.Status}");
+                TimeOrderedBurst(channel, queries, false);
+                return;
             }
-            batchedMs = LatencyGate.Elapsed(start, LatencyGate.InjectSlowdown) * 1000.0 / Stopwatch.Frequency;
+            ReceiveAll(channel, SubmitAll(channel, queries));
+            for (var round = 0; round < rounds; round++) batchedMs[round] = TimeOrderedBurst(channel, queries, LatencyGate.InjectSlowdown);
         }
-        if (!LatencyGate.Enabled) return;
         using (var legacy = new NeedleHost())
         {
             var channel = legacy.Start(new HostOptions
@@ -154,13 +144,46 @@ public sealed class BatchedHostTests
                 MaxBatchSize = 1,
             });
             ReceiveAll(channel, SubmitAll(channel, queries));
-            var sw = Stopwatch.StartNew();
-            ReceiveAll(channel, SubmitAll(channel, queries));
-            sw.Stop();
-            legacyMs = sw.Elapsed.TotalMilliseconds;
+            for (var round = 0; round < rounds; round++)
+            {
+                var sw = Stopwatch.StartNew();
+                ReceiveAll(channel, SubmitAll(channel, queries));
+                sw.Stop();
+                legacyMs[round] = sw.Elapsed.TotalMilliseconds;
+            }
         }
-        output.WriteLine($"burst-10 batched {batchedMs:0} ms vs legacy singles {legacyMs:0} ms (x{legacyMs / batchedMs:0.0})");
-        Assert.True(batchedMs < legacyMs, $"batched ({batchedMs:0} ms) should beat legacy singles ({legacyMs:0} ms)");
+        var batchedMedian = Median(batchedMs);
+        var legacyMedian = Median(legacyMs);
+        output.WriteLine($"burst-10 batched median {batchedMedian:0} ms [{string.Join(", ", Array.ConvertAll(batchedMs, ms => ms.ToString("0")))}] vs legacy singles median {legacyMedian:0} ms [{string.Join(", ", Array.ConvertAll(legacyMs, ms => ms.ToString("0")))}] (x{legacyMedian / batchedMedian:0.0})");
+        Assert.True(batchedMedian < legacyMedian, $"batched median of {rounds} bursts ({batchedMedian:0} ms) should beat legacy singles ({legacyMedian:0} ms)");
+    }
+
+    static double TimeOrderedBurst(NeedleChannel channel, string[] queries, bool injectSlowdown)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var tickets = SubmitAll(channel, queries);
+        var spin = new SpinWait();
+        var deadline = Environment.TickCount64 + 120_000;
+        for (var i = 0; i < tickets.Length; i++)
+        {
+            ChannelReply reply;
+            while (!channel.TryReceive(out reply))
+            {
+                if (Environment.TickCount64 > deadline) throw new TimeoutException("burst replies stalled");
+                spin.SpinOnce();
+            }
+            Assert.Equal(tickets[i], reply.Ticket);
+            Assert.True(reply.Reply.Status is ReplyStatus.Called or ReplyStatus.Responded,
+                $"burst reply {i} should serve real work, got {reply.Reply.Status}");
+        }
+        return LatencyGate.Elapsed(start, injectSlowdown) * 1000.0 / Stopwatch.Frequency;
+    }
+
+    static double Median(double[] samples)
+    {
+        var sorted = (double[])samples.Clone();
+        Array.Sort(sorted);
+        return sorted[sorted.Length / 2];
     }
 
     [PotionRequestFact]

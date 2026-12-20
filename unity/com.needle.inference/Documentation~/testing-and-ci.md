@@ -55,6 +55,9 @@ ping-pong must stay below 1.5× the local channel. A single request with batchin
 take less than 1.5× the submit-to-receive time of the single host, using four inference threads
 and a batch limit of 16. The margin lets the gate catch a doubling when the healthy batched path
 is slightly faster than the single host. The host test also reports the inference time from each reply.
+A burst of ten game queries through the batched host must beat the same burst sent as legacy
+singles. Each host runs one warm-up burst and five timed bursts, and the test compares the medians,
+so one burst slowed by another job on the machine does not decide the result.
 The SquadCommander sample enforces its 1 ms p99 budget in the self-hosted job and checks for zero
 game-thread allocations in both jobs.
 `NEEDLE_LATENCY_INJECT_2X=1 tools/unity-ci.sh latency` doubles the measured candidate time in
