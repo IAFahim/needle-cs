@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using Unity.Burst;
+using Unity.Scripting.LifecycleManagement;
 using UnityEngine;
 
 namespace Needle.BurstKernels
@@ -25,7 +26,7 @@ namespace Needle.BurstKernels
     }
 
     [BurstCompile]
-    public static unsafe class BurstAttention
+    public static unsafe partial class BurstAttention
     {
         const int QkDim = 48;
         const int VDim = 64;
@@ -43,10 +44,13 @@ namespace Needle.BurstKernels
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void MergeFn(float* partials, int count, int heads, float* output);
 
+        [AutoStaticsCleanup]
         static FunctionPointer<TileFn> compiledTile;
-        static bool tileReady;
+
+        [AutoStaticsCleanup]
         static FunctionPointer<MergeFn> compiledMerge;
-        static bool mergeReady;
+
+        [AutoStaticsCleanup]
         static bool installAttempted;
 
         public static bool IsInstalled => Kernels.Active.AttentionTile != 0 && Kernels.Active.MergePartials != 0;
@@ -79,33 +83,31 @@ namespace Needle.BurstKernels
             if (!claimed)
                 return false;
             var current = Kernels.Provider;
-            Kernels.Install(table, string.IsNullOrEmpty(current) ? provider
+            BurstKernelLifecycle.Publish(table, string.IsNullOrEmpty(current) ? provider
                 : (current.Contains("burst") ? current : current + "+" + provider));
             return true;
         }
 
         static void EnsureTileCompiled()
         {
-            if (tileReady)
+            if (compiledTile.IsCreated)
                 return;
             compiledTile = BurstCompiler.CompileFunctionPointer<TileFn>(Tile);
             if (!compiledTile.IsCreated)
                 throw new InvalidOperationException(
                     "N36: Burst refused to compile BurstAttention.Tile. " +
                     "The kernel must live in package source (H6).");
-            tileReady = true;
         }
 
         static void EnsureMergeCompiled()
         {
-            if (mergeReady)
+            if (compiledMerge.IsCreated)
                 return;
             compiledMerge = BurstCompiler.CompileFunctionPointer<MergeFn>(Merge);
             if (!compiledMerge.IsCreated)
                 throw new InvalidOperationException(
                     "N36: Burst refused to compile BurstAttention.Merge. " +
                     "The kernel must live in package source (H6).");
-            mergeReady = true;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]

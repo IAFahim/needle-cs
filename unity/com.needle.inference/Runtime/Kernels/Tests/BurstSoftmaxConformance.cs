@@ -9,6 +9,101 @@ using UnityEngine.Assemblies;
 
 namespace Needle.BurstKernels.Tests
 {
+    public sealed class BurstKernelLifecycleTests
+    {
+        [TestCase("host")]
+        [TestCase("net10-unmanaged")]
+        public void RemovingBurstSlotsRestoresTheOriginalProviderAndKernels(string provider)
+        {
+            using var saved = new SavedKernels();
+            Kernels.Reset();
+            Kernels.Install(new KernelTable { Dot = 101, QuantizeInt8 = 102 }, provider);
+            Metadata("QuantizeInt8Nearest").SetValue(null, (nint)103);
+            if (provider == "net10-unmanaged")
+            {
+                Metadata("SidecarDecodeTeam").SetValue(null, (nint)104);
+                Metadata("SidecarPrefillTeam").SetValue(null, (nint)105);
+            }
+
+            var registration = new BurstKernelRegistration();
+            var table = Kernels.Active;
+            table.AttentionTile = 201;
+            table.MergePartials = 202;
+            registration.Publish(table, provider + "+burst");
+            table.RmsFakeA8 = 203;
+            registration.Publish(table, provider + "+burst+rowops");
+
+            registration.Reset();
+            registration.Reset();
+
+            Assert.AreEqual(provider, Kernels.Provider);
+            Assert.AreEqual((nint)101, Kernels.Active.Dot);
+            Assert.AreEqual((nint)102, Kernels.Active.QuantizeInt8);
+            Assert.AreEqual((nint)103, Metadata("QuantizeInt8Nearest").GetValue(null));
+            Assert.AreEqual((nint)0, Kernels.Active.AttentionTile);
+            Assert.AreEqual((nint)0, Kernels.Active.MergePartials);
+            Assert.AreEqual((nint)0, Kernels.Active.RmsFakeA8);
+            if (provider == "net10-unmanaged")
+            {
+                Assert.AreEqual((nint)104, Metadata("SidecarDecodeTeam").GetValue(null));
+                Assert.AreEqual((nint)105, Metadata("SidecarPrefillTeam").GetValue(null));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CleanupKeepsReplacementPointersAndClearsOnlyTheRemainingBurstSlots(bool addMoreBurstSlots)
+        {
+            using var saved = new SavedKernels();
+            Kernels.Reset();
+            Kernels.Install(new KernelTable { Dot = 101 }, "host");
+            var registration = new BurstKernelRegistration();
+            var table = Kernels.Active;
+            table.AttentionTile = 201;
+            table.MergePartials = 202;
+            table.QuantizeInt8 = 203;
+            registration.Publish(table, "host+burst", nearest: 204);
+            table.AttentionTile = 301;
+            Kernels.Install(table, "replacement");
+            if (addMoreBurstSlots)
+            {
+                table.BestProbability = 205;
+                registration.Publish(table, "replacement+burst-misc");
+            }
+
+            registration.Reset();
+
+            Assert.AreEqual("replacement", Kernels.Provider);
+            Assert.AreEqual((nint)101, Kernels.Active.Dot);
+            Assert.AreEqual((nint)301, Kernels.Active.AttentionTile);
+            Assert.AreEqual((nint)0, Kernels.Active.MergePartials);
+            Assert.AreEqual((nint)0, Kernels.Active.QuantizeInt8);
+            Assert.AreEqual((nint)0, Kernels.Active.BestProbability);
+            Assert.AreEqual((nint)0, Metadata("QuantizeInt8Nearest").GetValue(null));
+        }
+
+        static FieldInfo Metadata(string name) => typeof(Kernels).GetField(name, BindingFlags.Static | BindingFlags.NonPublic);
+
+        sealed class SavedKernels : IDisposable
+        {
+            readonly KernelTable table = Kernels.Active;
+            readonly string provider = Kernels.Provider;
+            readonly object nearest = Metadata("QuantizeInt8Nearest").GetValue(null);
+            readonly object decodeTeam = Metadata("SidecarDecodeTeam").GetValue(null);
+            readonly object prefillTeam = Metadata("SidecarPrefillTeam").GetValue(null);
+
+            public void Dispose()
+            {
+                Kernels.Reset();
+                if (provider == null) Kernels.Active = table;
+                else Kernels.Install(table, provider);
+                Metadata("QuantizeInt8Nearest").SetValue(null, nearest);
+                Metadata("SidecarDecodeTeam").SetValue(null, decodeTeam);
+                Metadata("SidecarPrefillTeam").SetValue(null, prefillTeam);
+            }
+        }
+    }
+
     public sealed unsafe class BurstPrepareConformance
     {
         [Test]

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Needle.EditorTools;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -109,6 +111,96 @@ namespace Needle.Unity.Tests
             Assert.IsFalse(options.Stateless);
             Assert.AreEqual(AgentOptions.NoReasoning, options.ReasoningBudget);
             Assert.Less(options.RefuseBelow, 0f, "0 in the Inspector means never refuse");
+        }
+    }
+
+    public sealed class AgentBindingPlanTests
+    {
+        [Test]
+        public void AddingMissingBindingsKeepsExistingEventsAndCustomKinds()
+        {
+            var move = new NeedleToolDefinition { Name = "move_to" };
+            move.Parameters.Add(new NeedleToolParameter { Name = "speed", Type = NeedleParameterType.Integer });
+            move.Parameters.Add(new NeedleToolParameter { Name = "destination" });
+            var wait = new NeedleToolDefinition { Name = "wait" };
+            wait.Parameters.Add(new NeedleToolParameter { Name = "seconds", Type = NeedleParameterType.Number });
+            var definitions = new[] { move, wait };
+            var oldTool = new NeedleToolBinding { Tool = "move_to" };
+            var oldName = new NeedleArgumentBinding { Parameter = "target" };
+            var custom = new NeedleArgumentBinding { Parameter = "speed", Kind = NeedleArgumentKind.Number };
+            oldTool.Arguments.Add(oldName);
+            oldTool.Arguments.Add(custom);
+            var toolEvent = oldTool.Called;
+            var argumentEvent = oldName.Text;
+            int calls = 0;
+            string target = null;
+            toolEvent.AddListener(() => calls++);
+            argumentEvent.AddListener(value => target = value);
+            var bindings = new List<NeedleToolBinding> { oldTool };
+
+            var plan = NeedleBindingPlan.Compare(definitions, bindings);
+            Assert.IsTrue(plan.HasAdditions);
+            Assert.That(plan.Warnings, Has.Some.Contains("binding 'target'"));
+            Assert.That(plan.Warnings, Has.Some.Contains("declares WholeNumber"));
+            Assert.AreEqual(1, bindings.Count);
+            Assert.AreEqual(2, oldTool.Arguments.Count);
+
+            plan.AddTo(bindings);
+
+            Assert.AreEqual(2, bindings.Count);
+            Assert.AreSame(oldTool, bindings[0]);
+            Assert.AreSame(oldName, bindings[0].Arguments[0]);
+            Assert.AreSame(custom, bindings[0].Arguments[1]);
+            Assert.AreEqual(NeedleArgumentKind.Number, custom.Kind);
+            Assert.AreSame(toolEvent, bindings[0].Called);
+            Assert.AreSame(argumentEvent, oldName.Text);
+            bindings[0].Called.Invoke();
+            oldName.Text.Invoke("tower");
+            Assert.AreEqual(1, calls);
+            Assert.AreEqual("tower", target);
+            Assert.AreEqual("destination", bindings[0].Arguments[2].Parameter);
+            Assert.AreEqual("wait", bindings[1].Tool);
+            Assert.AreEqual("seconds", bindings[1].Arguments[0].Parameter);
+            Assert.AreEqual(NeedleArgumentKind.Number, bindings[1].Arguments[0].Kind);
+            Assert.IsFalse(NeedleBindingPlan.Compare(definitions, bindings).HasAdditions);
+        }
+
+        [Test]
+        public void AmbiguousToolAndArgumentNamesAreReportedAndKept()
+        {
+            var move = new NeedleToolDefinition { Name = "move_to" };
+            move.Parameters.Add(new NeedleToolParameter { Name = "destination" });
+            var wait = new NeedleToolDefinition { Name = "wait" };
+            wait.Parameters.Add(new NeedleToolParameter { Name = "seconds", Type = NeedleParameterType.Number });
+            wait.Parameters.Add(new NeedleToolParameter { Name = "pause", Type = NeedleParameterType.Flag });
+            wait.Parameters.Add(new NeedleToolParameter { Name = "pause", Type = NeedleParameterType.Number });
+            wait.Parameters.Add(new NeedleToolParameter { Name = "silent", Type = NeedleParameterType.Flag });
+            var first = new NeedleToolBinding { Tool = "move_to" };
+            var second = new NeedleToolBinding { Tool = "move_to" };
+            var removed = new NeedleToolBinding { Tool = "old_tool" };
+            var single = new NeedleToolBinding { Tool = "wait" };
+            var secondsA = new NeedleArgumentBinding { Parameter = "seconds", Kind = NeedleArgumentKind.Number };
+            var secondsB = new NeedleArgumentBinding { Parameter = "seconds", Kind = NeedleArgumentKind.Text };
+            single.Arguments.Add(secondsA);
+            single.Arguments.Add(secondsB);
+            var bindings = new List<NeedleToolBinding> { first, second, removed, single };
+
+            var plan = NeedleBindingPlan.Compare(new[] { move, wait }, bindings);
+            Assert.That(plan.Warnings, Has.Some.Contains("one binding uses tool 'move_to'"));
+            Assert.That(plan.Warnings, Has.Some.Contains("Binding 'old_tool' has no matching tool"));
+            Assert.That(plan.Warnings, Has.Some.Contains("parameter 'pause' more than once"));
+            Assert.That(plan.Warnings, Has.Some.Contains("one argument binding on 'wait' uses parameter 'seconds'"));
+            plan.AddTo(bindings);
+
+            Assert.AreEqual(4, bindings.Count);
+            Assert.AreSame(removed, bindings[2]);
+            Assert.IsEmpty(first.Arguments);
+            Assert.IsEmpty(second.Arguments);
+            Assert.AreEqual(3, single.Arguments.Count);
+            Assert.AreSame(secondsA, single.Arguments[0]);
+            Assert.AreSame(secondsB, single.Arguments[1]);
+            Assert.AreEqual("silent", single.Arguments[2].Parameter);
+            Assert.AreEqual(NeedleArgumentKind.Flag, single.Arguments[2].Kind);
         }
     }
 }

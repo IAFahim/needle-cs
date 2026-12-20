@@ -1,14 +1,16 @@
 using System.Threading;
 using Unity.Profiling;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Needle
 {
-    public static unsafe class NeedleProfiler
+    public static unsafe partial class NeedleProfiler
     {
         public static readonly ProfilerMarker Submit = new ProfilerMarker(ProfilerCategory.Scripts, "Needle.Channel.Submit");
         public static readonly ProfilerMarker Receive = new ProfilerMarker(ProfilerCategory.Scripts, "Needle.Channel.Receive");
         public static readonly ProfilerMarker SystemUpdate = new ProfilerMarker(ProfilerCategory.Scripts, "Needle.System");
 
+        [AutoStaticsCleanup]
         static System.IntPtr attached;
         static readonly ProfilerCounterValue<long> queueDepth = new ProfilerCounterValue<long>("Needle Queue Depth");
         static readonly ProfilerCounterValue<long> requestsCompleted = new ProfilerCounterValue<long>("Needle Requests Completed");

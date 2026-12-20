@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
+
+[assembly: InternalsVisibleTo("Needle.Unity.Tests")]
 
 namespace Needle.EditorTools
 {
@@ -56,59 +59,109 @@ namespace Needle.EditorTools
 
         static void DrawBindings(NeedleAgentComponent component, NeedleToolSet tools)
         {
-            IReadOnlyList<NeedleToolDefinition> definitions;
             var problems = tools.Validate();
             if (problems.Count > 0)
             {
                 EditorGUILayout.HelpBox($"Fix Tool Set '{tools.name}'. {problems[0]}", MessageType.Warning);
                 return;
             }
-            definitions = tools.GetDefinitions();
-
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            var alreadyBound = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var definition in definitions) names.Add(definition.Name);
-            foreach (var binding in component.Tools)
-            {
-                if (binding == null || !names.Contains(binding.Tool))
-                    EditorGUILayout.HelpBox($"Binding '{binding?.Tool}' has no matching tool.", MessageType.Warning);
-                else if (!alreadyBound.Add(binding.Tool))
-                    EditorGUILayout.HelpBox($"Only the first binding for '{binding.Tool}' runs.", MessageType.Warning);
-            }
-
-            var missing = new List<NeedleToolDefinition>();
-            foreach (var definition in definitions)
-                if (!alreadyBound.Contains(definition.Name)) missing.Add(definition);
-            if (missing.Count == 0) return;
+            var plan = NeedleBindingPlan.Compare(tools.GetDefinitions(), component.Tools);
+            foreach (var warning in plan.Warnings)
+                EditorGUILayout.HelpBox(warning, MessageType.Warning);
+            if (!plan.HasAdditions) return;
 
             using (new EditorGUI.DisabledScope(Application.isPlaying || EditorUtility.IsPersistent(component)))
             {
-                if (!GUILayout.Button("Add Missing Tool Bindings")) return;
+                if (!GUILayout.Button("Add Missing Tool and Argument Bindings")) return;
 
-                Undo.RecordObject(component, "Add Needle tool bindings");
-                foreach (var definition in missing)
-                {
-                    var binding = new NeedleToolBinding { Tool = definition.Name };
-                    foreach (var parameter in definition.Parameters)
-                    {
-                        binding.Arguments.Add(new NeedleArgumentBinding
-                        {
-                            Parameter = parameter.Name,
-                            Kind = parameter.Type switch
-                            {
-                                NeedleParameterType.Integer => NeedleArgumentKind.WholeNumber,
-                                NeedleParameterType.Number => NeedleArgumentKind.Number,
-                                NeedleParameterType.Flag => NeedleArgumentKind.Flag,
-                                _ => NeedleArgumentKind.Text
-                            }
-                        });
-                    }
-                    component.Tools.Add(binding);
-                }
+                Undo.RecordObject(component, "Add Needle tool and argument bindings");
+                plan.AddTo(component.Tools);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(component);
                 EditorUtility.SetDirty(component);
             }
         }
+    }
+
+    internal sealed class NeedleBindingPlan
+    {
+        readonly List<(string Name, NeedleToolBinding Binding, List<NeedleToolParameter> Parameters)> additions =
+            new List<(string, NeedleToolBinding, List<NeedleToolParameter>)>();
+
+        internal List<string> Warnings { get; } = new List<string>();
+        internal bool HasAdditions => additions.Count != 0;
+
+        internal static NeedleBindingPlan Compare(IReadOnlyList<NeedleToolDefinition> definitions, IReadOnlyList<NeedleToolBinding> bindings)
+        {
+            var plan = new NeedleBindingPlan();
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var byName = new Dictionary<string, NeedleToolBinding>(StringComparer.Ordinal);
+            var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var definition in definitions) names.Add(definition.Name);
+            foreach (var binding in bindings)
+            {
+                if (binding == null || !names.Contains(binding.Tool))
+                    plan.Warnings.Add($"Binding '{binding?.Tool}' has no matching tool. Review its name or remove it manually.");
+                else if (!byName.TryAdd(binding.Tool, binding) && ambiguous.Add(binding.Tool))
+                    plan.Warnings.Add($"More than one binding uses tool '{binding.Tool}'. Only the first runs. Resolve the duplicate before adding arguments.");
+            }
+
+            foreach (var definition in definitions)
+            {
+                if (ambiguous.Contains(definition.Name)) continue;
+                byName.TryGetValue(definition.Name, out var binding);
+                plan.CompareArguments(definition, binding);
+            }
+            return plan;
+        }
+
+        void CompareArguments(NeedleToolDefinition definition, NeedleToolBinding binding)
+        {
+            var declared = new Dictionary<string, NeedleToolParameter>(StringComparer.Ordinal);
+            var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var parameter in definition.Parameters)
+                if (!declared.TryAdd(parameter.Name, parameter) && ambiguous.Add(parameter.Name))
+                    Warnings.Add($"Tool '{definition.Name}' declares parameter '{parameter.Name}' more than once. Fix the Tool Set to bind it.");
+
+            var bound = new HashSet<string>(StringComparer.Ordinal);
+            if (binding != null)
+            {
+                foreach (var argument in binding.Arguments)
+                {
+                    if (argument == null || string.IsNullOrEmpty(argument.Parameter) || !declared.TryGetValue(argument.Parameter, out var parameter))
+                        Warnings.Add($"Argument binding '{argument?.Parameter}' on '{definition.Name}' has no matching parameter. Review its name or remove it manually.");
+                    else if (!bound.Add(argument.Parameter))
+                        Warnings.Add($"More than one argument binding on '{definition.Name}' uses parameter '{argument.Parameter}'. Review which listeners should run.");
+                    else if (!ambiguous.Contains(argument.Parameter) && argument.Kind != KindOf(parameter.Type))
+                        Warnings.Add($"Argument binding '{argument.Parameter}' on '{definition.Name}' uses {argument.Kind}. The Tool Set declares {KindOf(parameter.Type)}.");
+                }
+            }
+
+            var missing = new List<NeedleToolParameter>();
+            foreach (var parameter in definition.Parameters)
+                if (!ambiguous.Contains(parameter.Name) && !bound.Contains(parameter.Name)) missing.Add(parameter);
+            if (binding == null || missing.Count != 0)
+                additions.Add((definition.Name, binding, missing));
+        }
+
+        internal void AddTo(List<NeedleToolBinding> bindings)
+        {
+            foreach (var addition in additions)
+            {
+                var binding = addition.Binding ?? new NeedleToolBinding { Tool = addition.Name };
+                foreach (var parameter in addition.Parameters)
+                    binding.Arguments.Add(new NeedleArgumentBinding { Parameter = parameter.Name, Kind = KindOf(parameter.Type) });
+                if (addition.Binding == null)
+                    bindings.Add(binding);
+            }
+        }
+
+        static NeedleArgumentKind KindOf(NeedleParameterType type) => type switch
+        {
+            NeedleParameterType.Integer => NeedleArgumentKind.WholeNumber,
+            NeedleParameterType.Number => NeedleArgumentKind.Number,
+            NeedleParameterType.Flag => NeedleArgumentKind.Flag,
+            _ => NeedleArgumentKind.Text
+        };
     }
 
     [CustomPropertyDrawer(typeof(NeedleArgumentBinding))]

@@ -2,12 +2,13 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Unity.Burst;
+using Unity.Scripting.LifecycleManagement;
 using Unity.Burst.Intrinsics;
 
 namespace Needle.BurstKernels
 {
     [BurstCompile]
-    public static unsafe class BurstLayer
+    public static unsafe partial class BurstLayer
     {
         const int Lanes = 4;
         const int ConvTaps = 3;
@@ -216,8 +217,10 @@ namespace Needle.BurstKernels
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate int LaneFn();
 
+        [AutoStaticsCleanup]
         public static nint Function;
 
+        [AutoStaticsCleanup]
         static nint laneFp;
 
         public static bool IsInstalled => Function != 0;
@@ -232,12 +235,12 @@ namespace Needle.BurstKernels
                     "N40: Burst refused to compile BurstLayer.Invoke. " +
                     "The kernel must live in package source (H6); " +
                     "a precompiled DLL entry cannot be compiled.");
-            Function = (nint)compiled.Value;
             FunctionPointer<LaneFn> lane =
                 BurstCompiler.CompileFunctionPointer<LaneFn>(Lane);
             if (!lane.IsCreated)
                 throw new InvalidOperationException("N40: Burst refused to compile BurstLayer.Lane.");
             laneFp = (nint)lane.Value;
+            Function = (nint)compiled.Value;
         }
 
         public static int CompiledLane()

@@ -3,6 +3,7 @@
     "rootNamespace": "Needle.Unity.Tests",
     "references": [
         "Needle.Unity",
+        "Needle.Unity.Agents.Editor",
         "Needle.Kernels.Burst",
         "Unity.Burst",
         "Unity.Collections",
