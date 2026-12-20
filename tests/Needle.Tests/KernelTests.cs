@@ -847,6 +847,7 @@ public sealed unsafe class HadamardMlpTests : IDisposable
         public TeamBarrier* Barrier;
         public int PrivateStride;
         public int Members;
+        public int ShareConditioning;
     }
 
     static void RunTeamMlp(void* context, int member)
@@ -857,14 +858,18 @@ public sealed unsafe class HadamardMlpTests : IDisposable
         Buffer.MemoryCopy(job->Residual, residual, dim * 4, dim * 4);
         var scratch = residual + ((dim + 15) & ~15);
         var tiles = job->Tiles + member * Math.Max(128, 4 * job->Batch->Cols);
-        HadamardMlp.ApplyTeam(job->Batch, residual, job->Output, scratch, job->Back, tiles, job->Barrier, member, job->Members);
+        var shared = job->ShareConditioning != 0 ? job->Private + ((dim + 15) & ~15) : null;
+        HadamardMlp.ApplyTeam(job->Batch, residual, job->Output, scratch, job->Back, tiles, job->Barrier, member, job->Members, shared);
     }
 
     [Theory]
-    [InlineData(768, 32, 32)]
-    [InlineData(640, 32, 32)]
-    [InlineData(96, 8, 16)]
-    public void TeamSplitIsBitIdenticalToApply(int dim, int rows, int cols)
+    [InlineData(768, 32, 32, false)]
+    [InlineData(640, 32, 32, false)]
+    [InlineData(96, 8, 16, false)]
+    [InlineData(768, 32, 32, true)]
+    [InlineData(640, 32, 32, true)]
+    [InlineData(96, 8, 16, true)]
+    public void TeamSplitIsBitIdenticalToApply(int dim, int rows, int cols, bool shareConditioning)
     {
         if (!HadamardMlp.CanSplit(rows, cols)) return;
         var batch = Batch(dim, rows, cols, 0.75f, 31);
@@ -900,6 +905,7 @@ public sealed unsafe class HadamardMlpTests : IDisposable
             job->Barrier = barrier;
             job->PrivateStride = privateStride;
             job->Members = members;
+            job->ShareConditioning = shareConditioning ? 1 : 0;
             pool.RunTeam(&RunTeamMlp, job, barrier);
             for (var i = 0; i < dim; i++)
                 Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(output[i]), $"threads {threads} index {i}: {expected[i]} vs {output[i]}");
