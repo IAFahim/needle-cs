@@ -341,8 +341,8 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      - name: Route three Linux allocation checks to their own test hosts
-        if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
+      - name: Route three allocation checks to their own test hosts
+        if: matrix.shard == 'unit' || matrix.shard == 'core'
         run: |
           test -n "$FILTER"
           case "${{ matrix.shard }}" in
@@ -395,7 +395,7 @@ jobs:
           dotnet test tests/Needle.Tests -c Release --no-build --filter "(FullyQualifiedName~Needle.Tests.AttentionTileTests|FullyQualifiedName~Needle.Tests.AttentionBatchTests)&FullyQualifiedName!=$AVX_VNNI_PARITY_TEST&FullyQualifiedName!=$AVX512_PARITY_TEST" --logger "console;verbosity=detailed" -- xUnit.ParallelizeTestCollections=false
 
       - name: Run exact allocation checks in separate test hosts
-        if: matrix.name == 'linux-x64' && (matrix.shard == 'unit' || matrix.shard == 'core')
+        if: matrix.shard == 'unit' || matrix.shard == 'core'
         env:
           DOTNET_gcConcurrent: "0"
         run: |
@@ -404,7 +404,7 @@ jobs:
           for test in "${allocation_tests[@]}"; do
             args=(tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName=$test" --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false)
             dotnet test "${args[@]}"
-            NEEDLE_SCALAR=1 dotnet test "${args[@]}"
+            if [ "${{ matrix.scalar }}" = "true" ]; then NEEDLE_SCALAR=1 dotnet test "${args[@]}"; fi
           done
 
       - name: Run NeonTests natively with verbose output
