@@ -1,0 +1,36 @@
+name: Upload reviewed preview assets
+on:
+  push:
+    branches: [codex/31-release-speak]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'IAFahim/needle-cs' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_REPO: IAFahim/needle-cs
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch and verify the reviewed media
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api /repos/IAFahim/studio/actions/artifacts/17365627986/zip > source.zip
+          echo "0f6db7210dee8f0912932b02b0fce13c161d0ab7b6b6258d40f0eae653be82a4  source.zip" | sha256sum -c -
+          unzip -p source.zip 'speech/needle-speak.jpg' > speak-v2.jpg
+          echo "cd69a4d482f4a3feff9ff6bf0f460260b45ddbb5d59cb91b6400bb1c3beb0d83  speak-v2.jpg" | sha256sum -c -
+          unzip -p source.zip 'speech/needle-speak.png' > speak-v2.png
+          echo "32b1440aff87db05bd77c31838191c3eff0b5c6e53ff7fce38756334e8c37bb5  speak-v2.png" | sha256sum -c -
+      - name: Add only new release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view media --json isPrerelease >/dev/null 2>&1; then
+            gh release create media --target 10cdf5a1bef95cf7ebd711ee762254e3f241393d --prerelease --latest=false --title "Studio demo media" --notes "Silent previews and stills for the Studio demo browser. This pre-release contains media only."
+          fi
+          test "$(gh release view media --json isPrerelease --jq .isPrerelease)" = true
+          gh release upload media speak-v2.jpg speak-v2.png
+          gh release view media --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
