@@ -1,0 +1,41 @@
+{
+  "demos": [
+    {
+      "sample": "Speak",
+      "scene": "Speak",
+      "shows": "A line of text becomes speech on the device.",
+      "changes": "The speaker prepares each line in the background and plays it in the chosen voice.",
+      "tryIt": "In NeedleDemo import Speak, then choose Tools > Needle > Open Speak Scene. Press Play, choose a voice and click Speak.",
+      "media": [
+        {
+          "kind": "video",
+          "url": "https://github.com/IAFahim/needle-cs/releases/download/media/speak-v2.jpg",
+          "title": "Watch",
+          "seconds": 4,
+          "captions": [
+            {
+              "start": 0,
+              "end": 0.3,
+              "text": "Speak a line in the selected voice."
+            },
+            {
+              "start": 0.3,
+              "end": 1,
+              "text": "The device prepares the voice."
+            },
+            {
+              "start": 1,
+              "end": 4,
+              "text": "Speaking shows the line being read aloud. This loop is silent."
+            }
+          ]
+        },
+        {
+          "kind": "image",
+          "url": "https://github.com/IAFahim/needle-cs/releases/download/media/speak-v2.png",
+          "title": "Still"
+        }
+      ]
+    }
+  ]
+}
