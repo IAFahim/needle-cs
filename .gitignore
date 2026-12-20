@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 
 /ref
+
+/unity/com.needle.inference/**/*.gen.csproj
+/unity/com.needle.inference/**/*.Analyzers.gen.props

@@ -35,6 +35,11 @@
       "displayName": "Voice",
       "description": "Push-to-talk speech to text with Whistle.",
       "path": "Samples~/Voice"
+    },
+    {
+      "displayName": "Speak",
+      "description": "Type a line, pick one of eight voices and hear it. Tools > Needle > Open Speak Scene builds the scene.",
+      "path": "Samples~/Speak"
     }
   ]
 }
