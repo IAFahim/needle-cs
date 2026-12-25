@@ -121,44 +121,38 @@ public sealed class BatchedHostTests
         const int rounds = 5;
         var queries = Array.ConvertAll(BenchPrompts.Game, query => query == "give Lyra 3 potions" ? "move to 300, 80" : query);
         var batchedMs = new double[rounds];
-        var legacyMs = new double[rounds];
-        using (var batched = new NeedleHost())
+        var singleMs = new double[rounds];
+        var expected = new ChannelReply[queries.Length];
+        var actual = new ChannelReply[queries.Length];
+        void RunBursts(int maxBatch, double[] samples, bool capture)
         {
-            var channel = batched.Start(Options(threads, maxBatch: 16));
-            if (!LatencyGate.Enabled)
-            {
-                TimeOrderedBurst(channel, queries, false);
-                return;
-            }
-            ReceiveAll(channel, SubmitAll(channel, queries));
-            for (var round = 0; round < rounds; round++) batchedMs[round] = TimeOrderedBurst(channel, queries, LatencyGate.InjectSlowdown);
-        }
-        using (var legacy = new NeedleHost())
-        {
-            var channel = legacy.Start(new HostOptions
-            {
-                ModelPath = Assets.Model,
-                ToolsJson = BenchPrompts.GameToolsJson,
-                Session = new NeedleOptions { Threads = threads, AutoDate = false, System = "", RetrievalTopK = 32 },
-                StatelessQueries = false,
-                MaxBatchSize = 1,
-            });
-            ReceiveAll(channel, SubmitAll(channel, queries));
+            using var host = new NeedleHost();
+            var options = Options(threads, maxBatch);
+            var channel = host.Start(options);
+            TimeOrderedBurst(channel, queries, capture ? expected : actual, false);
+            if (!capture) CheckWork();
+            if (!LatencyGate.Enabled) return;
             for (var round = 0; round < rounds; round++)
             {
-                var sw = Stopwatch.StartNew();
-                ReceiveAll(channel, SubmitAll(channel, queries));
-                sw.Stop();
-                legacyMs[round] = sw.Elapsed.TotalMilliseconds;
+                samples[round] = TimeOrderedBurst(channel, queries, actual, capture && LatencyGate.InjectSlowdown);
+                CheckWork();
             }
         }
+        void CheckWork()
+        {
+            for (var i = 0; i < queries.Length; i++)
+                AssertSameReply(queries[i], expected[i], actual[i]);
+        }
+        RunBursts(16, batchedMs, true);
+        RunBursts(1, singleMs, false);
+        if (!LatencyGate.Enabled) return;
         var batchedMedian = Median(batchedMs);
-        var legacyMedian = Median(legacyMs);
-        output.WriteLine($"burst-10 batched median {batchedMedian:0} ms [{string.Join(", ", Array.ConvertAll(batchedMs, ms => ms.ToString("0")))}] vs legacy singles median {legacyMedian:0} ms [{string.Join(", ", Array.ConvertAll(legacyMs, ms => ms.ToString("0")))}] (x{legacyMedian / batchedMedian:0.0})");
-        Assert.True(batchedMedian < legacyMedian, $"batched median of {rounds} bursts ({batchedMedian:0} ms) should beat legacy singles ({legacyMedian:0} ms)");
+        var singleMedian = Median(singleMs);
+        output.WriteLine($"burst-10 batched median {batchedMedian:0} ms [{string.Join(", ", Array.ConvertAll(batchedMs, ms => ms.ToString("0")))}] vs stateless singles (MaxBatchSize=1) median {singleMedian:0} ms [{string.Join(", ", Array.ConvertAll(singleMs, ms => ms.ToString("0")))}] (x{singleMedian / batchedMedian:0.0})");
+        Assert.True(batchedMedian < singleMedian, $"batched median of {rounds} bursts ({batchedMedian:0} ms) should beat stateless singles (MaxBatchSize=1, {singleMedian:0} ms)");
     }
 
-    static double TimeOrderedBurst(NeedleChannel channel, string[] queries, bool injectSlowdown)
+    static double TimeOrderedBurst(NeedleChannel channel, string[] queries, ChannelReply[] replies, bool injectSlowdown)
     {
         var start = Stopwatch.GetTimestamp();
         var tickets = SubmitAll(channel, queries);
@@ -166,17 +160,21 @@ public sealed class BatchedHostTests
         var deadline = Environment.TickCount64 + 120_000;
         for (var i = 0; i < tickets.Length; i++)
         {
-            ChannelReply reply;
-            while (!channel.TryReceive(out reply))
+            while (!channel.TryReceive(out replies[i]))
             {
                 if (Environment.TickCount64 > deadline) throw new TimeoutException("burst replies stalled");
                 spin.SpinOnce();
             }
+        }
+        var elapsed = LatencyGate.Elapsed(start, injectSlowdown);
+        for (var i = 0; i < tickets.Length; i++)
+        {
+            ref var reply = ref replies[i];
             Assert.Equal(tickets[i], reply.Ticket);
             Assert.True(reply.Reply.Status is ReplyStatus.Called or ReplyStatus.Responded,
                 $"burst reply {i} should serve real work, got {reply.Reply.Status}");
         }
-        return LatencyGate.Elapsed(start, injectSlowdown) * 1000.0 / Stopwatch.Frequency;
+        return elapsed * 1000.0 / Stopwatch.Frequency;
     }
 
     static double Median(double[] samples)
