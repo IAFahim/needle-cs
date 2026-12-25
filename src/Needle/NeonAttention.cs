@@ -32,7 +32,7 @@ internal static unsafe class NeonAttention
     const float InverseSqrtQkDim = 0.14433756729740643f;
     const int MaxHeads = 6;
 
-    static readonly bool UseDotProduct = Dp.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NODP") == null;
+    internal static readonly bool UseDotProduct = Dp.IsSupported && Tiers.Active == CpuTier.NeonDot;
 
     public static void Tile(in AttentionTile tile)
     {

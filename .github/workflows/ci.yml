@@ -407,15 +407,26 @@ jobs:
             if [ "${{ matrix.scalar }}" = "true" ]; then NEEDLE_SCALAR=1 dotnet test "${args[@]}"; fi
           done
 
-      - name: Run NeonTests natively with verbose output
+      - name: Run NeonTests natively with the forced widening tier
         if: matrix.neon
-        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~NeonTests" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
+        env:
+          NEEDLE_TIER: "neon"
+        run: |
+          receipt="$RUNNER_TEMP/needle-neon-forced.txt"
+          dotnet test tests/Needle.Tests -c Release --no-build --filter "FullyQualifiedName~NeonTests" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false | tee "$receipt"
+          pattern='^[[:space:]]*ARM NEON dispatch verified: requested=neon arch=Arm64 AdvSimd=True Dp=(True|False) active=Neon gemv=False vector=False attention=False$'
+          count=$(grep -Ec "$pattern" "$receipt" || true)
+          if [[ "$count" != 1 ]]; then
+            echo '::error::The forced NEON suite must emit exactly one in-process, verified widening-dispatch receipt.'
+            exit 1
+          fi
+          grep -E "$pattern" "$receipt" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run shard tests on the NEON widening fallback tier (NEEDLE_NODP=1)
         if: matrix.neon
         env:
           NEEDLE_NODP: "1"
-        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
+        run: dotnet test tests/Needle.Tests -c Release --no-build --filter "$FILTER" --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false
 
       - name: Build netstandard2.1 library (Release)
         if: matrix.netstandard

@@ -160,6 +160,7 @@ internal static class Tiers
     internal static CpuTier Resolve(string? raw, CpuFeatures cpu, in TierSwitches switches)
     {
         if (switches.NoEvex) cpu = cpu with { Avx512Vnni = false };
+        if (switches.NoDp) cpu = cpu with { Dp = false };
         if (string.IsNullOrWhiteSpace(raw))
             return Auto(cpu, switches);
         if (TryParseTier(raw, out var forced) && Supported(forced, cpu))
