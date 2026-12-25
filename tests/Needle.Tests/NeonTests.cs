@@ -5,12 +5,48 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
+
+public sealed class NeonTestsTierReceipt
+{
+    readonly ITestOutputHelper output;
+    public NeonTestsTierReceipt(ITestOutputHelper output) => this.output = output;
+
+    [Fact]
+    public void ForcedNativeArmTierIsActuallySelected()
+    {
+        var requested = Environment.GetEnvironmentVariable("NEEDLE_TIER");
+        if (!Tiers.TryParseTier(requested, out var forced) || forced is not (CpuTier.Neon or CpuTier.NeonDot))
+            return;
+        Assert.Equal(Architecture.Arm64, RuntimeInformation.ProcessArchitecture);
+        Assert.True(AdvSimd.IsSupported);
+        Assert.True(Simd.UseNeon);
+        Assert.Equal(Dp.IsSupported, Tiers.Detected.Dp);
+        Assert.Equal(forced, Tiers.Active);
+        var expected = forced == CpuTier.NeonDot;
+        if (expected) Assert.True(Dp.IsSupported);
+        Assert.Equal(expected, NeonGemv.UseDotProduct);
+        Assert.Equal(expected, Neon.UseDotProduct);
+        Assert.Equal(expected, NeonAttention.UseDotProduct);
+        output.WriteLine($"ARM NEON dispatch verified: requested={requested} arch={RuntimeInformation.ProcessArchitecture} AdvSimd={AdvSimd.IsSupported} Dp={Dp.IsSupported} active={Tiers.Active} gemv={NeonGemv.UseDotProduct} vector={Neon.UseDotProduct} attention={NeonAttention.UseDotProduct}");
+    }
+}
 
 public sealed unsafe class NeonTests
 {
     const float Tolerance = 3e-5f;
+
+    [Fact]
+    public void AllDotKernelsUseTheReportedArmTier()
+    {
+        if (!Simd.UseNeon) return;
+        var expected = Tiers.Active == CpuTier.NeonDot;
+        Assert.Equal(expected, Neon.UseDotProduct);
+        Assert.Equal(expected, NeonGemv.UseDotProduct);
+        Assert.Equal(expected, NeonAttention.UseDotProduct);
+    }
 
     static void Fill(float* x, int n, int seed, float amplitude = 1f)
     {

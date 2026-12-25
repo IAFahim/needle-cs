@@ -27,7 +27,7 @@ internal static unsafe class Neon
     const float RmsEpsilon = 1e-6f;
     const float InverseSqrtQkDim = 0.14433756729740643f;
 
-    static readonly bool UseDotProduct = Dp.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NODP") == null;
+    internal static readonly bool UseDotProduct = Dp.IsSupported && Tiers.Active == CpuTier.NeonDot;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<float> Exp(Vector128<float> x)

@@ -131,7 +131,7 @@ For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs.
 | `NEEDLE_TIER` | Force SIMD tier (`scalar`, `avx2`, `avxvnni`, `avxvnniint8`, `avx512`/`avx512bw`, `neon`, `neondot`); throws if unsupported on CPU |
 | `NEEDLE_SCALAR=1` | Force pure scalar tier |
 | `NEEDLE_NOVNNI=1` | Skip `AvxVnni` / `AvxVnniInt8` and select `Avx2` on x86 |
-| `NEEDLE_NODP=1` | Force ARM64 NEON widening path instead of `FEAT_DotProd` SDOT |
+| `NEEDLE_NODP=1` | Force ARM64 NEON widening instead of SDOT; rejects a conflicting `NEEDLE_TIER=neondot` |
 | `NEEDLE_PIN=0` | Disable thread-to-core affinity pinning (`ThreadPolicy` `PerformanceCores`/`EfficiencyCores`/`Explicit`) |
 | `NEEDLE_HUGEPAGES=1` | Linux `MADV_HUGEPAGE` hint on mapped `.cact` weights and `>= 2 MiB` arenas |
 | `NEEDLE_FORCE_BURST=1` | Skip `Needle.Inference.Net10.dll` sidecar loading in Unity so Burst handles kernels |

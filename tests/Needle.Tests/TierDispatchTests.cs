@@ -61,6 +61,20 @@ public sealed class TierDispatchTests
         Assert.Equal(CpuTier.Neon, Tiers.Resolve(null, new CpuFeatures { AdvSimd = true, Dp = true }, new TierSwitches { NoDp = true }));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForcedArmTierRespectsTheDotProductMask(bool hasDp)
+    {
+        var cpu = new CpuFeatures { AdvSimd = true, Dp = hasDp };
+        var off = new TierSwitches { NoDp = true };
+        Assert.Equal(CpuTier.Neon, Tiers.Resolve("neon", cpu, None));
+        Assert.Equal(CpuTier.Neon, Tiers.Resolve("neon", cpu, off));
+        Assert.Throws<InvalidOperationException>(() => Tiers.Resolve("neondot", cpu, off));
+        if (hasDp) Assert.Equal(CpuTier.NeonDot, Tiers.Resolve("neondot", cpu, None));
+        else Assert.Throws<InvalidOperationException>(() => Tiers.Resolve("neondot", cpu, None));
+    }
+
     [Fact]
     public void SwitchesSteerTheAutoPick()
     {

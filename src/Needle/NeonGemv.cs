@@ -48,7 +48,7 @@ internal readonly struct NeonFourBits : INeonBits
 [SkipLocalsInit]
 internal static unsafe class NeonGemv
 {
-    static readonly bool UseDotProduct = Dp.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NODP") == null;
+    internal static readonly bool UseDotProduct = Dp.IsSupported && Tiers.Active == CpuTier.NeonDot;
     const int BiasTokens = 64;
 
     public static void MatMulRows(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd)
