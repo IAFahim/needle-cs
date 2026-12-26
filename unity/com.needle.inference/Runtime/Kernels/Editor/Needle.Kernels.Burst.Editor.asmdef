@@ -1,7 +1,7 @@
 {
     "name": "Needle.Kernels.Burst.Editor",
     "rootNamespace": "Needle.BurstKernels",
-    "references": ["Needle.Kernels.Burst"],
+    "references": ["Needle.Inference", "Needle.Kernels.Burst"],
     "includePlatforms": ["Editor"],
     "excludePlatforms": [],
     "allowUnsafeCode": true,

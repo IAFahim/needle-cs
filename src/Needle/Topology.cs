@@ -31,6 +31,9 @@ internal static class Topology
     const int WindowsSchedulingClassOffset = 20;
     const int WindowsMinimumRecordSize = 24;
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static CoreInfo[]? discovered;
 
     public static int[] Select(in ThreadPolicy policy)

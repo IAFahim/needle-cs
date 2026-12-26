@@ -266,20 +266,46 @@ python3 tools/golden_whistle.py
 # Build NativeAOT CLI
 dotnet publish src/Needle.Cli -c Release
 
-# Build Unity netstandard2.1 DLL
+# Build the standalone netstandard2.1 library
 dotnet build src/Needle -f netstandard2.1 -c Release
 ```
 
 ### Unity package
 
-The plugin DLLs in `unity/com.needle.inference/Runtime/Plugins` are committed and stamped with a hash of `src/Needle`. After changing anything under `src/Needle`, rebuild and commit both:
+**0.2.1 is the first source release of `com.needle.inference`.** In Unity 7 Package Manager, select **Install package from disk** and choose `unity/com.needle.inference/package.json`. For a Git dependency, use **Install package from git URL** with `https://github.com/IAFahim/needle-cs.git?path=/unity/com.needle.inference` and append `#` followed by the full commit SHA that contains 0.2.1.
+
+When upgrading from 0.2.0, update the existing dependency and remove any copies of the old runtime plugins from your project. In each custom asmdef that uses the model, session, host or speech APIs, add **Needle.Inference** under **Assembly Definition References**. Remove `Needle.Inference.dll` from **Assembly References** (the JSON field is `precompiledReferences`). Keep any other references. Assemblies using ECS or the loader also need `Needle.Unity`. Code calling the Burst installer directly needs `Needle.Kernels.Burst`.
+
+```json
+{
+  "name": "Game.Inference",
+  "references": ["Needle.Inference"]
+}
+```
+
+
+Unity 7 (7000.0.0a23 or newer with .NET 10 references) compiles `Needle.Inference` from the package. Edit the engine under `src/Needle`. The package mirror lives in `Runtime/Inference/Core`, with CoreCLR installation in `Runtime/Inference/Host` and Burst kernels in `Runtime/Kernels`. Commit the refreshed sources and Unity-imported metadata together.
 
 ```sh
-tools/pack-unity.sh            # rebuilds both plugin DLLs (deterministic)
-tools/pack-unity.sh --check    # fails while the committed DLLs are stale; CI runs it
+tools/sync-unity.sh            # update the engine mirror
+tools/sync-unity.sh --check    # detect missing, changed or extra files
+tools/pack-unity.sh            # also rebuild the Roslyn generator after generator edits
+tools/pack-unity.sh --check    # check the mirror and generator stamp
+tools/unity-ci.sh source       # compile both backends with the selected Editor SDK and analyzers
+tools/test-unity-source.sh     # full package CoreCLR suite and managed portable parity with fixtures
 ```
 
 The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and player benches, and a clean Git-URL-style import) run with `tools/unity-ci.sh` on any machine with Unity 7, and in the `Unity` workflow on a self-hosted runner. How to run them and set up the runner: [testing-and-ci.md](unity/com.needle.inference/Documentation~/testing-and-ci.md).
+
+### Export a Unity Agent to .NET
+
+Create a Model, Tool Set and Agent under **Assets > Create > Needle**. Give the Model a plain file name such as `needle3.cact`. Assign the Model and Tool Set to the Agent. Select that Agent in the Project window and choose **Needle > Export Agent JSON...**. Pick a new `.json` file. With the optional Studio Editor tools installed, **Studio > Export JSON...** offers **Needle Agent** and writes `agent.json` in a new `com.needle.inference` folder under the parent you choose. Both actions refuse overwrites.
+
+The [version 1 example](unity/com.needle.inference/Documentation~/agent.json) contains the model file name, `prefault` and `expectedBytes` (-1 accepts any size). It includes the authored `persona`, `unsureLine` and active `tools` schema with original names and parameter order. A JSON tool file takes precedence over the Inspector list. Treat this text as public game content. Remove provider metadata, URLs and local paths before export. The exporter checks for common credential fields. Review free text for secrets before sharing. Supply weights, credentials and scene callbacks separately.
+
+Map the model name to a trusted local file and check its size before calling `NeedleModel.Open`. Pass the raw `tools` JSON to the model's `Agent` method with `AgentOptions`. Use `threads` for the game thread policy, invert `remember` for stateless mode and map zero `refuseBelow` to -1 to disable refusal. Use `think` to select default or disabled reasoning, `knowsTheDate` for automatic date insertion and `onlyBestTools` for retrieval (0 shows all tools). Call `SetSystem` with the persona before the optional `warmUp` step. Use the unsure line for refused calls. Bind tool and argument names to actions in your own host.
+
+Run `dotnet test tests/Needle.Tests -c Release -m:1 --filter FullyQualifiedName~AgentExportTests` for the [model-free example](tests/Needle.Tests/AgentExportTests.cs). It checks the settings and feeds accepted and rejected calls to Needle's grammar. The Unity EditMode test compares the export with the same file byte for byte.
 
 ## Licensing and model files
 

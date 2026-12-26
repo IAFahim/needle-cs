@@ -265,6 +265,10 @@ cmd_load() {
 }
 
 case "${1:-}" in
+  source)
+    editor=$(find_editor)
+    UNITY_DATA="$(dirname "$editor")/Data" "$root/tools/check-unity-source.sh"
+    ;;
   lint) cmd_lint ;;
   latency) cmd_latency ;;
   load) shift; cmd_load "${1:-}" ;;

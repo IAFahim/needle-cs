@@ -105,15 +105,18 @@ reproduce on all four runs (failures=0, exit 0). Archives:
 Verdict: **the Burst provider activates in the CoreCLR player and does
 not activate in the IL2CPP player.**
 
-- CoreCLR ships `Needle.Kernels.Burst.dll` (plus `Unity.Burst.dll` and both
-  `Needle.Inference` + `Needle.Inference.Net10.dll`) in
-  `BenchNs21CoreClr_Data/Managed/`, so the four `BeforeSceneLoad`
-  `AutoInstall` roots fire and compose the provider string. (Lane is not
-  probed in players — the probe has no lane field; in-Editor the compiled
-  reporter says `burstLane=scalar`.)
-- IL2CPP strips `Needle.Kernels.Burst.dll`: the player's `Managed/` dir holds
+These measurements predate the 0.2.1 source migration. For a current build use
+`tools/unity-ci.sh player coreclr` and `tools/unity-ci.sh player il2cpp`.
+Check the provider, vector lane and parity output on the target device. The
+`Needle.Inference` asmdef compiles CoreCLR SIMD and the IL2CPP portable path.
+`Needle.Kernels.Burst` supplies Burst entrypoints.
+
+- In that CoreCLR build, the managed player included Burst and both runtime plugins.
+  The four bootstrap roots ran and composed the provider string. The probe had no
+  lane field. The Editor reporter said `burstLane=scalar`.
+- That IL2CPP build stripped `Needle.Kernels.Burst.dll`: the player's `Managed/` dir holds
   `Needle.Bench/Inference/Unity.dll` but no Burst assembly. Corroborated on a
-  fresh full link from current sources (`out/bench-il2cpp/BenchNs21`,
+  fresh full link from those sources (`out/bench-il2cpp/BenchNs21`,
   `GameAssembly.so` 03:56): `strings GameAssembly.so | grep -ci burst` is 7,
   all `Unity.Burst` runtime plumbing, zero `Needle.BurstKernels` strings, and
   `Managed/` again lacks the assembly, so the four `RuntimeInitializeOnLoads.json`

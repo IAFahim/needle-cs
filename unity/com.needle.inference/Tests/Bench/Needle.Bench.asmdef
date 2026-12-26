@@ -2,6 +2,7 @@
     "name": "Needle.Bench",
     "rootNamespace": "Needle.Bench",
     "references": [
+        "Needle.Inference",
         "Needle.Unity",
         "Needle.Kernels.Burst"
     ],

@@ -58,7 +58,7 @@ internal static unsafe class Attention
 #if NEEDLE_SIMD
         Simd.UseAvx;
 #else
-        Kernels.Active.MergePartials != 0;
+        Kernels.Dispatch.MergePartials != 0;
 #endif
 
     public static int ScoreFloats(int count) => (count + PositionBlock) * Lanes;
@@ -68,7 +68,7 @@ internal static unsafe class Attention
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.AttentionTile(tile); return; }
 #endif
-        var kernelFp = Kernels.Active.AttentionTile;
+        var kernelFp = Kernels.Dispatch.AttentionTile;
         if ((void*)kernelFp != null)
         {
             InvokeAttentionTile(kernelFp, tile);
@@ -775,7 +775,7 @@ internal static unsafe class Attention
     [SkipLocalsInit]
     public static void MergePartials(float* partials, int count, int heads, float* output)
     {
-        var kernelFp = Kernels.Active.MergePartials;
+        var kernelFp = Kernels.Dispatch.MergePartials;
         if ((void*)kernelFp != null)
         {
             InvokeMergePartials(kernelFp, partials, count, heads, output);
@@ -1098,14 +1098,14 @@ internal static unsafe class HadamardMlp
 
     public static bool CanParallelize(int rows, int cols) =>
 #if NEEDLE_SIMD
-        !Simd.UseNeon && Blocked(rows, cols) && (void*)Kernels.Active.HadamardMlp == null && (void*)Kernels.Active.CombineDiff4 == null;
+        !Simd.UseNeon && Blocked(rows, cols) && (void*)Kernels.Dispatch.HadamardMlp == null && (void*)Kernels.Dispatch.CombineDiff4 == null;
 #else
         false;
 #endif
 
     public static bool CanSplit(int rows, int cols) =>
 #if NEEDLE_SIMD
-        Blocked(rows, cols) && (void*)Kernels.Active.HadamardMlp == null;
+        Blocked(rows, cols) && (void*)Kernels.Dispatch.HadamardMlp == null;
 #else
         false;
 #endif
@@ -1214,7 +1214,7 @@ internal static unsafe class HadamardMlp
 
     public static void Apply(MlpBatch* b, float* residual, float* scratch, float* tileScratch = null)
     {
-        var kernelFp = Kernels.Active.HadamardMlp;
+        var kernelFp = Kernels.Dispatch.HadamardMlp;
         if ((void*)kernelFp != null)
         {
             InvokeHadamardMlp(kernelFp, b, residual, scratch);

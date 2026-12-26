@@ -14,7 +14,13 @@ internal static unsafe class Mem
     public static bool CountersEnabled => false;
 #endif
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long allocations;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long allocatedBytes;
 
     public static long Allocations => Volatile.Read(ref allocations);
@@ -155,8 +161,13 @@ internal static unsafe partial class Paging
     const int AdviceWillNeed = 3;
     const int AdviceHugePage = 14;
 
+#if NEEDLE_SOURCE_HOST
+    [DllImport("libc", EntryPoint = "madvise")]
+    private static extern int Madvise(nint address, nuint length, int advice);
+#else
     [LibraryImport("libc", EntryPoint = "madvise")]
     private static partial int Madvise(nint address, nuint length, int advice);
+#endif
 
     static bool HasMadvise => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || OperatingSystem.IsFreeBSD();
 

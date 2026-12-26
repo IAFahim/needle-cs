@@ -161,6 +161,9 @@ internal sealed unsafe class Grammar : IDisposable
 
     internal Grammar(GrammarProgram* adopted) => Program = adopted;
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long serials;
 
     internal static long NextSerial() => System.Threading.Interlocked.Increment(ref serials);

@@ -13,9 +13,6 @@
   <PropertyGroup Condition="'$(NeedlePoisonArena)' == 'true'">
     <DefineConstants>$(DefineConstants);NEEDLE_POISON_ARENA</DefineConstants>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
-    <NoWarn>$(NoWarn);CS0162</NoWarn>
-  </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Needle.Tests" />
     <InternalsVisibleTo Include="needle" />

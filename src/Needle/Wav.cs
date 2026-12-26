@@ -148,6 +148,9 @@ public static class Wav
     sealed class Polyphase
     {
         const int MaxCoefficients = 1 << 20;
+#if NEEDLE_SOURCE_HOST
+        [NoAutoStaticsCleanup]
+#endif
         static Polyphase? last;
 
         readonly int from;

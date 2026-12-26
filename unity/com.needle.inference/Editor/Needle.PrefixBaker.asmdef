@@ -2,6 +2,7 @@
     "name": "Needle.PrefixBaker",
     "rootNamespace": "Needle.Editor",
     "references": [
+        "Needle.Inference",
         "Needle.Unity"
     ],
     "includePlatforms": ["Editor"],

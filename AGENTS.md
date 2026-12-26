@@ -31,6 +31,6 @@ Tool schema contract: `parameters` is one object schema with `properties`; `anyO
 ## How to verify
 
 - `tools/fetch.sh` (pinned model and audio files, checked against `tools/ref.lock`), then `dotnet test tests/Needle.Tests -c Release`.
-- After changing anything under `src/Needle` or `src/Needle.Generators`: `tools/pack-unity.sh`, commit the plugin DLLs, and check with `tools/pack-unity.sh --check`.
+- After changing anything under `src/Needle` or `src/Needle.Generators`: `tools/pack-unity.sh`, commit the source mirror and any changed generator analyzer with Unity-imported metadata, and check with `tools/pack-unity.sh --check`.
 - Unity: `tools/unity-ci.sh lint|fresh-install|editmode|playmode` (the self-hosted runner runs the same steps).
 - Benches: `out/aot/needle bench-e2e ref/hf/needle3.cact tools/tools.json --threads 1,4 --reps 5 --json`, compared with `tools/bench_ab.py` on an idle machine.

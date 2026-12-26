@@ -112,6 +112,34 @@ jobs:
           retention-days: 1
           compression-level: 1
 
+  package-source:
+    name: Unity source host and portable parity
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ref-fixtures
+          path: ref
+      - name: Run the CoreCLR suite and portable parity against the package
+        run: tools/test-unity-source.sh
+      - name: Upload package test results and hang diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-source-diagnostics
+          path: |
+            out/unity-source/TestResults/**/*.trx
+            out/unity-source/TestResults/**/*.dmp
+            out/unity-source/TestResults/**/Sequence*.xml
+          if-no-files-found: warn
+          retention-days: 1
+
   test:
     name: Test (${{ matrix.name }} / ${{ matrix.shard }})
     needs: fixtures
@@ -256,7 +284,7 @@ jobs:
       - name: Select shard filter
         run: |
           case "${{ matrix.shard }}" in
-            unit) echo 'FILTER=FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~ProjectionWidthTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests|FullyQualifiedName~SpeechKernelTests' >> $GITHUB_ENV ;;
+            unit) echo 'FILTER=FullyQualifiedName~Needle.Tests.AgentExportTests|FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~ProjectionWidthTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests|FullyQualifiedName~SpeechKernelTests' >> $GITHUB_ENV ;;
             core) echo 'FILTER=FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' >> $GITHUB_ENV ;;
             heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests|FullyQualifiedName~SpeechSynthesisTests|FullyQualifiedName~EnglishG2PTests' >> $GITHUB_ENV ;;
           esac

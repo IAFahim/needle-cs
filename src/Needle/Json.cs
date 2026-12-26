@@ -17,6 +17,9 @@ public sealed class JsonValue
     public List<JsonValue> Items { get; init; } = new();
     public List<KeyValuePair<string, JsonValue>> Members { get; init; } = new();
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     public static JsonValue Null { get; } = new() { Kind = JsonKind.Null };
     public static JsonValue Str(string text) => new() { Kind = JsonKind.String, Text = text };
     public static JsonValue Num(string text) => new() { Kind = JsonKind.Number, Text = text };

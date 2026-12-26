@@ -10,10 +10,25 @@ internal static class HandleTable<T> where T : class
         public int Generation;
     }
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly object Gate = new();
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static Entry[] entries = new Entry[8];
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static int[] free = new int[8];
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static int freeCount;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static int used;
 
     public static void Add(T value, out int slot, out int generation)
