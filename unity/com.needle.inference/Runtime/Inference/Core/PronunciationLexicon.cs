@@ -14,15 +14,28 @@ internal sealed class PronunciationLexicon
     readonly int[] keyStarts;
     readonly char[] values;
     readonly int[] valueStarts;
+    readonly bool asciiAliases;
+    readonly int count;
 
-    public int Count => keyStarts.Length - 1;
+    public int Count => count;
 
-    PronunciationLexicon(char[] keys, int[] keyStarts, char[] values, int[] valueStarts)
+    PronunciationLexicon(char[] keys, int[] keyStarts, char[] values, int[] valueStarts, bool asciiAliases)
     {
         this.keys = keys;
         this.keyStarts = keyStarts;
         this.values = values;
         this.valueStarts = valueStarts;
+        this.asciiAliases = asciiAliases;
+        count = keyStarts.Length - 1;
+        if (asciiAliases)
+        {
+            for (int i = 0; i < keyStarts.Length - 1; i++)
+            {
+                var word = keys.AsSpan(keyStarts[i], keyStarts[i + 1] - keyStarts[i]);
+                char other = AliasFirst(word);
+                if (other != 0 && FindExact(word, other) < 0) count++;
+            }
+        }
     }
 
     public static PronunciationLexicon FromJsonFile(string path) => FromJson(File.ReadAllText(path, Encoding.UTF8));
@@ -30,6 +43,7 @@ internal sealed class PronunciationLexicon
     public static PronunciationLexicon FromJson(string json)
     {
         var raw = ParseEntries(json);
+        if (IsSortedUniqueAscii(raw)) return Pack(raw, true);
         var grown = new Dictionary<string, string>(raw.Count * 2, StringComparer.Ordinal);
         foreach (var pair in raw)
         {
@@ -46,6 +60,23 @@ internal sealed class PronunciationLexicon
         foreach (var pair in raw) grown[pair.Key] = pair.Value;
         var ordered = new List<KeyValuePair<string, string>>(grown);
         ordered.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+        return Pack(ordered, false);
+    }
+
+    static bool IsSortedUniqueAscii(List<KeyValuePair<string, string>> raw)
+    {
+        for (int i = 0; i < raw.Count; i++)
+        {
+            var key = raw[i].Key;
+            for (int j = 0; j < key.Length; j++)
+                if (key[j] > 127) return false;
+            if (i > 0 && string.CompareOrdinal(raw[i - 1].Key, key) >= 0) return false;
+        }
+        return true;
+    }
+
+    static PronunciationLexicon Pack(List<KeyValuePair<string, string>> ordered, bool asciiAliases)
+    {
         var keyLength = 0;
         var valueLength = 0;
         foreach (var pair in ordered)
@@ -69,7 +100,7 @@ internal sealed class PronunciationLexicon
         }
         keyStarts[ordered.Count] = ka;
         valueStarts[ordered.Count] = va;
-        return new PronunciationLexicon(keys, keyStarts, values, valueStarts);
+        return new PronunciationLexicon(keys, keyStarts, values, valueStarts, asciiAliases);
     }
 
     internal static string Capitalize(string s)
@@ -78,19 +109,46 @@ internal sealed class PronunciationLexicon
         return char.ToUpperInvariant(s[0]) + s.Substring(1).ToLowerInvariant();
     }
 
-    int Find(ReadOnlySpan<char> word)
+    static char AliasFirst(ReadOnlySpan<char> word)
     {
-        int lo = 0, hi = Count - 1;
+        if (word.Length < 2) return '\0';
+        char first = word[0], other;
+        if (first >= 'a' && first <= 'z') other = (char)(first - ('a' - 'A'));
+        else if (first >= 'A' && first <= 'Z') other = (char)(first + ('a' - 'A'));
+        else return '\0';
+        for (int i = 1; i < word.Length; i++)
+            if (word[i] > 127 || (word[i] >= 'A' && word[i] <= 'Z')) return '\0';
+        return other;
+    }
+
+    int FindExact(ReadOnlySpan<char> word, char overrideFirst = '\0')
+    {
+        int lo = 0, hi = keyStarts.Length - 2;
         while (lo <= hi)
         {
             var mid = (lo + hi) >> 1;
             var key = new ReadOnlySpan<char>(keys, keyStarts[mid], keyStarts[mid + 1] - keyStarts[mid]);
-            var c = key.SequenceCompareTo(word);
+            int c;
+            if (overrideFirst == 0) c = key.SequenceCompareTo(word);
+            else if (key.Length == 0) c = -1;
+            else
+            {
+                c = key[0] - overrideFirst;
+                if (c == 0) c = key.Slice(1).SequenceCompareTo(word.Slice(1));
+            }
             if (c == 0) return mid;
             if (c < 0) lo = mid + 1;
             else hi = mid - 1;
         }
         return -1;
+    }
+
+    int Find(ReadOnlySpan<char> word)
+    {
+        int exact = FindExact(word);
+        if (exact >= 0 || !asciiAliases) return exact;
+        char other = AliasFirst(word);
+        return other == 0 ? -1 : FindExact(word, other);
     }
 
     public bool Contains(ReadOnlySpan<char> word) => Find(word) >= 0;
