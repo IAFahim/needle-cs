@@ -128,6 +128,17 @@ jobs:
           path: ref
       - name: Run the CoreCLR suite and portable parity against the package
         run: tools/test-unity-source.sh
+      - name: Upload package test results and hang diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-source-diagnostics
+          path: |
+            out/unity-source/TestResults/**/*.trx
+            out/unity-source/TestResults/**/*.dmp
+            out/unity-source/TestResults/**/Sequence*.xml
+          if-no-files-found: warn
+          retention-days: 1
 
   test:
     name: Test (${{ matrix.name }} / ${{ matrix.shard }})
