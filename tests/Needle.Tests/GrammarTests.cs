@@ -123,3 +123,88 @@ public sealed unsafe class GrammarTests : IDisposable
         Assert.False(Accepts("[{\"name\": \"ping\"}]"));
     }
 }
+
+public sealed unsafe class SchemaLimitsGrammarTests
+{
+    static string Tool(string schema) => "[{\"name\":\"pick\",\"parameters\":" + schema + "}]";
+
+    static string Properties(int count) =>
+        "{\"type\":\"object\",\"properties\":{" +
+        string.Join(",", Enumerable.Range(0, count).Select(i => "\"p" + i + "\":{\"type\":\"string\"}")) +
+        "},\"required\":[\"p0\",\"p" + (count - 1) + "\"]}";
+
+    static string Value(string schema) =>
+        "{\"type\":\"object\",\"properties\":{\"p0\":" + schema + "},\"required\":[\"p0\"]}";
+
+    static string Branches(int count) =>
+        "[" + string.Join(",", Enumerable.Range(0, count).Select(i => "{\"const\":\"v" + i.ToString("00") + "\"}")) + "]";
+
+    static string Union(string keyword, int count) => "{\"" + keyword + "\":" + Branches(count) + "}";
+
+    static bool Accepts(string schema, string arguments)
+    {
+        var tools = new ToolSet(Tool(schema));
+        using var grammar = new Grammar(tools.Tools);
+        var state = Grammar.Start(grammar.Program);
+        foreach (var b in Encoding.UTF8.GetBytes("[{\"name\":\"pick\",\"arguments\":" + arguments + "}]"))
+            if (!Grammar.Advance(grammar.Program, &state, b)) return false;
+        return Grammar.Complete(state);
+    }
+
+    static void Reject(string schema, string limit)
+    {
+        var ex = Assert.Throws<NotSupportedException>(() =>
+        {
+            var tools = new ToolSet(Tool(schema));
+            using var grammar = new Grammar(tools.Tools);
+        });
+        Assert.Contains(limit, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public void UnionLimitIsEnforcedAtEverySupportedDepth(string keyword)
+    {
+        Assert.True(Accepts(Value(Union(keyword, 16)), "{\"p0\":\"v15\"}"));
+        Assert.False(Accepts(Value(Union(keyword, 16)), "{\"p0\":false}"));
+        Reject(Value(Union(keyword, 17)), "16");
+        Reject(Value("{\"type\":\"array\",\"items\":" + Union(keyword, 17) + "}"), "16");
+    }
+
+    [Fact]
+    public void ObjectLimitPreservesRequiredBitThirtyOne()
+    {
+        var schema = Properties(32);
+        Assert.True(Accepts(schema, "{\"p0\":\"a\",\"p31\":\"b\"}"));
+        Assert.False(Accepts(schema, "{}"));
+        Assert.False(Accepts(schema, "{\"p0\":\"a\"}"));
+        Assert.False(Accepts(schema, "{\"p0\":false,\"p31\":\"b\"}"));
+        Reject(Properties(33), "32");
+        Reject(Value(Properties(33)), "32");
+    }
+
+    [Fact]
+    public void UnselectedUnionCannotBypassTheLimit()
+    {
+        Reject(Value("{\"anyOf\":[{\"type\":\"string\"}],\"oneOf\":" + Branches(17) + "}"), "16");
+    }
+
+    [Fact]
+    public void RootPropertiesKeepPrecedenceOverSupportedUnion()
+    {
+        var p32 = Properties(32).TrimEnd('}');
+        var schema = p32 + ",\"anyOf\":" + Branches(16) + "}";
+        Assert.True(Accepts(schema, "{\"p0\":\"a\",\"p31\":\"b\"}"));
+        Assert.False(Accepts(schema, "{}"));
+        Reject(p32 + ",\"oneOf\":" + Branches(17) + "}", "16");
+    }
+
+    [Fact]
+    public void UnconstrainedObjectsKeepExistingBehavior()
+    {
+        Assert.True(Accepts(Value("{\"type\":\"object\"}"), "{\"p0\":{\"ordinary\":false}}"));
+        Assert.True(Accepts("{\"type\":\"object\"}", "{}"));
+        Assert.False(Accepts("{\"type\":\"object\"}", "{\"x\":false}"));
+    }
+}
