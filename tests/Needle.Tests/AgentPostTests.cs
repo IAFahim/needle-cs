@@ -58,6 +58,58 @@ public class AgentPostTests
         Assert.True(answer.Ok, answer.ToString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SupersedingCompletedPostCannotExposeStaleAnswerOrEvents(bool forget)
+    {
+        Assets.Require();
+        using var model = NeedleModel.Open(Assets.Model);
+        using var agent = Open(model);
+
+        agent.Post("set a timer for 12 minutes");
+        Assert.True(SpinWait.SpinUntil(() => !agent.IsBusy, TimeSpan.FromSeconds(30)));
+        if (forget) agent.Forget();
+        else
+        {
+            var direct = agent.Ask("what's it like in Lagos right now?");
+            Assert.True(direct.Ok, direct.ToString());
+            Assert.Equal(1, direct.Calls.Count);
+            Assert.True(direct.Calls[0].Is("get_weather"));
+        }
+
+        var stalePoll = agent.TryPoll(out var events);
+        var staleCount = events.Count;
+        var eventCall = "-";
+        if (!forget && stalePoll && events.TryGetEnd(out var final))
+        {
+            var answer = final.Answer;
+            if (answer.Ok && answer.Calls.Count == 1) eventCall = answer.Calls[0].Name.ToString();
+        }
+        var staleTake = agent.TryTake(out var stale);
+        var takenCall = "-";
+        if (!forget && staleTake && stale.Ok && stale.Calls.Count == 1)
+            takenCall = stale.Calls[0].Name.ToString();
+        output.WriteLine($"forget={forget}: stale poll={stalePoll} ({staleCount} events), stale take={staleTake}, event call={eventCall}, taken call={takenCall}");
+
+        // New posts still deliver their own exact result and final event.
+        agent.Post("set a timer for 5 minutes");
+        var next = agent.Take();
+        Assert.True(next.Ok, next.ToString());
+        Assert.Equal(1, next.Calls.Count);
+        Assert.True(next.Calls[0].Is("set_timer"));
+        Assert.True(next.Calls[0].TryGetInt32("minutes", out var minutes));
+        Assert.Equal(5, minutes);
+        Assert.True(agent.TryPoll(out var latest));
+        Assert.True(latest.TryGetEnd(out var last));
+        Assert.Equal(next.Calls[0].ToString(), last.Answer.Calls[0].ToString());
+        Assert.False(agent.TryTake(out _));
+        Assert.False(agent.TryPoll(out _));
+
+        Assert.True(!staleTake && !stalePoll && staleCount == 0,
+            $"A superseded post reappeared: stale take={staleTake}, stale events={staleCount}, event call={eventCall}, taken call={takenCall}");
+    }
+
     [Fact]
     public void DisposingWhileRunningDoesNotHang()
     {

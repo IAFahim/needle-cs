@@ -76,8 +76,21 @@ public sealed class NeedleService : IDisposable
     public Task Start(string cactPath, string toolsJson, NeedleOptions? options = null) =>
         thread.Run(() =>
         {
-            model = Model.Open(cactPath);
-            session = new NeedleSession(model, toolsJson, options);
+            // Do not replace the working pair until the new session is ready.
+            var nextModel = Model.Open(cactPath);
+            NeedleSession nextSession;
+            try { nextSession = new NeedleSession(nextModel, toolsJson, options); }
+            catch
+            {
+                nextModel.Dispose();
+                throw;
+            }
+            var previousSession = session;
+            var previousModel = model;
+            session = nextSession;
+            model = nextModel;
+            try { previousSession?.Dispose(); }
+            finally { previousModel?.Dispose(); }
         });
 
     public Task<CallResult> Complete(string query) => thread.Run(() => Started.Complete(query));
