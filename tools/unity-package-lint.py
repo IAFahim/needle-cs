@@ -50,6 +50,15 @@ def main():
     if not PACKAGE.is_dir():
         sys.exit(f"no package at {PACKAGE}")
 
+    manifest = json.loads((PACKAGE / "package.json").read_text(encoding="utf-8"))
+    if manifest.get("name") != "com.needle.inference":
+        problems.append("package.json: expected com.needle.inference")
+    version = manifest.get("version", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        problems.append("package.json: expected a three-component release version")
+    elif tuple(map(int, version.split("."))) < (0, 2, 1):
+        problems.append("package.json: the source runtime starts at 0.2.1")
+
     listed = git("ls-files", "--cached", "--others", "--exclude-standard", "--", str(PACKAGE))
     tracked = git("ls-files", "--cached", "--", str(PACKAGE))
     if listed.returncode != 0:
@@ -120,6 +129,8 @@ def main():
         references = asmdef.get("references", []) + asmdef.get("precompiledReferences", [])
         if "Needle.Inference.dll" in references:
             problems.append(f"{rel}: replace the plugin reference with Needle.Inference")
+        if rel == ENGINE / "Needle.Inference.asmdef" and name != "Needle.Inference":
+            problems.append(f"{rel}: preserve the public Needle.Inference assembly name")
         if name == "Needle.Inference" and (references or not asmdef.get("noEngineReferences")
                                             or not asmdef.get("allowUnsafeCode")):
             problems.append(f"{rel}: inference must be engine-free and allow unsafe code")

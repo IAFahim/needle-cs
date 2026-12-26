@@ -2,23 +2,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tools/check-unity-source.sh
-dotnet build tests/Needle.Tests -c Release
-tests=tests/Needle.Tests/bin/Release/net10.0
-common='FullyQualifiedName~Needle.Tests.ParityTests|FullyQualifiedName~Needle.Tests.KernelTests.HadamardIsOrthonormalAndSelfInverse|FullyQualifiedName~Needle.Tests.KernelTests.FakeA8SnapsToTheInt8Grid'
-simd='FullyQualifiedName~Needle.Tests.KernelTests.ExpMatchesLibmWithinSingleRounding|FullyQualifiedName~Needle.Tests.TierSelectionTests'
-
-for backend in UNITY_EDITOR ENABLE_IL2CPP; do
-    filter=$common
-    if [[ "$backend" == UNITY_EDITOR ]]; then
-        filter="$common|$simd"
-    fi
-    echo "Testing $backend"
-    output=out/unity-source/$backend
-    probe=$(mktemp -d "$output/tests.XXXXXXXX")
-    trap 'rm -rf "$probe"' EXIT
-    cp -R "$tests/." "$probe/"
-    cp "$output/Needle.Inference.dll" "$probe/"
-    dotnet vstest "$probe/Needle.Tests.dll" "--TestCaseFilter:$filter" -- RunConfiguration.TreatNoTestsAsError=true
-    rm -rf "$probe"
-    trap - EXIT
+editor="$PWD/out/unity-source/UNITY_EDITOR"
+portable="$PWD/out/unity-source/ENABLE_IL2CPP"
+dotnet build tests/Needle.Tests -c Release -p:NeedlePackageAssembly="$editor/Needle.Inference.dll"
+tests="$editor/tests/net10.0"
+cmp "$editor/Needle.Inference.dll" "$tests/Needle.Inference.dll"
+options=(RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false)
+echo "CoreCLR source assembly: full suite"
+dotnet vstest "$tests/Needle.Tests.dll" -- "${options[@]}"
+echo "IL2CPP symbols on the managed test runner: model and portable kernels"
+portable_cases=(
+    ParityTests
+    ChunkParityTests
+    BatchedDecodeTests.EngineBatchMatchesSingleFeed
+    SessionTests
+    KernelTests.HadamardIsOrthonormalAndSelfInverse
+    KernelTests.FakeA8SnapsToTheInt8Grid
+)
+filter=""
+for name in "${portable_cases[@]}"; do
+    filter+="${filter:+|}FullyQualifiedName~Needle.Tests.$name"
 done
+probe=$(mktemp -d "$portable/tests.XXXXXXXX")
+trap 'rm -rf "$probe"' EXIT
+cp -R "$tests/." "$probe/"
+cp "$portable/Needle.Inference.dll" "$probe/"
+dotnet vstest "$probe/Needle.Tests.dll" "--TestCaseFilter:$filter" -- "${options[@]}"

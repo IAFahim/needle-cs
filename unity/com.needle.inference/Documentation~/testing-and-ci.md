@@ -27,6 +27,7 @@ instead: `NEEDLE_REPO`, `NEEDLE_MODEL`, `NEEDLE_WHISTLE`, `NEEDLE_TOOLS`, `NEEDL
 
 ```bash
 tools/fetch.sh                      # once: model, Whistle and clips into ref/
+tools/unity-ci.sh source            # compile package source with Editor Roslyn and analyzers
 tools/unity-ci.sh lint              # no Unity needed: metas, GUIDs, tracked sources, C# 9 adapters, analyzer stamp
 tools/unity-ci.sh latency           # run .NET latency gates on an idle machine
 tools/unity-ci.sh fresh-install     # the package as a Git-URL install sees it, in an empty project
@@ -83,7 +84,12 @@ source assets through Unity. Run `tools/sync-unity.sh --check` to detect drift.
 
 Set `UNITY_DATA` to the Unity 7 Editor Data directory or `DOTNET_ROOT` to a .NET 10 installation.
 `tools/check-unity-source.sh` compiles both backend symbol sets with warnings as errors.
-`tools/test-unity-source.sh` also runs the kernel and model parity tests against each compiled assembly using the cached fixtures described in the root README.
+The GitHub-hosted `package-source` job in `.github/workflows/ci.yml` downloads the existing
+`ref-fixtures` artifact and runs `tools/test-unity-source.sh`. The script builds the test project
+against the package DLL and checks the copied assembly byte for byte. It runs the full CoreCLR
+suite, including the unmanaged table and direct prefill/decode dispatch checks. The portable
+assembly runs model, thread, chunk, session and batched parity with IL2CPP symbols on .NET.
+Actual IL2CPP translation and Burst activation require a Unity player.
 
 The compiler plugin remains separate: `Analyzers/Needle.Generators.dll` is built from
 `src/Needle.Generators` by `tools/pack-unity.sh` and stamped with a hash of the generator's own sources
@@ -121,12 +127,12 @@ Editor and CoreCLR players, the source assembly provides .NET 10 SIMD. IL2CPP us
 
 ## The CI workflow
 
-`.github/workflows/unity.yml` has two jobs:
+`.github/workflows/unity.yml` has the following package gates:
 
 - **Package layout, source compilation and analyzer stamp** on a GitHub-hosted runner: `tools/unity-package-lint.py` and
   `tools/pack-unity.sh --check`. It needs no Unity and runs for every pull request, forks included.
 - **Unity Editor, players and bench** on a self-hosted runner with the labels `self-hosted`,
-  `Linux`, `X64` and `unity`: fetch, lint, fresh install, EditMode, PlayMode, the Editor bench, the
+  `Linux`, `X64` and `unity`: fetch, compile both symbol sets with the Editor SDK and Unity analyzers, lint, fresh install, EditMode, PlayMode, the Editor bench, the
   IL2CPP and CoreCLR player benches, the native bench before and after them, and a comparison
   table in the run summary. A failed player build prints the errors from its build log.
   Logs, NUnit XML and bench JSON are uploaded as the `unity-<run>` artifact. It skips pull requests
@@ -163,7 +169,7 @@ On a Linux x64 PC with Unity:
 5. **Runner environment.** In the runner folder's `.env`, then restart the service:
    `NEEDLE_REF_CACHE=/home/<user>/needle-ref` (a persistent folder for the model files and the
    demo's Library) and, optionally, `UNITY_EDITOR=/home/<user>/Unity/Hub/Editor/<version>/Editor/Unity`.
-6. **Packages.** `git`, `curl`, `bash`, `tar` and `python3`. The Unity job needs no .NET SDK.
+6. **Packages.** `git`, `curl`, `bash`, `tar` and `python3`. Use the .NET 10 SDK for the latency tests. The source gate reads the SDK and Unity analyzers from the Editor Data directory.
 7. **Models.** Each run calls `tools/fetch.sh` into `NEEDLE_REF_CACHE`, which downloads only missing
    or changed files, so the PC must reach huggingface.co. The first run downloads several GB.
 8. **Check.** The runner shows as Idle under Settings → Runners; then Actions → Unity → Run workflow.

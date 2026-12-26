@@ -7,6 +7,20 @@ namespace Needle.Tests;
 
 public sealed unsafe class KernelTests
 {
+#if NEEDLE_SOURCE_HOST
+    [Fact]
+    public void PackageKernelsKeepTheIntrinsicTableAndRunTeamsDirectly()
+    {
+        Assert.True(Kernels.TryInstallSidecar(), NeedleRuntime.Describe());
+        Assert.Equal("net10-unmanaged", Kernels.Provider);
+        Assert.NotEqual(0, Kernels.Active.Softmax);
+        Assert.NotEqual(0, Kernels.Active.MatMulRows);
+        Assert.True(Kernels.Dispatch.IsEmpty);
+        Assert.Equal(0, Kernels.SidecarDecodeTeam);
+        Assert.Equal(0, Kernels.SidecarPrefillTeam);
+    }
+#endif
+
     [Fact]
     public void HadamardIsOrthonormalAndSelfInverse()
     {

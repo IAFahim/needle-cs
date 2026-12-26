@@ -112,6 +112,23 @@ jobs:
           retention-days: 1
           compression-level: 1
 
+  package-source:
+    name: Unity source host and portable parity
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ref-fixtures
+          path: ref
+      - name: Run the CoreCLR suite and portable parity against the package
+        run: tools/test-unity-source.sh
+
   test:
     name: Test (${{ matrix.name }} / ${{ matrix.shard }})
     needs: fixtures

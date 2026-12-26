@@ -88,7 +88,7 @@ flowchart LR
    - `NeedleHost` owns the model and inference thread, optionally batching up to `MaxBatchSize` (ceiling `16`) concurrent stateless requests through `BatchedSession`.
 
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**
-   - The engine dispatches 27 hot kernels through `Kernels.Active` (`KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
+   - The engine dispatches 27 hot kernels through `Kernels.Dispatch` (the internal view of `Kernels.Active`, a `KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
    - For archives with 4-bit projections, .NET NEON rounds activation and attention-cache values to nearest even, matching x64 and scalar rounding. The scalar CQ matmul removes the codebook bias before scaling each group and accumulates the centered products in double precision. Floating-point reductions can still differ across tiers.
    - **Priority order in Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
      1. **`net10-unmanaged`**: On Unity 7 CoreCLR, the source host installs the function pointers from the same assembly. Engine calls use the direct intrinsic implementations and direct team scheduling to avoid re-entering the exported table.

@@ -291,7 +291,8 @@ tools/sync-unity.sh            # update the engine mirror
 tools/sync-unity.sh --check    # detect missing, changed or extra files
 tools/pack-unity.sh            # also rebuild the Roslyn generator after generator edits
 tools/pack-unity.sh --check    # check the mirror and generator stamp
-tools/test-unity-source.sh     # .NET 10 compiler and model parity on both symbol sets
+tools/unity-ci.sh source       # compile both backends with the selected Editor SDK and analyzers
+tools/test-unity-source.sh     # full package CoreCLR suite and managed portable parity with fixtures
 ```
 
 The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and player benches, and a clean Git-URL-style import) run with `tools/unity-ci.sh` on any machine with Unity 7, and in the `Unity` workflow on a self-hosted runner. How to run them and set up the runner: [testing-and-ci.md](unity/com.needle.inference/Documentation~/testing-and-ci.md).
