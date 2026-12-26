@@ -2570,11 +2570,12 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             view.Length += rk - rs + 1;
             rs = rk + 1;
         }
-        for (var i = 0; i < headCount; i++)
+        if (headCount > 0)
         {
-            PrepareHead(headRows[i]);
-            var head = new MatMulBatch(headAct, 1);
-            head.Add(model.Embedding, batchLogits + (long)i * model.Embedding.Rows, model.Embedding.Rows);
+            for (var i = 0; i < headCount; i++)
+                PrepareHeadVectors(stream + (long)headRows[i] * streamWidth, model.FinalNorm, dim, scratch, dimAct.Slice(i));
+            var head = new MatMulBatch(dimAct, headCount);
+            head.Add(model.Embedding, batchLogits, model.Embedding.Rows);
             clock.PoolRun();
             MatMulBatch.Run(pool, &head);
         }
@@ -2709,6 +2710,17 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         Buffer.MemoryCopy(first, cur + width, width * 4, width * 4);
     }
 
+    static void RunSlotAttention(void* context, int task)
+    {
+        var plan = (AttentionBatch*)context;
+        while (task >= plan->TeamTasks)
+        {
+            task -= plan->TeamTasks;
+            plan++;
+        }
+        AttentionBatch.RunTask(plan, task);
+    }
+
     void RunAttentionBatch(int l, in LayerWeights w, int* rowSlots, int count)
     {
         for (var t = 0; t < count; t++)
@@ -2736,6 +2748,10 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         MatMulBatch.Run(pool, &projections);
         clock.Lap(Stage.AttentionQkvg);
 
+        const int maxPlans = 16;
+        var plans = stackalloc AttentionBatch[Math.Min(count, maxPlans)];
+        var planCount = 0;
+        var tasks = 0;
         var half = g.QkDim / 2;
         for (var rs = 0; rs < count;)
         {
@@ -2807,11 +2823,22 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 Heads = g.Heads, KvHeads = g.KvHeads, QkDim = g.QkDim, VDim = g.VDim, Position = enter,
                 Window = g.IsGlobal(l) ? 0 : g.SlidingWindow, Capacity = capacity, CausalRows = true,
             };
+            var group = rs * g.KvHeads;
+            var partials = attnPartials == null ? null
+                : attnPartials + (long)group * AttentionBatch.MaxSplitChunks * Attention.PartialFloats;
+            attention.Plan(pool.Threads, rk - rs + 1, partials, attnArrivals + group);
+            if (attention.UsesChunks)
+                new Span<int>(attnArrivals + group, (rk - rs + 1) * g.KvHeads).Clear();
+            plans[planCount++] = attention;
+            tasks += attention.TeamTasks;
+            rs = rk + 1;
+            if (rs < count && planCount < maxPlans) continue;
             clock.Lap(Stage.AttentionPostProjection);
             clock.PoolRun();
-            AttentionBatch.Run(pool, &attention, rk - rs + 1, attnPartials, attnArrivals);
+            pool.Run(&RunSlotAttention, plans, tasks);
             clock.Lap(Stage.AttentionCore);
-            rs = rk + 1;
+            planCount = 0;
+            tasks = 0;
         }
 
         for (var t = 0; t < count; t++)
