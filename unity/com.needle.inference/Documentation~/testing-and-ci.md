@@ -91,6 +91,29 @@ suite, including the unmanaged table and direct prefill/decode dispatch checks. 
 assembly runs model, thread, chunk, session and batched parity with IL2CPP symbols on .NET.
 Actual IL2CPP translation and Burst activation require a Unity player.
 
+### Static lifetimes in Unity
+
+`Needle.Inference` has `noEngineReferences`. The package host supplies the internal
+`NoAutoStaticsCleanup` marker for that assembly. Each marked field or property belongs to the
+managed domain and keeps its normal owner when play mode changes without a domain reload.
+
+- Handle tables retain the lock, live entries, free list and per-slot generations together.
+  Disposing a copied value removes the matching generation once. The owning API releases the
+  session or model. A later allocation must never revive an old handle.
+- Engine snapshot owners and grammar serials stay monotonic. Allocator totals, topology,
+  voice data, pronunciation tables, immutable sentinels, resampler coefficients and shared
+  locks follow their normal .NET lifetimes.
+- Portable delegate roots stay reachable for the lifetime of the published function pointers.
+  Kernel table, provider, projection and team metadata change together through `Kernels.Install`
+  and `Kernels.Reset`. The Burst registration removes its owned pointers on play transitions and
+  code unload. Zeroing individual slots would bypass that ownership protocol.
+
+`tools/unity-ci.sh source` runs the selected Editor's compiler without launching Unity.
+The analyzer options, lifecycle symbol and project additional file activate static analysis.
+The check first requires both UAL0010 and UAL0013 on an intentionally unowned static in a
+separate probe. Then it compiles both package profiles with warnings as errors. An SDK-only
+hosted run checks compilation and runtime parity. Lifecycle acceptance requires the Editor tools.
+
 The compiler plugin remains separate: `Analyzers/Needle.Generators.dll` is built from
 `src/Needle.Generators` by `tools/pack-unity.sh` and stamped with a hash of the generator's own sources
 (`gen-sha256:`), so a change there without a rebuild also fails the check. A current stamp keeps the existing binary. Run `tools/pack-unity.sh --dlls-only` to force a compiler plugin rebuild with the installed SDK.

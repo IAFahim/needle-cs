@@ -10,6 +10,9 @@ public static class ChotuVoice
 {
     public const int Dim = ChotuModel.VoiceDim;
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     public static readonly IReadOnlyList<string> BuiltIn = new[] { "af_heart", "af_bella", "af_nicole", "am_adam", "am_fenrir", "am_michael", "bf_emma", "bm_lewis" };
 
     public static float[] Load(string path)

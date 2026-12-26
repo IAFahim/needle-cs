@@ -54,6 +54,9 @@ public sealed record FunctionCall(string Name, string ArgumentsJson);
 
 public sealed record CallValidation(bool Repaired, bool Negated, bool Invalid, IReadOnlyList<string> Ungrounded)
 {
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     public static CallValidation Clean { get; } = new(false, false, false, Array.Empty<string>());
 
     public bool IsClean => !Repaired && !Negated && !Invalid && Ungrounded.Count == 0;

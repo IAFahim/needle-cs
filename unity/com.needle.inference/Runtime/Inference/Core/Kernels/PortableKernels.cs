@@ -31,26 +31,89 @@ internal static unsafe class PortableKernels
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate float FakeA8Fn(float* x, int n);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate float BestProbabilityFn(float* values, int count, float best);
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly MatMulRowsFn MatMulRowsHolder = MatMulRowsEntry;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HadamardMlpFn HadamardMlpHolder = HadamardMlpEntry;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly RmsFakeA8Fn RmsFakeA8Holder = PortableVector.RmsFakeA8;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly CenteredRmsFakeA8Fn CenteredRmsFakeA8Holder = PortableVector.CenteredRmsFakeA8;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly GateFakeA8Fn GateFakeA8Holder = PortableVector.GateFakeA8;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly PostNormAddFn PostNormAddHolder = PortableVector.PostNormAdd;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly CombineDiff4Fn CombineDiff4Holder = PortableVector.CombineDiff4;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Mix4Fn Mix4Holder = PortableVector.Mix4;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Combine4Fn Combine4Holder = PortableVector.Combine4;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Taps3Fn Taps3Holder = PortableVector.Taps3;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly RopeFn RopeHolder = PortableVector.Rope;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly ZeroCenteredRmsFn ZeroCenteredRmsHolder = PortableVector.ZeroCenteredRms;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly RmsUnitFn RmsUnitHolder = PortableVector.RmsUnit;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly SoftmaxFn SoftmaxHolder = PortableVector.Softmax;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly DotFn DotHolder = PortableVector.Dot;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly AddScaledFn AddScaledHolder = PortableVector.AddScaled;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly ScaleAddFn ScaleAddHolder = PortableVector.ScaleAdd;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly MultiplyAccumulateFn MultiplyAccumulateHolder = PortableVector.MultiplyAccumulate;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly QuantizeInt8Fn QuantizeInt8Holder = PortableVector.QuantizeInt8;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly FakeA8Fn FakeA8Holder = PortableVector.FakeA8;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly BestProbabilityFn BestProbabilityHolder = PortableVector.BestProbability;
 
     static void MatMulRowsEntry(Cq* w, Activations* a, int tokens, float* y, int ldy, int rowStart, int rowEnd) =>

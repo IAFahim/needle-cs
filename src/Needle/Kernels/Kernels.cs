@@ -11,18 +11,37 @@ public static partial class Kernels
     internal const int ProjectionKernelAbi = 1;
 
 #if !NEEDLE_SIMD
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly object InitGate = new();
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static volatile bool defaultResolved;
 #endif
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     internal static nint SidecarDecodeTeam;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     internal static nint SidecarPrefillTeam;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     internal static nint QuantizeInt8Nearest;
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     public static KernelTable Active;
 
 #if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
     static readonly KernelTable Direct = default;
+    [NoAutoStaticsCleanup]
     static bool useCompiledKernels;
 
     internal static ref readonly KernelTable Dispatch =>
@@ -31,6 +50,9 @@ public static partial class Kernels
     internal static ref readonly KernelTable Dispatch => ref Active;
 #endif
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     public static string? Provider { get; private set; }
 
     public static bool IsInstalled => Provider != null;

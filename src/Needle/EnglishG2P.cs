@@ -33,6 +33,9 @@ public sealed class EnglishG2P
     static readonly Regex DoubledIng = new(@"([bcdgklmnprstvxz])\1ing$|cking$", RegexOptions.CultureInvariant);
     static readonly Regex NumberSuffix = new(@"[a-z']+$", RegexOptions.CultureInvariant);
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Dictionary<string, (string Unit, string Sub)> Currencies = new()
     {
         ["$"] = ("dollar", "cent"),
@@ -40,9 +43,21 @@ public sealed class EnglishG2P
         ["€"] = ("euro", "cent"),
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Dictionary<string, string> Symbols = new() { ["%"] = "percent", ["&"] = "and", ["+"] = "plus", ["@"] = "at" };
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Dictionary<string, string> AddSymbols = new() { ["."] = "dot", ["/"] = "slash" };
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> PunctTags = new() { ".", ",", "-LRB-", "-RRB-", "``", "\"\"", "''", ":", "$", "#", "NFP" };
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly Dictionary<string, string> PunctTagPhonemes = new() { ["-LRB-"] = "(", ["-RRB-"] = ")", ["``"] = "“", ["\"\""] = "”", ["''"] = "”" };
     static readonly string[] Ordinals = { "st", "nd", "rd", "th" };
 
@@ -768,34 +783,55 @@ public sealed class EnglishG2P
         return tokens;
     }
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Modals = new(StringComparer.OrdinalIgnoreCase)
     {
         "to", "will", "would", "can", "could", "should", "must", "may", "might", "shall", "do", "does", "did", "don't", "doesn't", "didn't",
         "won't", "wouldn't", "can't", "cannot", "couldn't", "shouldn't", "mustn't", "please", "let's", "not", "never", "i'll", "you'll", "we'll", "they'll",
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Subjects = new(StringComparer.OrdinalIgnoreCase) { "i", "you", "we", "they", "he", "she", "it", "who" };
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Perfects = new(StringComparer.OrdinalIgnoreCase)
     {
         "have", "has", "had", "having", "was", "were", "been", "be", "being", "is", "are", "am", "i've", "you've", "we've", "they've", "i'd", "he's", "she's", "it's",
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Determiners = new(StringComparer.OrdinalIgnoreCase)
     {
         "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our", "their", "some", "any", "no", "every", "each", "fresh", "new", "old", "good", "great",
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Complementizers = new(StringComparer.OrdinalIgnoreCase)
     {
         "so", "such", "said", "says", "say", "think", "thinks", "thought", "know", "knows", "knew", "believe", "believes", "believed", "hope", "hoped",
         "mean", "means", "meant", "sure", "now", "given", "except", "than", "realize", "realized", "show", "shows", "showed", "found", "feel", "felt", "way",
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> PronounsAfterThat = new(StringComparer.OrdinalIgnoreCase)
     {
         "i", "you", "we", "they", "he", "she", "it", "the", "a", "an", "there", "this", "these", "those", "my", "your", "our", "their", "his", "her", "its",
     };
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> ThatAsDeterminerNext = new(StringComparer.OrdinalIgnoreCase) { "is", "was", "'s", "will", "would", "can", "could", "does", "did", "has", "had" };
 
     static void TagContext(List<Tok> tokens)
@@ -892,6 +928,9 @@ public sealed class EnglishG2P
         return Abbreviations.Contains(core);
     }
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly HashSet<string> Abbreviations = new(StringComparer.Ordinal)
     {
         "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Sr.", "Jr.", "St.", "Mt.", "Ft.", "Gen.", "Gov.", "Sen.", "Rep.", "Rev.", "Capt.", "Lt.", "Col.", "Sgt.",
@@ -1006,6 +1045,9 @@ public sealed class EnglishG2P
 
     sealed class ReferenceComparer : IEqualityComparer<List<Tok>>
     {
+#if NEEDLE_SOURCE_HOST
+        [NoAutoStaticsCleanup]
+#endif
         public static readonly ReferenceComparer Instance = new();
         public bool Equals(List<Tok>? x, List<Tok>? y) => ReferenceEquals(x, y);
         public int GetHashCode(List<Tok> obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);

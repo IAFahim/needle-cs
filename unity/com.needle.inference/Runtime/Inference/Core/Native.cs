@@ -14,7 +14,13 @@ internal static unsafe class Mem
     public static bool CountersEnabled => false;
 #endif
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long allocations;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long allocatedBytes;
 
     public static long Allocations => Volatile.Read(ref allocations);

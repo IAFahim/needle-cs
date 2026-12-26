@@ -14,6 +14,9 @@ internal static unsafe class PortableAttention
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void AttentionTileEntry(AttentionTile* tile);
 
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly AttentionTileEntry Holder = Entry;
 
     public static nint Address => Marshal.GetFunctionPointerForDelegate(Holder);

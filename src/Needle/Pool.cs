@@ -72,6 +72,9 @@ internal sealed unsafe class Pool : IDisposable
     readonly long spinTicks;
     readonly long waitTicks;
     readonly object gate = new();
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static readonly object BarrierGate = new();
     const int ProbeMinRuns = 16;
     const int ProbeMaxRuns = 1024;

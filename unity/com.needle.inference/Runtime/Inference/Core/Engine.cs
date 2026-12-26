@@ -88,6 +88,9 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     int specLength;
     float* qkvHistory, engramHistory;
     int* previousTokens;
+#if NEEDLE_SOURCE_HOST
+    [NoAutoStaticsCleanup]
+#endif
     static long nextSnapshotOwner;
     readonly long snapshotOwner = Interlocked.Increment(ref nextSnapshotOwner);
     bool hasPrefix;
