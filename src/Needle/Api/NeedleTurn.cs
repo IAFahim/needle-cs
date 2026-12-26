@@ -572,14 +572,15 @@ public readonly partial struct NeedleAgent
     {
         var state = State;
         var log = state.Log;
-        if (log == null || state.Mailbox == null)
+        var version = state.Mailbox?.PostedVersion ?? 0;
+        if (log == null || version == 0 || version != state.Version)
         {
             events = default;
             return false;
         }
         var published = log.Published;
         var from = log.Polled;
-        events = new TurnEvents(state, state.Version, from, published - from);
+        events = new TurnEvents(state, version, from, published - from);
         log.Polled = published;
         return published > from;
     }

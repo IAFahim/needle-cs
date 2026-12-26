@@ -42,6 +42,13 @@ portable_cases=(
     SessionTests
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
+    RealFftSizeKernelTests
+    SpeechKernelTests.RealFftMatchesTheDefinition
+    ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
+    ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
+    AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
+    TurnStreamTests.PostedTurnsReportProgressAndMatchAsking
+    TurnStreamTests.EventViewsGoStaleWithTheNextTurn
 )
 filter=""
 for name in "${portable_cases[@]}"; do

@@ -28,6 +28,7 @@ internal sealed class AgentMailbox
     readonly ManualResetEventSlim wake = new(false);
     readonly ManualResetEventSlim finished = new(true);
     int phase;
+    int postedVersion;
     int length;
     bool toolResult;
     volatile bool stopping;
@@ -42,7 +43,9 @@ internal sealed class AgentMailbox
 
     public bool Busy => Volatile.Read(ref phase) is Queued or Running;
 
-    public bool HasResult => Volatile.Read(ref phase) == Done;
+    public int PostedVersion => Volatile.Read(ref postedVersion);
+
+    public bool HasResult => Volatile.Read(ref phase) == Done && PostedVersion == state.Version;
 
     public bool TryPost(ReadOnlySpan<char> text, bool asToolResult)
     {
@@ -51,10 +54,9 @@ internal sealed class AgentMailbox
         var count = Encoding.UTF8.GetByteCount(text);
         if (count > state.Input.Length)
         {
-            state.Invalidate();
-            state.Log!.Reset();
+            var log = PreparePost();
             state.Record(NeedleSession.FailedBeforeRun(FailureReason.InputTooLong), state.Calls);
-            state.Log.Finish(state.Kind);
+            log.Finish(state.Kind);
             Volatile.Write(ref phase, Done);
             return true;
         }
@@ -68,10 +70,9 @@ internal sealed class AgentMailbox
         state.ThrowIfStreaming();
         if (utf8.Length > state.Input.Length)
         {
-            state.Invalidate();
-            state.Log!.Reset();
+            var log = PreparePost();
             state.Record(NeedleSession.FailedBeforeRun(FailureReason.InputTooLong), state.Calls);
-            state.Log.Finish(state.Kind);
+            log.Finish(state.Kind);
             Volatile.Write(ref phase, Done);
             return true;
         }
@@ -81,10 +82,18 @@ internal sealed class AgentMailbox
 
     public void Cancel() => cancelQueued = true;
 
-    bool Enqueue(int bytes, bool asToolResult)
+    TurnLog PreparePost()
     {
         state.Invalidate();
-        state.Log!.Reset();
+        var log = state.Log!;
+        log.Reset();
+        Volatile.Write(ref postedVersion, state.Version);
+        return log;
+    }
+
+    bool Enqueue(int bytes, bool asToolResult)
+    {
+        PreparePost();
         cancelQueued = false;
         length = bytes;
         toolResult = asToolResult;
@@ -94,10 +103,16 @@ internal sealed class AgentMailbox
         return true;
     }
 
-    public bool TryTake()
+    public bool TryTake(out int version)
     {
+        version = 0;
         if (Volatile.Read(ref phase) != Done) return false;
+        var posted = PostedVersion;
         Volatile.Write(ref phase, Idle);
+        // A completed result belongs to the posting turn, not a later Ask,
+        // Begin or Forget that may have superseded it.
+        if (posted == 0 || posted != state.Version) return false;
+        version = posted;
         return true;
     }
 
@@ -191,9 +206,9 @@ public readonly partial struct NeedleAgent
     public bool TryTake(out Answer answer)
     {
         var state = State;
-        if (state.Mailbox is { } mailbox && mailbox.TryTake())
+        if (state.Mailbox is { } mailbox && mailbox.TryTake(out var version))
         {
-            answer = new Answer(state, state.Version);
+            answer = new Answer(state, version);
             return true;
         }
         answer = default;
@@ -205,7 +220,7 @@ public readonly partial struct NeedleAgent
         var state = State;
         var mailbox = state.Mailbox ?? throw new InvalidOperationException("nothing was posted to this agent");
         mailbox.WaitForResult();
-        if (!mailbox.TryTake()) throw new InvalidOperationException("nothing was posted to this agent, or its answer was already taken");
-        return new Answer(state, state.Version);
+        if (!mailbox.TryTake(out var version)) throw new InvalidOperationException("nothing was posted to this agent, or its answer was already taken");
+        return new Answer(state, version);
     }
 }
