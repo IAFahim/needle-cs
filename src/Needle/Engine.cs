@@ -1081,13 +1081,13 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
         var tileStride = Math.Max(128, 4 * g.HadaCols);
         var tileScratch = (float*)(((nuint)(job.MlpScratch + HadamardMlp.ScratchFloats(dim, g.HadaRows * g.HadaCols)) + 31) & ~(nuint)31) + member * tileStride;
 #if NEEDLE_SIMD
-        var simdAttnGate = (Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.GateFakeA8 == null)) && g.OutputWidth == g.Heads * g.VDim;
+        var simdAttnGate = (Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Dispatch.Prepare == null && (void*)Kernels.Dispatch.GateFakeA8 == null)) && g.OutputWidth == g.Heads * g.VDim;
         var parallelPool = members > 1 && job.Confidence != null;
         var parallelMlp = members > 1 && HadamardMlp.CanSplit(g.HadaRows, g.HadaCols);
         var splitPrepare = members > 1 && Quant.CanSplitRmsFakeA8 && (parallelMlp || Simd.UseNeon);
 #else
         var parallelPool = members > 1 && job.Confidence != null;
-        const bool parallelMlp = false;
+        var parallelMlp = false;
         const bool splitPrepare = false;
 #endif
         var splitHyper = members > 1;
@@ -1152,7 +1152,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
                 job.Clock.Lap(Stage.HyperPrepare);
 
 #if NEEDLE_SIMD
-                if (Simd.UseAvx && (void*)Kernels.Active.MatMulRows == null)
+                if (Simd.UseAvx && (void*)Kernels.Dispatch.MatMulRows == null)
                 {
                     Gemv.RowsPhi(
                         job.Hyper.PhiPre.Slice(l * Lanes, Lanes), job.PreOut,
@@ -1504,7 +1504,7 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
     {
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.TapsHead(taps, stride, h0, h1, h2, dst, live0, live1, n); return; }
-        if ((void*)Kernels.Active.Taps3 == null && Simd.Enabled && !Simd.UseNeon && Avx.IsSupported && Fma.IsSupported)
+        if ((void*)Kernels.Dispatch.Taps3 == null && Simd.Enabled && !Simd.UseNeon && Avx.IsSupported && Fma.IsSupported)
         {
             for (var c = 0; c < n; c += 8)
             {

@@ -2,6 +2,7 @@
     "name": "Needle.Kernels.Burst.Tests",
     "rootNamespace": "Needle.BurstKernels",
     "references": [
+        "Needle.Inference",
         "Unity.Burst",
         "Needle.Kernels.Burst",
         "Needle.Unity",

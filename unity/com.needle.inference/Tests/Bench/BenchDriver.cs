@@ -251,7 +251,7 @@ namespace Needle.Bench
 
         internal static string SimdTier()
         {
-            string tier = ReadTier("Needle.Tiers, Needle.Inference.Net10") ?? ReadTier("Needle.Tiers, Needle.Inference") ?? "unknown";
+            string tier = ReadTier("Needle.Tiers, Needle.Inference") ?? "unknown";
             string provider = null;
             try
             {

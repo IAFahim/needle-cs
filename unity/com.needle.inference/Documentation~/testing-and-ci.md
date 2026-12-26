@@ -8,7 +8,7 @@ runner, so a run by hand and a CI run do the same thing.
 
 | Assembly | Mode | Needs the model | What it checks |
 |---|---|---|---|
-| `Needle.Unity.Tests` (`Tests/Runtime`) | EditMode | some tests | The two plugin DLLs carry the same source stamp, a CoreCLR Editor runs the `net10.0` kernels, the kernel table is installed, `ModelLoader` paths and errors, the unmanaged channel rings, the Burst `NeedleSystem` in a private `World`, and end to end: tool calls from a session and from `NeedleHost`, zero managed allocation on the span API, Whistle transcribing `record.wav`. |
+| `Needle.Unity.Tests` (`Tests/Runtime`) | EditMode | some tests | The model and SIMD exports share one compiled source assembly, a CoreCLR Editor runs the `net10.0` kernels, the kernel table is installed, `ModelLoader` paths and errors, the unmanaged channel rings, the Burst `NeedleSystem` in a private `World`, and end to end: tool calls from a session and from `NeedleHost`, zero managed allocation on the span API, Whistle transcribing `record.wav`. |
 | `Needle.Unity.PlayMode.Tests` (`Tests/PlayMode`) | PlayMode | yes | `NeedleHost` answers while frames keep ticking, and submitting plus polling costs the main thread under 1 ms in every frame (`NEEDLE_FRAME_BUDGET_MS` changes the budget). The game-path bench asks the game tool set `NEEDLE_REPS` times over and fails when an ask fails or when submitting or polling allocates on the main thread; it reports main-thread microseconds per ask, frame-time spikes while the model runs and engine latency against the Unity targets of the 4.x plan (`gamepath-playmode.json`). |
 | `Needle.Conformance.Tests`, `Needle.Kernels.Burst.Tests`, `Needle.Probe.Tests` | EditMode | no | The Burst kernels against the managed reference kernels, and the runtime probe. |
 | `Needle.Bench.Tests` | EditMode | yes | The golden-set bench inside the Editor; writes `needle.bench-e2e/1` JSON. |
@@ -27,7 +27,7 @@ instead: `NEEDLE_REPO`, `NEEDLE_MODEL`, `NEEDLE_WHISTLE`, `NEEDLE_TOOLS`, `NEEDL
 
 ```bash
 tools/fetch.sh                      # once: model, Whistle and clips into ref/
-tools/unity-ci.sh lint              # no Unity needed: metas, GUIDs, tracked DLLs, C# 9 syntax, DLL stamps
+tools/unity-ci.sh lint              # no Unity needed: metas, GUIDs, tracked sources, C# 9 adapters, analyzer stamp
 tools/unity-ci.sh latency           # run .NET latency gates on an idle machine
 tools/unity-ci.sh fresh-install     # the package as a Git-URL install sees it, in an empty project
 tools/unity-ci.sh editmode
@@ -73,18 +73,21 @@ like a Git URL, and imports it into an empty project. It catches what a `file:` 
 an untracked or git-ignored DLL, a file without a `.meta`, a test assembly that compiles outside
 `testables` (#56).
 
-## The plugin DLLs
+## Engine sources
 
-`Runtime/Plugins/netstandard2.1/Needle.Inference.dll` and
-`Runtime/Plugins/net10.0/Needle.Inference.Net10.dll` are built from `src/Needle` by
-`tools/pack-unity.sh` and committed. The build is deterministic and stamps each DLL with a hash of
-the sources (`AssemblyMetadata("Needle.SourceStamp")`). After any change under `src/Needle`, run
-`tools/pack-unity.sh` and commit both DLLs; `tools/pack-unity.sh --check` (run by CI) fails while
-they are stale. Use `tools/pack-unity.sh --dlls-only` to rebuild with the existing plugin metadata.
+Run `tools/sync-unity.sh` after editing `src/Needle`. Unity compiles the mirror in
+`Runtime/Inference/Core` with its local C# 14 response file. The sync adds the backend guard
+for SIMD and derives friend assemblies from the .NET project. It preserves existing metadata.
+Import new files in Unity and commit the generated metadata with the sources. Remove obsolete
+source assets through Unity. Run `tools/sync-unity.sh --check` to detect drift.
 
-The source generator ships the same way: `Analyzers/Needle.Generators.dll` is built from
-`src/Needle.Generators` by the same script and stamped with a hash of the generator's own sources
-(`gen-sha256:`), so a change there without a rebuild also fails the check.
+Set `UNITY_DATA` to the Unity 7 Editor Data directory or `DOTNET_ROOT` to a .NET 10 installation.
+`tools/check-unity-source.sh` compiles both backend symbol sets with warnings as errors.
+`tools/test-unity-source.sh` also runs the kernel and model parity tests against each compiled assembly using the cached fixtures described in the root README.
+
+The compiler plugin remains separate: `Analyzers/Needle.Generators.dll` is built from
+`src/Needle.Generators` by `tools/pack-unity.sh` and stamped with a hash of the generator's own sources
+(`gen-sha256:`), so a change there without a rebuild also fails the check. A current stamp keeps the existing binary. Run `tools/pack-unity.sh --dlls-only` to force a compiler plugin rebuild with the installed SDK.
 
 ## Comparing with the native library
 
@@ -114,14 +117,13 @@ system's `libtinfo.so.6` and the 64-bit `libxml2` from Unity's own sysroots into
 checkout changes. When that is not enough, the manual fix in `il2cpp-players.md` still applies.
 
 The `simd` field of a report names the tier of the kernels that ran and their provider. In the
-Editor and a CoreCLR player that is the `net10.0` sidecar; an IL2CPP player has no sidecar and runs
-the Burst or `netstandard2.1` kernels.
+Editor and CoreCLR players, the source assembly provides .NET 10 SIMD. IL2CPP uses Burst and the portable kernels.
 
 ## The CI workflow
 
 `.github/workflows/unity.yml` has two jobs:
 
-- **Package layout and DLL stamps** on a GitHub-hosted runner: `tools/unity-package-lint.py` and
+- **Package layout, source compilation and analyzer stamp** on a GitHub-hosted runner: `tools/unity-package-lint.py` and
   `tools/pack-unity.sh --check`. It needs no Unity and runs for every pull request, forks included.
 - **Unity Editor, players and bench** on a self-hosted runner with the labels `self-hosted`,
   `Linux`, `X64` and `unity`: fetch, lint, fresh install, EditMode, PlayMode, the Editor bench, the

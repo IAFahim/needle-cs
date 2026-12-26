@@ -1,0 +1,6 @@
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("needle")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.PrefixBaker")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Unity")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Unity.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Kernels.Burst")]

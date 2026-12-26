@@ -150,7 +150,13 @@ internal static class Tiers
         NoEvex = Environment.GetEnvironmentVariable("NEEDLE_NOEVEX") != null,
     };
 
-    static CpuTier Select() => Resolve(Environment.GetEnvironmentVariable("NEEDLE_TIER"));
+    static CpuTier Select()
+    {
+#if NEEDLE_SOURCE_HOST
+        if (Environment.GetEnvironmentVariable("NEEDLE_FORCE_BURST") != null) return CpuTier.Scalar;
+#endif
+        return Resolve(Environment.GetEnvironmentVariable("NEEDLE_TIER"));
+    }
 
     internal static CpuTier Resolve(string? raw) => Resolve(raw, Detected, Switches());
 #else

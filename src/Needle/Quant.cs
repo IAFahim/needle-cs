@@ -71,7 +71,7 @@ internal static unsafe class Quant
 
     public static float FakeA8(float* x, int n)
     {
-        var kernelFp = Kernels.Active.FakeA8;
+        var kernelFp = Kernels.Dispatch.FakeA8;
         if ((void*)kernelFp != null)
         {
             return InvokeFakeA8(kernelFp, x, n);
@@ -108,7 +108,7 @@ internal static unsafe class Quant
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { return Neon.QuantizeInt8(x, n, destination, roundToNearest); }
 #endif
-        var kernelFp = Kernels.Active.QuantizeInt8;
+        var kernelFp = Kernels.Dispatch.QuantizeInt8;
         if (roundToNearest && Kernels.QuantizeInt8Nearest != 0) kernelFp = Kernels.QuantizeInt8Nearest;
         if ((void*)kernelFp != null)
         {
@@ -290,7 +290,7 @@ internal static unsafe class Quant
         PrepareFakeGroupsRange(x, a8Peak, rmsInv, bits, a, 0, a.Groups);
 
     internal static bool CanSplitRmsFakeA8 =>
-        Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.RmsFakeA8 == null);
+        Simd.UseNeon || (Simd.UseAvx && (void*)Kernels.Dispatch.Prepare == null && (void*)Kernels.Dispatch.RmsFakeA8 == null);
 
     [SkipLocalsInit]
     internal static void PrepareFakeGroupsRange(float* x, float a8Peak, float rmsInv, int bits, in Activations a, int groupStart, int groupEnd)
@@ -319,7 +319,7 @@ internal static unsafe class Quant
     {
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { NeonPrepare.RmsFakeA8(x, cols, bits, a); return; }
-        if (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.RmsFakeA8 == null)
+        if (Simd.UseAvx && (void*)Kernels.Dispatch.Prepare == null && (void*)Kernels.Dispatch.RmsFakeA8 == null)
         {
             Ops.RmsStats(x, cols, out var inv, out var rawPeak);
             PrepareFakeGroups(x, rawPeak * inv, inv, bits, a);
@@ -335,7 +335,7 @@ internal static unsafe class Quant
     {
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { NeonPrepare.GateFakeA8(x, gate, cols, bits, a); return; }
-        if (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.GateFakeA8 == null)
+        if (Simd.UseAvx && (void*)Kernels.Dispatch.Prepare == null && (void*)Kernels.Dispatch.GateFakeA8 == null)
         {
             var peak0 = Vector256<float>.Zero;
             var peak1 = Vector256<float>.Zero;
@@ -368,7 +368,7 @@ internal static unsafe class Quant
     {
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { NeonPrepare.CenteredRmsFakeA8(x, normScale, cols, bits, a); return; }
-        if (Simd.UseAvx && (void*)Kernels.Active.Prepare == null && (void*)Kernels.Active.CenteredRmsFakeA8 == null)
+        if (Simd.UseAvx && (void*)Kernels.Dispatch.Prepare == null && (void*)Kernels.Dispatch.CenteredRmsFakeA8 == null)
         {
             Ops.CenteredRmsStats(x, normScale, cols, out var inv, out var rawPeak);
             var a8Peak = rawPeak * inv;
@@ -469,7 +469,7 @@ internal static unsafe class Quant
             return;
         }
 #endif
-        var kernelFp = Kernels.Active.Prepare;
+        var kernelFp = Kernels.Dispatch.Prepare;
         if ((void*)kernelFp != null)
         {
             if (groupStart == 0 && groupCount == a.Groups)
@@ -576,7 +576,7 @@ internal static unsafe class Quant
 
     public static void GatherRow(in Cq w, int row, float* destination)
     {
-        var kernelFp = Kernels.Active.GatherRow;
+        var kernelFp = Kernels.Dispatch.GatherRow;
         if ((void*)kernelFp != null)
         {
             InvokeGatherRow(kernelFp, w, row, destination);
@@ -628,7 +628,7 @@ internal static unsafe class Quant
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.MatMulRows(w, a, tokens, y, ldy, rowStart, rowEnd); return; }
 #endif
-        var kernelFp = Kernels.Active.MatMulRows;
+        var kernelFp = Kernels.Dispatch.MatMulRows;
         if ((void*)kernelFp != null)
         {
             InvokeMatMulRows(kernelFp, w, a, tokens, y, ldy, rowStart, rowEnd);

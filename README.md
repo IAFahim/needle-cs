@@ -266,17 +266,20 @@ python3 tools/golden_whistle.py
 # Build NativeAOT CLI
 dotnet publish src/Needle.Cli -c Release
 
-# Build Unity netstandard2.1 DLL
+# Build the standalone netstandard2.1 library
 dotnet build src/Needle -f netstandard2.1 -c Release
 ```
 
 ### Unity package
 
-The plugin DLLs in `unity/com.needle.inference/Runtime/Plugins` are committed and stamped with a hash of `src/Needle`. After changing anything under `src/Needle`, rebuild and commit both:
+Unity 7 (7000.0.0a23 or newer with .NET 10 references) compiles `Needle.Inference` from the package. Edit the engine under `src/Needle`. The package mirror lives in `Runtime/Inference/Core`, with CoreCLR installation in `Runtime/Inference/Host` and Burst kernels in `Runtime/Kernels`. Commit the refreshed sources and Unity-imported metadata together.
 
 ```sh
-tools/pack-unity.sh            # rebuilds both plugin DLLs (deterministic)
-tools/pack-unity.sh --check    # fails while the committed DLLs are stale; CI runs it
+tools/sync-unity.sh            # update the engine mirror
+tools/sync-unity.sh --check    # detect missing, changed or extra files
+tools/pack-unity.sh            # also rebuild the Roslyn generator after generator edits
+tools/pack-unity.sh --check    # check the mirror and generator stamp
+tools/test-unity-source.sh     # .NET 10 compiler and model parity on both symbol sets
 ```
 
 The package's Unity Test Framework tests (EditMode, PlayMode, the Editor and player benches, and a clean Git-URL-style import) run with `tools/unity-ci.sh` on any machine with Unity 7, and in the `Unity` workflow on a self-hosted runner. How to run them and set up the runner: [testing-and-ci.md](unity/com.needle.inference/Documentation~/testing-and-ci.md).

@@ -160,7 +160,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { return Neon.Dot(a, b, n); }
 #endif
-        var kernelFp = Kernels.Active.Dot;
+        var kernelFp = Kernels.Dispatch.Dot;
         if ((void*)kernelFp != null)
         {
             return InvokeDot(kernelFp, a, b, n);
@@ -204,7 +204,7 @@ internal static unsafe class Ops
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.RmsUnit(x, n, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.RmsUnit;
+        var kernelFp = Kernels.Dispatch.RmsUnit;
         if ((void*)kernelFp != null)
         {
             InvokeRmsUnit(kernelFp, x, n, destination);
@@ -226,7 +226,7 @@ internal static unsafe class Ops
 #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.ZeroCenteredRms(x, scale, n, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.ZeroCenteredRms;
+        var kernelFp = Kernels.Dispatch.ZeroCenteredRms;
         if ((void*)kernelFp != null)
         {
             InvokeZeroCenteredRms(kernelFp, x, scale, n, destination);
@@ -250,7 +250,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Softmax(s, n); return; }
 #endif
-        var kernelFp = Kernels.Active.Softmax;
+        var kernelFp = Kernels.Dispatch.Softmax;
         if ((void*)kernelFp != null)
         {
             InvokeSoftmax(kernelFp, s, n);
@@ -356,7 +356,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Rope(x, heads, headDim, cos, sin); return; }
 #endif
-        var kernelFp = Kernels.Active.Rope;
+        var kernelFp = Kernels.Dispatch.Rope;
         if ((void*)kernelFp != null)
         {
             InvokeRope(kernelFp, x, heads, headDim, cos, sin);
@@ -387,7 +387,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Mix4(s, dim, w0, w1, w2, w3, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.Mix4;
+        var kernelFp = Kernels.Dispatch.Mix4;
         if ((void*)kernelFp != null)
         {
             InvokeMix4(kernelFp, s, dim, w0, w1, w2, w3, destination);
@@ -416,7 +416,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Combine4(s, dim, w0, w1, w2, w3, y, post, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.Combine4;
+        var kernelFp = Kernels.Dispatch.Combine4;
         if ((void*)kernelFp != null)
         {
             InvokeCombine4(kernelFp, s, dim, w0, w1, w2, w3, y, post, destination);
@@ -446,7 +446,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Sinkhorn4x4(logits, result); return; }
 #endif
-        var kernelFp = Kernels.Active.Sinkhorn4x4;
+        var kernelFp = Kernels.Dispatch.Sinkhorn4x4;
         if ((void*)kernelFp != null)
         {
             InvokeSinkhorn4x4(kernelFp, logits, result);
@@ -626,7 +626,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.RmsFakeA8(x, n, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.RmsFakeA8;
+        var kernelFp = Kernels.Dispatch.RmsFakeA8;
         if ((void*)kernelFp != null)
         {
             InvokeRmsFakeA8(kernelFp, x, n, destination);
@@ -672,7 +672,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.CenteredRmsFakeA8(x, scale, n, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.CenteredRmsFakeA8;
+        var kernelFp = Kernels.Dispatch.CenteredRmsFakeA8;
         if ((void*)kernelFp != null)
         {
             InvokeCenteredRmsFakeA8(kernelFp, x, scale, n, destination);
@@ -719,7 +719,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.GateFakeA8(x, gate, n); return; }
 #endif
-        var kernelFp = Kernels.Active.GateFakeA8;
+        var kernelFp = Kernels.Dispatch.GateFakeA8;
         if ((void*)kernelFp != null)
         {
             InvokeGateFakeA8(kernelFp, x, gate, n);
@@ -793,7 +793,7 @@ internal static unsafe class Ops
     {
 #if NEEDLE_SIMD
         if (Simd.UseNeon && dim % 4 == 0) { Neon.CombineDiff4x4(s, dim, mix, x, u, postGate, destination); return; }
-        if (!Simd.UseNeon && Simd.Enabled && (void*)Kernels.Active.CombineDiff4 == null)
+        if (!Simd.UseNeon && Simd.Enabled && (void*)Kernels.Dispatch.CombineDiff4 == null)
         {
             CombineDiff4x4Range(s, dim, mix, x, u, postGate, destination, 0, dim);
             return;
@@ -869,7 +869,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.CombineDiff4(s, dim, w0, w1, w2, w3, x, u, post, destination); return; }
 #endif
-        var kernelFp = Kernels.Active.CombineDiff4;
+        var kernelFp = Kernels.Dispatch.CombineDiff4;
         if ((void*)kernelFp != null)
         {
             InvokeCombineDiff4(kernelFp, s, dim, w0, w1, w2, w3, x, u, post, destination);
@@ -899,7 +899,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.PostNormAdd(residual, x, scale, gate, n); return; }
 #endif
-        var kernelFp = Kernels.Active.PostNormAdd;
+        var kernelFp = Kernels.Dispatch.PostNormAdd;
         if ((void*)kernelFp != null)
         {
             InvokePostNormAdd(kernelFp, residual, x, scale, gate, n);
@@ -939,7 +939,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.MultiplyAccumulate(destination, a, b, n); return; }
 #endif
-        var kernelFp = Kernels.Active.MultiplyAccumulate;
+        var kernelFp = Kernels.Dispatch.MultiplyAccumulate;
         if ((void*)kernelFp != null)
         {
             InvokeMultiplyAccumulate(kernelFp, destination, a, b, n);
@@ -960,7 +960,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.ScaleAdd(destination, scale, x, xScale, n); return; }
 #endif
-        var kernelFp = Kernels.Active.ScaleAdd;
+        var kernelFp = Kernels.Dispatch.ScaleAdd;
         if ((void*)kernelFp != null)
         {
             InvokeScaleAdd(kernelFp, destination, scale, x, xScale, n);
@@ -982,7 +982,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.AddScaled(destination, x, scale, n); return; }
         #endif
-        var kernelFp = Kernels.Active.AddScaled;
+        var kernelFp = Kernels.Dispatch.AddScaled;
         if ((void*)kernelFp != null)
         {
             InvokeAddScaled(kernelFp, destination, x, scale, n);
@@ -1023,7 +1023,7 @@ internal static unsafe class Ops
         #if NEEDLE_SIMD
         if (Simd.UseNeon) { Neon.Taps3(taps, width, current, destination); return; }
         #endif
-        var kernelFp = Kernels.Active.Taps3;
+        var kernelFp = Kernels.Dispatch.Taps3;
         if ((void*)kernelFp != null)
         {
             InvokeTaps3(kernelFp, taps, width, current, destination);
@@ -1218,7 +1218,7 @@ internal static unsafe class Ops
 #if NEEDLE_SIMD
         if (!Simd.UseNeon && Simd.Enabled) return ArgMaxMaskedAvx(x, mask, words, length);
 #endif
-        var kernelFp = Kernels.Active.ArgMaxMasked;
+        var kernelFp = Kernels.Dispatch.ArgMaxMasked;
         if ((void*)kernelFp != null)
         {
             return InvokeArgMaxMasked(kernelFp, x, mask, words, length);
@@ -1295,7 +1295,7 @@ internal static unsafe class Ops
     public static int ArgMaxMaskedWithProbability(float* x, uint* mask, int words, int length, float* scratch, out float probability)
     {
 #if NEEDLE_SIMD
-        if (Simd.Enabled && !Simd.UseNeon && (void*)Kernels.Active.BestProbability == null)
+        if (Simd.Enabled && !Simd.UseNeon && (void*)Kernels.Dispatch.BestProbability == null)
             return ArgMaxMaskedWithProbabilityAvx(x, mask, words, length, scratch, out probability);
 #endif
         var best = -1;
@@ -1430,13 +1430,13 @@ internal static unsafe class Ops
 #if NEEDLE_SIMD
         if (Simd.UseNeon) return Neon.BestProbability(values, count, best);
 #endif
-        var kernelFp = Kernels.Active.BestProbability;
+        var kernelFp = Kernels.Dispatch.BestProbability;
         if ((void*)kernelFp != null)
         {
             return InvokeBestProbability(kernelFp, values, count, best);
         }
-        if (!Simd.Enabled) return ScalarBestProbability(values, count, best);
 #if NEEDLE_SIMD
+        if (!Simd.Enabled) return ScalarBestProbability(values, count, best);
         var shift = Vector256.Create(best);
         var sum0 = Vector256<float>.Zero;
         var sum1 = sum0;

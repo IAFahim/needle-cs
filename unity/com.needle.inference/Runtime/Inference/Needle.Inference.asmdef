@@ -1,0 +1,10 @@
+{
+    "name": "Needle.Inference",
+    "rootNamespace": "Needle",
+    "references": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": true,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "noEngineReferences": true
+}

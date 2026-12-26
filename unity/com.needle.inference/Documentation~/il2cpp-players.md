@@ -105,6 +105,8 @@ reproduce on all four runs (failures=0, exit 0). Archives:
 Verdict: **the Burst provider activates in the CoreCLR player and does
 not activate in the IL2CPP player.**
 
+In the historical two-plugin build below, CoreCLR included the SIMD sidecar. Current packages compile the runtime from source.
+
 - CoreCLR ships `Needle.Kernels.Burst.dll` (plus `Unity.Burst.dll` and both
   `Needle.Inference` + `Needle.Inference.Net10.dll`) in
   `BenchNs21CoreClr_Data/Managed/`, so the four `BeforeSceneLoad`

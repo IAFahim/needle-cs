@@ -33,7 +33,7 @@ flowchart LR
     end
 
     subgraph SIMD["Kernel Dispatch (27-Slot KernelTable)"]
-        T1["net10.0 Intrinsics / Sidecar (AVX-VNNI / AVX2 / NEON SDOT)"]
+        T1["net10.0 Intrinsics (AVX-VNNI / AVX2 / NEON SDOT)"]
         T2["Unity Burst 2.0 (AVX2 / NEON)"]
         T3["Portable Vector<float> / Scalar"]
     end
@@ -90,8 +90,8 @@ flowchart LR
 6. **Multi-Tier Kernel Dispatch & Unity 7 Integration (`Kernels.cs`, `KernelTable.cs`, `Tiers.cs`, `BurstKernelInstaller.cs`)**
    - The engine dispatches 27 hot kernels through `Kernels.Active` (`KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
    - For archives with 4-bit projections, .NET NEON rounds activation and attention-cache values to nearest even, matching x64 and scalar rounding. The scalar CQ matmul removes the codebook bias before scaling each group and accumulates the centered products in double precision. Floating-point reductions can still differ across tiers.
-   - **Priority order in `netstandard2.1` / Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
-     1. **`net10-unmanaged` sidecar**: Under CoreCLR (Unity 7 Editor/CoreCLR Player), `Kernels.TryInstallSidecar()` dynamically loads `Needle.Inference.Net10.dll` for `.NET 10` intrinsics and coarse team dispatch. `Fill` supports the original fine-grained kernel layout. A matching `FillProjectionAbi` supplies the 4-bit arithmetic entry points, and `FillTeamAbi` requires a matching team ABI and `DecodeJob` size.
+   - **Priority order in Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
+     1. **`net10-unmanaged`**: On Unity 7 CoreCLR, the source host installs the function pointers from the same assembly. Engine calls use the direct intrinsic implementations and native team scheduling to avoid re-entering the exported table.
      2. **Unity Burst 2.0 (`BurstKernelInstaller`)**: Compiles Burst AVX2/FMA (x86) or NEON (ARM64) unmanaged pointers (`BurstGemvTileX86`, `BurstGemvNeon`, `BurstPrepare`, `BurstRowOps`, `BurstAttention`, `BurstMlp`, `BurstMisc`, `BurstSoftmax`). Essential on **IL2CPP** players where `System.Runtime.Intrinsics` reports unsupported.
      3. **`PortableKernels` (`Vector<float>`) / Scalar fallback**: Guarantees bit-exact portable execution anywhere.
 
@@ -115,13 +115,13 @@ For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs.
 ### .NET Assemblies
 | Project | Output Assembly | Target Frameworks | Notes |
 |---|---|---|---|
-| `src/Needle/Needle.csproj` | `Needle.Inference.dll` | `net10.0;netstandard2.1` | Core engine (`net10.0` defines `NEEDLE_SIMD`; `Unity` sidecar builds `net10.0` as `Needle.Inference.Net10.dll`) |
+| `src/Needle/Needle.csproj` | `Needle.Inference.dll` | `net10.0;netstandard2.1` | Core engine with `NEEDLE_SIMD` on .NET 10 |
 | `src/Needle.Generators` | `Needle.Generators.dll` | Analyzer | `[NeedleTools]` Roslyn incremental source generator |
 
 ### Unity Package (`com.needle.inference` v`0.2.0`, Unity `7000.0+`)
 | Assembly / Path | Role |
 |---|---|
-| `Needle.Inference.dll` / `Needle.Inference.Net10.dll` | Precompiled `netstandard2.1` core + optional `net10.0` CoreCLR SIMD sidecar |
+| `Needle.Inference` | Engine-free asmdef. Shared sources in `Runtime/Inference/Core`, kernel setup in `Runtime/Inference/Host` |
 | `Needle.Unity` (`Runtime/Needle.Unity.asmdef`) | `ModelLoader`, `NeedleComponents`, `NeedleSystem` (ECS), `NeedleProfiler`, `OutOfProcessNeedle` |
 | `Needle.Kernels.Burst` (`Runtime/Kernels/Needle.Kernels.Burst.asmdef`) | Burst 2.0 AVX2/NEON unmanaged kernels & `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` bootstrap |
 
@@ -134,8 +134,8 @@ For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs.
 | `NEEDLE_NODP=1` | Force ARM64 NEON widening instead of SDOT; rejects a conflicting `NEEDLE_TIER=neondot` |
 | `NEEDLE_PIN=0` | Disable thread-to-core affinity pinning (`ThreadPolicy` `PerformanceCores`/`EfficiencyCores`/`Explicit`) |
 | `NEEDLE_HUGEPAGES=1` | Linux `MADV_HUGEPAGE` hint on mapped `.cact` weights and `>= 2 MiB` arenas |
-| `NEEDLE_FORCE_BURST=1` | Skip `Needle.Inference.Net10.dll` sidecar loading in Unity so Burst handles kernels |
-| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse team entrypoints (`FillTeamAbi`) from the Net10 sidecar |
+| `NEEDLE_FORCE_BURST=1` | Select Burst instead of CoreCLR intrinsics at startup |
+| `NEEDLE_NO_COARSE_SIDECAR=1` | Disable coarse entrypoints for standalone netstandard hosts loading external kernels |
 
 ---
 

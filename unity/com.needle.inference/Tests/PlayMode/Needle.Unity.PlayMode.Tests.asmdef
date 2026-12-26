@@ -2,6 +2,7 @@
     "name": "Needle.Unity.PlayMode.Tests",
     "rootNamespace": "Needle.Unity.PlayMode.Tests",
     "references": [
+        "Needle.Inference",
         "Needle.Unity",
         "UnityEngine.TestRunner"
     ],
@@ -10,8 +11,7 @@
     "allowUnsafeCode": true,
     "overrideReferences": true,
     "precompiledReferences": [
-        "nunit.framework.dll",
-        "Needle.Inference.dll"
+        "nunit.framework.dll"
     ],
     "autoReferenced": false,
     "defineConstraints": [

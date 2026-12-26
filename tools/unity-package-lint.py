@@ -6,10 +6,10 @@ git does not track, so a package can work from a file: path and break for everyo
 This script fails when:
   - a file or folder Unity imports has no .meta, or a .meta has nothing next to it
   - two .meta files share a GUID
-  - a file Unity needs (the plugin DLLs above all) is git-ignored or untracked
+  - a file Unity needs (including the compiler analyzer) is git-ignored or untracked
   - a test assembly lacks defineConstraints UNITY_INCLUDE_TESTS, so it would compile in every project
   - two asmdefs share a name, or an asmdef is not valid JSON
-  - package C# uses syntax newer than the C# 9 Unity 7 compiles with
+  - a C# 9 adapter uses newer syntax or the engine loses its compiler options
 Run from anywhere: python3 tools/unity-package-lint.py
 """
 import json
@@ -20,9 +20,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "unity" / "com.needle.inference"
-REQUIRED_DLLS = [
-    "Runtime/Plugins/netstandard2.1/Needle.Inference.dll",
-    "Runtime/Plugins/net10.0/Needle.Inference.Net10.dll",
+ENGINE = pathlib.Path("Runtime/Inference")
+REQUIRED_ASSETS = [
+    "Analyzers/Needle.Generators.dll",
+    "Runtime/Inference/Needle.Inference.asmdef",
+    "Runtime/Inference/csc.rsp",
 ]
 NEWER_SYNTAX = [
     (re.compile(r'"[^"\n]*"u8'), 'u8 string literal (C# 11); use Encoding.UTF8.GetBytes'),
@@ -92,14 +94,17 @@ def main():
             problems.append(f"{meta}: guid {guid} is also used by {guids[guid]}")
         guids[guid] = meta
 
-    for dll in REQUIRED_DLLS:
-        rel = pathlib.Path(dll)
-        if not (PACKAGE / rel).is_file():
-            problems.append(f"{dll}: missing; run tools/pack-unity.sh")
-        elif git("check-ignore", "-q", str(PACKAGE / rel)).returncode == 0:
-            problems.append(f"{dll}: git-ignored, so a Git-URL install has no plugin (#56)")
-        elif rel in untracked:
-            problems.append(f"{dll}: not committed yet; git add it with its .meta")
+    for rel in sorted(files):
+        if unity_sees(rel) and rel in untracked:
+            problems.append(f"{rel}: untracked package asset")
+        if rel.suffix == ".dll" and rel != pathlib.Path("Analyzers/Needle.Generators.dll"):
+            problems.append(f"{rel}: unexpected plugin")
+    for asset in REQUIRED_ASSETS:
+        if pathlib.Path(asset) not in assets:
+            problems.append(f"{asset}: required package asset missing")
+    rsp = PACKAGE / ENGINE / "csc.rsp"
+    if rsp.exists() and "-langversion:14.0" not in rsp.read_text().splitlines():
+        problems.append(f"{rsp}: engine requires C# 14")
 
     names = {}
     for rel in sorted(a for a in assets if a.suffix == ".asmdef" and unity_sees(a)):
@@ -113,6 +118,11 @@ def main():
             problems.append(f"{rel}: assembly name {name} is also used by {names[name]}")
         names[name] = rel
         references = asmdef.get("references", []) + asmdef.get("precompiledReferences", [])
+        if "Needle.Inference.dll" in references:
+            problems.append(f"{rel}: replace the plugin reference with Needle.Inference")
+        if name == "Needle.Inference" and (references or not asmdef.get("noEngineReferences")
+                                            or not asmdef.get("allowUnsafeCode")):
+            problems.append(f"{rel}: inference must be engine-free and allow unsafe code")
         is_test = any("TestRunner" in r or r == "nunit.framework.dll" for r in references) or \
             "TestAssemblies" in asmdef.get("optionalUnityReferences", [])
         if (is_test or name.endswith(".Tests")) and "UNITY_INCLUDE_TESTS" not in asmdef.get("defineConstraints", []):
@@ -120,6 +130,10 @@ def main():
 
     for rel in sorted(a for a in assets if a.suffix == ".cs"):
         text = (PACKAGE / rel).read_text(encoding="utf-8", errors="replace")
+        if ENGINE in rel.parents:
+            if re.search(r"^\s*(?:global )?using (?:static )?(?:Unity|UnityEngine|UnityEditor)\.", text, re.M):
+                problems.append(f"{rel}: Unity dependency in engine source")
+            continue
         for pattern, what in NEWER_SYNTAX:
             match = pattern.search(text)
             if match:

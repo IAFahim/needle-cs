@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 
 namespace Needle;
 
-public static class Kernels
+public static partial class Kernels
 {
     internal const int CoarseTeamAbi = 3;
     internal const int ProjectionKernelAbi = 1;
@@ -21,6 +21,16 @@ public static class Kernels
 
     public static KernelTable Active;
 
+#if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
+    static readonly KernelTable Direct = default;
+    static bool useCompiledKernels;
+
+    internal static ref readonly KernelTable Dispatch =>
+        ref (useCompiledKernels ? ref Direct : ref Active);
+#else
+    internal static ref readonly KernelTable Dispatch => ref Active;
+#endif
+
     public static string? Provider { get; private set; }
 
     public static bool IsInstalled => Provider != null;
@@ -28,6 +38,9 @@ public static class Kernels
     public static void Install(in KernelTable table, string? provider = null)
     {
         if (table.QuantizeInt8 != Active.QuantizeInt8) QuantizeInt8Nearest = 0;
+#if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
+        useCompiledKernels = provider == "net10-unmanaged";
+#endif
         Active = table;
         Provider = provider ?? "custom";
         if (Provider != "net10-unmanaged")
@@ -39,6 +52,9 @@ public static class Kernels
 
     public static void Reset()
     {
+#if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
+        useCompiledKernels = false;
+#endif
         Active = default;
         Provider = null;
         SidecarDecodeTeam = 0;
@@ -51,7 +67,9 @@ public static class Kernels
 
     public static bool TryInstallSidecar()
     {
-#if NEEDLE_SIMD
+#if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
+        return TryInstallCompiledKernels();
+#elif NEEDLE_SIMD
         return false;
 #else
         if (Environment.GetEnvironmentVariable("NEEDLE_FORCE_BURST") != null) return false;
@@ -73,7 +91,9 @@ public static class Kernels
 
     internal static unsafe void EnsureDefault()
     {
-#if !NEEDLE_SIMD
+#if NEEDLE_SOURCE_HOST && NEEDLE_SIMD
+        TryInstallCompiledKernels();
+#elif !NEEDLE_SIMD
         if (defaultResolved || !Active.IsEmpty || IsInstalled) return;
         lock (InitGate)
         {
@@ -86,7 +106,9 @@ public static class Kernels
 #endif
     }
 
-#if !NEEDLE_SIMD
+#if NEEDLE_SOURCE_HOST && !NEEDLE_SIMD
+    static bool TryInstallNet10Sidecar() => false;
+#elif !NEEDLE_SIMD
     static unsafe bool TryInstallNet10Sidecar()
     {
         if (Environment.Version.Major < 8) return false;

@@ -157,16 +157,36 @@ internal static unsafe partial class EvexVnni
         return Mprotect(memory, size, ProtRead | ProtExec) == 0;
     }
 
+#if NEEDLE_SOURCE_HOST
+    [DllImport("libc", EntryPoint = "mmap")]
+    private static extern nint Mmap(nint address, nuint length, int protection, int flags, int fd, nint offset);
+#else
     [LibraryImport("libc", EntryPoint = "mmap")]
     private static partial nint Mmap(nint address, nuint length, int protection, int flags, int fd, nint offset);
+#endif
 
+#if NEEDLE_SOURCE_HOST
+    [DllImport("libc", EntryPoint = "mprotect")]
+    private static extern int Mprotect(nint address, nuint length, int protection);
+#else
     [LibraryImport("libc", EntryPoint = "mprotect")]
     private static partial int Mprotect(nint address, nuint length, int protection);
+#endif
 
+#if NEEDLE_SOURCE_HOST
+    [DllImport("kernel32", EntryPoint = "VirtualAlloc")]
+    private static extern nint VirtualAlloc(nint address, nuint size, uint type, uint protection);
+#else
     [LibraryImport("kernel32", EntryPoint = "VirtualAlloc")]
     private static partial nint VirtualAlloc(nint address, nuint size, uint type, uint protection);
+#endif
 
+#if NEEDLE_SOURCE_HOST
+    [DllImport("kernel32", EntryPoint = "VirtualProtect")]
+    private static extern int VirtualProtect(nint address, nuint size, uint protection, out uint old);
+#else
     [LibraryImport("kernel32", EntryPoint = "VirtualProtect")]
     private static partial int VirtualProtect(nint address, nuint size, uint protection, out uint old);
+#endif
 }
 #endif

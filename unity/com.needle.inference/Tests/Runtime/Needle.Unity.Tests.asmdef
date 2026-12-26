@@ -2,6 +2,7 @@
     "name": "Needle.Unity.Tests",
     "rootNamespace": "Needle.Unity.Tests",
     "references": [
+        "Needle.Inference",
         "Needle.Unity",
         "Needle.Unity.Agents.Editor",
         "Needle.Kernels.Burst",
@@ -18,8 +19,7 @@
     "allowUnsafeCode": true,
     "overrideReferences": true,
     "precompiledReferences": [
-        "nunit.framework.dll",
-        "Needle.Inference.dll"
+        "nunit.framework.dll"
     ],
     "autoReferenced": false,
     "defineConstraints": [
