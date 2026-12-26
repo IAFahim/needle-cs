@@ -272,6 +272,18 @@ dotnet build src/Needle -f netstandard2.1 -c Release
 
 ### Unity package
 
+**0.2.1 is the first source release of `com.needle.inference`.** In Unity 7 Package Manager, select **Install package from disk** and choose `unity/com.needle.inference/package.json`. For a Git dependency, use **Install package from git URL** with `https://github.com/IAFahim/needle-cs.git?path=/unity/com.needle.inference` and append `#` followed by the full commit SHA that contains 0.2.1.
+
+When upgrading from 0.2.0, update the existing dependency and remove any copies of the old runtime plugins from your project. In each custom asmdef that uses the model, session, host or speech APIs, add **Needle.Inference** under **Assembly Definition References**. Remove `Needle.Inference.dll` from **Assembly References** (the JSON field is `precompiledReferences`). Keep any other references. Assemblies using ECS or the loader also need `Needle.Unity`. Code calling the Burst installer directly needs `Needle.Kernels.Burst`.
+
+```json
+{
+  "name": "Game.Inference",
+  "references": ["Needle.Inference"]
+}
+```
+
+
 Unity 7 (7000.0.0a23 or newer with .NET 10 references) compiles `Needle.Inference` from the package. Edit the engine under `src/Needle`. The package mirror lives in `Runtime/Inference/Core`, with CoreCLR installation in `Runtime/Inference/Host` and Burst kernels in `Runtime/Kernels`. Commit the refreshed sources and Unity-imported metadata together.
 
 ```sh

@@ -91,7 +91,7 @@ flowchart LR
    - The engine dispatches 27 hot kernels through `Kernels.Active` (`KernelTable` of unmanaged Cdecl function pointers) plus optional coarse-grained `SidecarDecodeTeam` / `SidecarPrefillTeam` workgroup barriers on `.NET 10`.
    - For archives with 4-bit projections, .NET NEON rounds activation and attention-cache values to nearest even, matching x64 and scalar rounding. The scalar CQ matmul removes the codebook bias before scaling each group and accumulates the centered products in double precision. Floating-point reductions can still differ across tiers.
    - **Priority order in Unity 7 (`Kernels.EnsureDefault()` / `BurstKernelInstaller`)**:
-     1. **`net10-unmanaged`**: On Unity 7 CoreCLR, the source host installs the function pointers from the same assembly. Engine calls use the direct intrinsic implementations and native team scheduling to avoid re-entering the exported table.
+     1. **`net10-unmanaged`**: On Unity 7 CoreCLR, the source host installs the function pointers from the same assembly. Engine calls use the direct intrinsic implementations and direct team scheduling to avoid re-entering the exported table.
      2. **Unity Burst 2.0 (`BurstKernelInstaller`)**: Compiles Burst AVX2/FMA (x86) or NEON (ARM64) unmanaged pointers (`BurstGemvTileX86`, `BurstGemvNeon`, `BurstPrepare`, `BurstRowOps`, `BurstAttention`, `BurstMlp`, `BurstMisc`, `BurstSoftmax`). Essential on **IL2CPP** players where `System.Runtime.Intrinsics` reports unsupported.
      3. **`PortableKernels` (`Vector<float>`) / Scalar fallback**: Guarantees bit-exact portable execution anywhere.
 
@@ -118,7 +118,7 @@ For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs.
 | `src/Needle/Needle.csproj` | `Needle.Inference.dll` | `net10.0;netstandard2.1` | Core engine with `NEEDLE_SIMD` on .NET 10 |
 | `src/Needle.Generators` | `Needle.Generators.dll` | Analyzer | `[NeedleTools]` Roslyn incremental source generator |
 
-### Unity Package (`com.needle.inference` v`0.2.0`, Unity `7000.0+`)
+### Unity Package (`com.needle.inference` v`0.2.1`, Unity `7000.0+`)
 | Assembly / Path | Role |
 |---|---|
 | `Needle.Inference` | Engine-free asmdef. Shared sources in `Runtime/Inference/Core`, kernel setup in `Runtime/Inference/Host` |

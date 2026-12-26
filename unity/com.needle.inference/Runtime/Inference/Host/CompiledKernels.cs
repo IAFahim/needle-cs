@@ -20,13 +20,6 @@ public static partial class Kernels
             Net10KernelExports.FillProjectionAbi((nint)projection, ProjectionKernelAbi);
             table.MatMulRows = projection[0];
             table.Prepare = projection[1];
-            if (Environment.GetEnvironmentVariable("NEEDLE_NO_COARSE_SIDECAR") == null)
-            {
-                nint* teams = stackalloc nint[2];
-                Net10KernelExports.FillTeamAbi((nint)teams, sizeof(EngineCore<NoClock>.DecodeJob), CoarseTeamAbi);
-                SidecarDecodeTeam = teams[0];
-                SidecarPrefillTeam = teams[1];
-            }
             Install(table, "net10-unmanaged");
             return true;
         }
