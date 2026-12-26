@@ -1,6 +1,9 @@
 using System;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 internal static class HandleTable<T> where T : class
 {
@@ -92,5 +95,14 @@ internal static class HandleTable<T> where T : class
             free[freeCount++] = slot;
             return value;
         }
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

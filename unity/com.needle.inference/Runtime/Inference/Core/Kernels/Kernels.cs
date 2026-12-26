@@ -6,7 +6,10 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 public static partial class Kernels
 {
@@ -213,4 +216,13 @@ public static partial class Kernels
         }
     }
 #endif
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
+    }
 }

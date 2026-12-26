@@ -4,7 +4,10 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 internal static unsafe class Mem
 {
@@ -250,4 +253,13 @@ internal unsafe struct Arena
     }
 
     public void Free() => Mem.AlignedFree(Base);
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
+    }
 }

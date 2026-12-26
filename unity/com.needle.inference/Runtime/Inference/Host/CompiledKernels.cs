@@ -1,4 +1,4 @@
-global using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
 
 #if NET10_0_OR_GREATER && !ENABLE_IL2CPP
 using System;
@@ -34,7 +34,7 @@ namespace Needle
 namespace Unity.Scripting.LifecycleManagement
 {
     [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
-    internal sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
     {
     }
 }

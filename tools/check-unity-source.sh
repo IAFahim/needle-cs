@@ -53,10 +53,27 @@ if [[ -n "${UNITY_DATA:-}" ]]; then
         }
     done
     echo "Verified lifecycle analysis with UAL0010 and UAL0013"
+    scripting="$UNITY_DATA/Managed/Bootstrap/Unity.Scripting.dll"
+    if [[ ! -f "$scripting" ]]; then
+        echo "Missing Unity lifecycle assembly: $scripting" >&2
+        exit 1
+    fi
+    cat > out/unity-source/friend.cs <<'EOF'
+using Unity.Scripting.LifecycleManagement;
+
+internal static class BurstFriend
+{
+    [NoAutoStaticsCleanup]
+    internal static readonly object Gate = new object();
+
+    internal static nint Nearest => Needle.Kernels.QuantizeInt8Nearest;
+}
+EOF
 else
     echo "SDK-only compilation. Unity lifecycle analyzers require UNITY_DATA."
 fi
-find "$source_dir" -name '*.cs' | LC_ALL=C sort >> "$rsp"
+sources=out/unity-source/sources.rsp
+find "$source_dir" -name '*.cs' | LC_ALL=C sort > "$sources"
 for backend in UNITY_EDITOR ENABLE_IL2CPP; do
     symbols=$backend
     if [[ "$backend" == UNITY_EDITOR ]]; then
@@ -64,8 +81,16 @@ for backend in UNITY_EDITOR ENABLE_IL2CPP; do
     fi
     mkdir -p "out/unity-source/$backend"
     "$sdk/dotnet" "$compiler" -nologo -noconfig -nostdlib -unsafe -optimize -warnaserror -target:library \
-        -langversion:9 "${lifecycle[@]}" "@$source_dir/csc.rsp" "@$rsp" \
+        -langversion:9 "${lifecycle[@]}" "@$source_dir/csc.rsp" "@$rsp" "@$sources" \
         "-define:UNITY_5_3_OR_NEWER,NET,NET6_0_OR_GREATER,NET7_0_OR_GREATER,NET8_0_OR_GREATER,NET9_0_OR_GREATER,NET10_0_OR_GREATER,$symbols" \
         "-out:out/unity-source/$backend/Needle.Inference.dll"
     echo "compiled $backend"
+    if [[ -n "${UNITY_DATA:-}" ]]; then
+        output="out/unity-source/$backend"
+        "$sdk/dotnet" "$compiler" -nologo -noconfig -nostdlib -warnaserror -target:library \
+            -langversion:9 "@$rsp" -r:"$scripting" -r:"$output/Needle.Inference.dll" \
+            "${lifecycle[@]}" "-define:UNITY_5_3_OR_NEWER,NET,$symbols" \
+            -out:"$output/Needle.Kernels.Burst.dll" out/unity-source/friend.cs
+        echo "verified $backend friend access with Unity.Scripting"
+    fi
 done

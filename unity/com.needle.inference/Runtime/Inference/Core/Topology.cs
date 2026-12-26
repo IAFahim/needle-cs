@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 internal readonly struct CoreInfo
 {
@@ -211,5 +214,14 @@ internal static class Topology
             else if (int.TryParse(part, out var single)) values.Add(single);
         }
         return values.ToArray();
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

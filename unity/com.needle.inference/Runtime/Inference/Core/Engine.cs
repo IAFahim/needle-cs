@@ -10,7 +10,10 @@ using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 #endif
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 internal unsafe struct CrossMemory
 {
@@ -2997,6 +3000,15 @@ public sealed unsafe class Engine : EngineCore<NoClock>
 
     internal Engine(Model model, int contextLength, int chunkSize, ThreadPolicy policy, Pool? shared, bool speculative = true)
         : base(model, contextLength, chunkSize, policy, shared, default, speculative: speculative)
+    {
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
     {
     }
 }

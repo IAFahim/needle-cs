@@ -2,7 +2,10 @@ using System;
 using System.IO;
 using System.Threading;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 public static class Wav
 {
@@ -245,5 +248,14 @@ public static class Wav
             while (b != 0) (a, b) = (b, a % b);
             return a;
         }
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

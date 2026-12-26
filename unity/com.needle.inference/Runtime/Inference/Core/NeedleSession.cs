@@ -6,7 +6,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 public sealed class NeedleOptions
 {
@@ -1470,5 +1473,14 @@ public sealed unsafe partial class NeedleSession : IDisposable
         Mem.Free(specMasks);
         Mem.Free(pooled);
         if (confidenceScratch != null) Mem.Free(confidenceScratch);
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

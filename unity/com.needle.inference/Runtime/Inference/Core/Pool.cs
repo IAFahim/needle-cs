@@ -3,7 +3,10 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 [StructLayout(LayoutKind.Explicit, Size = 128)]
 internal struct TeamBarrier
@@ -578,5 +581,14 @@ internal sealed unsafe class Pool : IDisposable
         WakeAll();
         foreach (var worker in workers) worker.Join();
         Mem.AlignedFree(control);
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

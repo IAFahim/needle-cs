@@ -93,8 +93,10 @@ Actual IL2CPP translation and Burst activation require a Unity player.
 
 ### Static lifetimes in Unity
 
-`Needle.Inference` has `noEngineReferences`. The package host supplies the internal
-`NoAutoStaticsCleanup` marker for that assembly. Each marked field or property belongs to the
+`Needle.Inference` has `noEngineReferences`. The mirror imports the host's file-local
+`NoAutoStaticsCleanup` marker in each annotated source file. Its visibility ends at that
+file, including for friend assemblies. Unity adapters use the actual `Unity.Scripting`
+attributes. Each marked field or property belongs to the
 managed domain and keeps its normal owner when play mode changes without a domain reload.
 
 - Handle tables retain the lock, live entries, free list and per-slot generations together.
@@ -111,7 +113,10 @@ managed domain and keeps its normal owner when play mode changes without a domai
 `tools/unity-ci.sh source` runs the selected Editor's compiler without launching Unity.
 The analyzer options, lifecycle symbol and project additional file activate static analysis.
 The check first requires both UAL0010 and UAL0013 on an intentionally unowned static in a
-separate probe. Then it compiles both package profiles with warnings as errors. An SDK-only
+separate probe. Then it compiles both package profiles with warnings as errors.
+For each profile it also compiles a friend named `Needle.Kernels.Burst` against both
+the engine and the Editor's `Unity.Scripting.dll`. The friend must resolve the lifecycle
+attribute and read an internal kernel slot in the same compilation. An SDK-only
 hosted run checks compilation and runtime parity. Lifecycle acceptance requires the Editor tools.
 
 The compiler plugin remains separate: `Analyzers/Needle.Generators.dll` is built from

@@ -15,8 +15,26 @@ def sources(folder):
             if not {"bin", "obj"}.intersection(path.relative_to(folder).parts)}
 
 
+def with_lifecycle_policy(data):
+    host = (runtime / "Inference/Host/CompiledKernels.cs").read_bytes().replace(b"\r\n", b"\n")
+    alias = host.splitlines()[0]
+    marker = host[host.index(b"namespace Unity.Scripting.LifecycleManagement"):]
+    if b"file sealed class NoAutoStaticsCleanupAttribute" not in marker:
+        sys.exit("The engine lifetime marker must be file-local")
+    header, namespace, body = data.partition(b"namespace Needle;")
+    if not namespace:
+        sys.exit("Missing Needle namespace for lifecycle declarations")
+    opening = b"".join(line for line in header.splitlines(keepends=True) if line.startswith(b"#"))
+    closing = b"#endif\n" * (opening.count(b"#if ") - opening.count(b"#endif"))
+    if closing and not body.endswith(closing):
+        sys.exit("Unbalanced lifecycle source guard")
+    return header + alias + b"\n\nnamespace Needle\n{" + body.removesuffix(closing) + b"}\n\n" + marker + closing
+
+
 def mirror(path):
     data = path.read_bytes().replace(b"\r\n", b"\n")
+    if b"[NoAutoStaticsCleanup]" in data:
+        data = with_lifecycle_policy(data)
     if b"NEEDLE_SIMD" in data:
         data = b"#if NET10_0_OR_GREATER && !ENABLE_IL2CPP\n#define NEEDLE_SIMD\n#endif\n" + data
     return data

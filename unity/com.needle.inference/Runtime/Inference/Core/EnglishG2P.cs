@@ -5,7 +5,10 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 public enum UnknownWords : byte
 {
@@ -1051,5 +1054,14 @@ public sealed class EnglishG2P
         public static readonly ReferenceComparer Instance = new();
         public bool Equals(List<Tok>? x, List<Tok>? y) => ReferenceEquals(x, y);
         public int GetHashCode(List<Tok> obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }

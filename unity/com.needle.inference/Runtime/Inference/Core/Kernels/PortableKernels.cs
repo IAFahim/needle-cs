@@ -5,7 +5,10 @@ using System;
 using System.Runtime.InteropServices;
 
 #if !NEEDLE_SIMD
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 internal static unsafe class PortableKernels
 {
@@ -174,6 +177,15 @@ internal static unsafe class PortableKernels
         {
             return false;
         }
+    }
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
     }
 }
 #endif

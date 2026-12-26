@@ -4,7 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 
-namespace Needle;
+using NoAutoStaticsCleanup = Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanupAttribute;
+
+namespace Needle
+{
 
 public static class ChotuVoice
 {
@@ -309,4 +312,13 @@ public sealed class SpeakStream : IDisposable
     }
 
     public void Dispose() => stream.Dispose();
+}
+}
+
+namespace Unity.Scripting.LifecycleManagement
+{
+    [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Property)]
+    file sealed class NoAutoStaticsCleanupAttribute : System.Attribute
+    {
+    }
 }
