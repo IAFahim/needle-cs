@@ -969,6 +969,16 @@ public sealed class EnglishG2P
         return "NN";
     }
 
+    // This strictly bounded ASCII subset is one entire Subtoken match:
+    // no camel-case split, punctuation, digit, contraction or Unicode case rules.
+    static bool PlainAsciiWord(string text)
+    {
+        if (text.Length == 0 || !(text[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z')) return false;
+        for (int j = 1; j < text.Length; j++)
+            if (text[j] < 'a' || text[j] > 'z') return false;
+        return true;
+    }
+
     static List<List<Tok>> Retokenize(List<Tok> tokens)
     {
         var words = new List<List<Tok>>();
@@ -978,7 +988,15 @@ public sealed class EnglishG2P
         {
             var token = tokens[i];
             List<Tok> ts;
-            if (token.Alias == null && token.Phonemes == null)
+            if (token.Alias == null && token.Phonemes == null && PlainAsciiWord(token.Text))
+            {
+                var c = token.Copy();
+                c.Whitespace = "";
+                c.IsHead = true;
+                c.Prespace = false;
+                ts = new List<Tok> { c };
+            }
+            else if (token.Alias == null && token.Phonemes == null)
             {
                 ts = new List<Tok>();
                 var j = 0;
