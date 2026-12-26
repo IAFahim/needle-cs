@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Needle.Tests;
 
-public sealed class EnglishG2PTests
+public sealed partial class EnglishG2PTests
 {
     static readonly Lazy<EnglishG2P> Us = new(() => Load(false));
     static readonly Lazy<EnglishG2P> Gb = new(() => Load(true));

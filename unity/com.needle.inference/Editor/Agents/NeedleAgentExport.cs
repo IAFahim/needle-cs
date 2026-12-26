@@ -75,7 +75,8 @@ namespace Needle.EditorTools
             var tools = agent.Tools.ToJson();
             using var schema = JsonDocument.Parse(tools, new JsonDocumentOptions { AllowDuplicateProperties = false });
             CheckTools(schema.RootElement);
-            _ = new ToolSet(tools);
+            var set = new ToolSet(tools);
+            using (var grammar = new Grammar(set.Tools)) { }
             var json = JsonValue.Object(new Dictionary<string, JsonValue>
             {
                 ["version"] = JsonValue.Num("1"),

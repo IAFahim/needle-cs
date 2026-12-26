@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using Needle.EditorTools;
 using NUnit.Framework;
 using Selection = UnityEditor.Selection;
@@ -60,6 +61,43 @@ namespace Needle.Unity.Tests
             var package = PackageInfo.FindForAssembly(typeof(NeedleAgentAsset).Assembly);
             var fixture = Path.Combine(package.resolvedPath, "Documentation~", "agent.json");
             CollectionAssert.AreEqual(File.ReadAllBytes(fixture), File.ReadAllBytes(path));
+        }
+
+        string PathLimitSchema(int first, int second)
+        {
+            string Branches(int start, int count) => string.Join(",", Enumerable.Range(start, count)
+                .Select(i => "{\"const\":\"v" + i.ToString("00") + "\"}"));
+            return "{\"name\":\"ChooseValue\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ValueName\":{\"anyOf\":[{\"anyOf\":[" +
+                Branches(0, first) + "]},{\"anyOf\":[" + Branches(first, second) +
+                "]}]}},\"required\":[\"ValueName\"]}}";
+        }
+
+        [Test]
+        public void ValidGrammarExportsOriginalSchema()
+        {
+            agent.Tools.Json = new TextAsset(PathLimitSchema(8, 8));
+            NeedleAgentExport.Save(agent, path);
+            Assert.AreEqual(JsonValue.Parse(agent.Tools.Json.text).ToString(),
+                JsonValue.Parse(File.ReadAllText(path)).Get("tools").ToString());
+            var tools = new ToolSet(agent.Tools.Json.text);
+            using var grammar = new Grammar(tools.Tools);
+            CollectionAssert.AreEqual(new[] { path }, Directory.GetFileSystemEntries(directory));
+        }
+
+        [Test]
+        public void TooManyGrammarPathsLeaveNoFiles()
+        {
+            agent.Tools.Json = new TextAsset(PathLimitSchema(9, 8));
+            var error = Assert.Throws<System.NotSupportedException>(() => NeedleAgentExport.Save(agent, path));
+            StringAssert.Contains("16", error.Message);
+            Assert.IsEmpty(Directory.GetFileSystemEntries(directory));
+            Selection.activeObject = agent;
+            Assert.Throws<System.NotSupportedException>(() => NeedleAgentExport.Write(directory));
+            Assert.IsEmpty(Directory.GetFileSystemEntries(directory));
+            File.WriteAllText(path, "original");
+            Assert.Throws<System.NotSupportedException>(() => NeedleAgentExport.Save(agent, path));
+            Assert.AreEqual("original", File.ReadAllText(path));
+            CollectionAssert.AreEqual(new[] { path }, Directory.GetFileSystemEntries(directory));
         }
 
         [Test]

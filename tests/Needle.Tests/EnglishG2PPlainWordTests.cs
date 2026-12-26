@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Needle.Tests;
 
-public sealed class EnglishG2PPlainWordTests
+public sealed partial class EnglishG2PTests
 {
     [Fact]
     public void PlainWordShortcutIsAnExactFullRegexMatch()
