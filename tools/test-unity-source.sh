@@ -36,6 +36,7 @@ for test in "${allocation_tests[@]}"; do
 done
 echo "IL2CPP symbols on the managed test runner: model and portable kernels"
 portable_cases=(
+    SchemaLimitsGrammarTests
     ParityTests
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed

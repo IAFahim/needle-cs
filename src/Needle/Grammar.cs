@@ -120,6 +120,7 @@ internal sealed unsafe class Grammar : IDisposable
         foreach (var tool in toolSchemas)
         {
             var parameters = tool.Get("parameters") ?? JsonValue.Object(new List<KeyValuePair<string, JsonValue>>());
+            ValidateSchemaLimits(parameters);
             if (parameters.Get("properties") == null && (parameters.Get("anyOf") ?? parameters.Get("oneOf")) != null)
                 throw new NotSupportedException($"Tool '{tool.GetString("name")}' declares its parameters as anyOf or oneOf; parameters must be one object schema with properties.");
             arguments.Add(CompileObject(parameters, forceObject: true));
@@ -199,10 +200,38 @@ internal sealed unsafe class Grammar : IDisposable
         return index;
     }
 
+    static void ValidateSchemaLimits(JsonValue parameters)
+    {
+        var pending = new Stack<JsonValue>();
+        pending.Push(parameters);
+        while (pending.Count != 0)
+        {
+            var schema = pending.Pop();
+            if (schema.Kind != JsonKind.Object) continue;
+            if (schema.Get("properties") is { Kind: JsonKind.Object } props)
+            {
+                if (props.Members.Count > 32)
+                    throw new NotSupportedException($"Object schema has {props.Members.Count} properties; at most 32 properties are supported.");
+                foreach (var member in props.Members) pending.Push(member.Value);
+            }
+            if (schema.Get("items") is { } items) pending.Push(items);
+            ValidateBranches(schema, "anyOf", pending);
+            ValidateBranches(schema, "oneOf", pending);
+        }
+    }
+
+    static void ValidateBranches(JsonValue schema, string keyword, Stack<JsonValue> pending)
+    {
+        if (schema.Get(keyword) is not { Kind: JsonKind.Array } branches) return;
+        if (branches.Items.Count > 16)
+            throw new NotSupportedException($"{keyword} schema has {branches.Items.Count} branches; at most 16 branches are supported.");
+        foreach (var branch in branches.Items) pending.Push(branch);
+    }
+
     int CompileObject(JsonValue schema, bool forceObject)
     {
         var props = schema.Get("properties");
-        if (props == null || props.Kind != JsonKind.Object || props.Members.Count > 32)
+        if (props == null || props.Kind != JsonKind.Object)
             return forceObject && props == null ? NewObject(0, 0, 0) : Kind.AnyObjectNode;
         var required = 0;
         var names = new List<string>();
