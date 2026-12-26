@@ -3,4 +3,5 @@
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.PrefixBaker")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Unity")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Unity.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Unity.Agents.Editor")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Needle.Kernels.Burst")]
