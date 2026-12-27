@@ -14,6 +14,16 @@ public sealed unsafe class BatchedSession : IDisposable
     const int SparseHeadThreshold = 256;
     const int MaxRunTokens = 4;
     const int MaxLanes = 16;
+    const int BatchRows = 64;
+
+    struct PromptBatch
+    {
+        public fixed int Tokens[BatchRows];
+        public fixed int Slots[BatchRows];
+        public fixed int Heads[MaxLanes];
+        public int Rows;
+        public int Count;
+    }
     const int InputOverheadBytes = 128;
     const int TokenizerInputBytes = 1 << 16;
     const int CallsHeadroomBytes = 256;
@@ -118,7 +128,7 @@ public sealed unsafe class BatchedSession : IDisposable
         if (maxSequences < 1 || maxSequences > MaxLanes) throw new ArgumentOutOfRangeException(nameof(maxSequences));
         this.model = model;
         this.options = options ?? new NeedleOptions();
-        this.engine = new BatchedEngine(model, this.options.ResolvedThreading, this.options.Context, 64, maxSequences);
+        this.engine = new BatchedEngine(model, this.options.ResolvedThreading, this.options.Context, BatchRows, maxSequences);
         var vocabulary = model.GetVocabulary();
         tokenizer = new Tokenizer(vocabulary, TokenizerInputBytes);
         trie = new TokenTrie(vocabulary.Trie);
@@ -251,13 +261,15 @@ public sealed unsafe class BatchedSession : IDisposable
     internal void RunHostBatch(scoped Span<ChannelRequest> requests, ReadOnlySpan<int> queryAt, ReadOnlySpan<ulong> tickets, in NeedleChannel channel)
     {
         var started = Stopwatch.GetTimestamp();
+        PromptBatch prompts = default;
         ResetCancellation(0, queryAt.Length);
         for (var i = 0; i < queryAt.Length; i++)
         {
             ref var request = ref requests[queryAt[i]];
             var input = Utf8.AsSpan(ref request.Utf8, Math.Min(request.Utf8Length, ChannelLimits.QueryCapacity));
-            PrefillLane(i, input, false, started, false, channel.IsCancelled(tickets[i]));
+            PrefillLane(&prompts, i, input, false, started, false, channel.IsCancelled(tickets[i]));
         }
+        FlushPrompts(&prompts);
         DecodePreparedBatch(0, queryAt.Length, channel, tickets);
     }
 
@@ -287,10 +299,12 @@ public sealed unsafe class BatchedSession : IDisposable
         var started = Stopwatch.GetTimestamp();
         var end = firstLane + inputs.Length;
         var hosted = hostChannel.block != null;
+        PromptBatch prompts = default;
         ResetCancellation(firstLane, end);
         for (var i = firstLane; i < end; i++)
-            PrefillLane(i, inputs[i - firstLane], toolResult, started, hosted && toolResult,
+            PrefillLane(&prompts, i, inputs[i - firstLane], toolResult, started, hosted && toolResult,
                 hosted && hostChannel.IsCancelled(tickets[i - firstLane]));
+        FlushPrompts(&prompts);
         DecodePreparedBatch(firstLane, end, hostChannel, tickets);
     }
 
@@ -353,7 +367,7 @@ public sealed unsafe class BatchedSession : IDisposable
         }
     }
 
-    void PrefillLane(int index, scoped ReadOnlySpan<byte> input, bool toolResult, long started, bool preserveConversation, bool cancelled)
+    void PrefillLane(PromptBatch* prompts, int index, scoped ReadOnlySpan<byte> input, bool toolResult, long started, bool preserveConversation, bool cancelled)
     {
         ref var lane = ref lanes[index];
         lane.Started = started;
@@ -392,13 +406,40 @@ public sealed unsafe class BatchedSession : IDisposable
             }
             lane.History.Append(input);
         }
-        engine.FeedSlot(lane.Slot, new ReadOnlySpan<int>(promptIds, 0, count), true);
-        Buffer.MemoryCopy(engine.BatchLogitsRow(0), lane.Logits, (nuint)vocabSize * 4, (nuint)vocabSize * 4);
-        lane.PrefillTicks = Stopwatch.GetTimestamp() - started;
+        if (prompts->Rows + count > BatchRows) FlushPrompts(prompts);
+        var prompt = promptIds.AsSpan(0, count);
+        if (count > BatchRows)
+        {
+            engine.FeedSlot(lane.Slot, prompt);
+            SavePromptLogits(ref lane, 0);
+        }
+        else
+        {
+            prompt.CopyTo(new Span<int>(prompts->Tokens + prompts->Rows, count));
+            new Span<int>(prompts->Slots + prompts->Rows, count).Fill(lane.Slot);
+            prompts->Rows += count;
+            prompts->Heads[prompts->Count++] = prompts->Rows - 1;
+        }
         lane.CurMask = reasoningMask;
         lane.Allowed = int.MaxValue;
         lane.Full = true;
         lane.Phase = Phase.Reasoning;
+    }
+
+    void FlushPrompts(PromptBatch* prompts)
+    {
+        if (prompts->Count == 0) return;
+        engine.ForwardBatch(prompts->Tokens, prompts->Slots, prompts->Rows, prompts->Heads, prompts->Count);
+        for (var i = 0; i < prompts->Count; i++)
+            SavePromptLogits(ref lanes[prompts->Slots[prompts->Heads[i]]], i);
+        prompts->Rows = 0;
+        prompts->Count = 0;
+    }
+
+    void SavePromptLogits(ref Lane lane, int row)
+    {
+        Buffer.MemoryCopy(engine.BatchLogitsRow(row), lane.Logits, (nuint)vocabSize * 4, (nuint)vocabSize * 4);
+        lane.PrefillTicks = Stopwatch.GetTimestamp() - lane.Started;
     }
 
     void AdvanceLane(ref Lane lane)
