@@ -903,7 +903,18 @@ internal unsafe struct AttentionBatch
         }
     }
 
-    public bool UsesChunks => chunks > 1;
+    public static bool TryPlanSlot(Pool pool, AttentionBatch* batch, int tokens, float* partials, int* arrivals)
+    {
+        batch->Plan(pool.Threads, tokens, partials, arrivals);
+        if (batch->chunks == 1) return true;
+        if (partials == null)
+        {
+            RunChunked(pool, batch);
+            return false;
+        }
+        new Span<int>(arrivals, batch->planGroups).Clear();
+        return true;
+    }
 
     public void Plan(int threads, int tokens, float* partials, int* arrivals)
     {

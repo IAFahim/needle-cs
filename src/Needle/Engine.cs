@@ -2820,13 +2820,13 @@ public unsafe class EngineCore<TClock> : IDisposable where TClock : struct, ISta
             var group = rs * g.KvHeads;
             var partials = attnPartials == null ? null
                 : attnPartials + (long)group * AttentionBatch.MaxSplitChunks * Attention.PartialFloats;
-            attention.Plan(pool.Threads, rk - rs + 1, partials, attnArrivals + group);
-            if (attention.UsesChunks)
-                new Span<int>(attnArrivals + group, (rk - rs + 1) * g.KvHeads).Clear();
-            plans[planCount++] = attention;
-            tasks += attention.TeamTasks;
+            if (AttentionBatch.TryPlanSlot(pool, &attention, rk - rs + 1, partials, attnArrivals + group))
+            {
+                plans[planCount++] = attention;
+                tasks += attention.TeamTasks;
+            }
             rs = rk + 1;
-            if (rs < count && planCount < maxPlans) continue;
+            if (planCount == 0 || rs < count && planCount < maxPlans) continue;
             clock.Lap(Stage.AttentionPostProjection);
             clock.PoolRun();
             pool.Run(&RunSlotAttention, plans, tasks);
