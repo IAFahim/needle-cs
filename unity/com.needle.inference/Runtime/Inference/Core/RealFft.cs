@@ -27,7 +27,7 @@ internal sealed unsafe class RealFft
 
     public RealFft(int size)
     {
-        if (size < 4 || (size & (size - 1)) != 0) throw new ArgumentException("FFT size must be a power of two");
+        if (size < 8 || (size & (size - 1)) != 0) throw new ArgumentException("FFT size must be a power of two of at least 8", nameof(size));
         n = size;
         half = size / 2;
         bitReverse = new int[half];
