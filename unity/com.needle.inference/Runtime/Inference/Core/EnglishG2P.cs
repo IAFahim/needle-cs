@@ -886,6 +886,12 @@ public sealed class EnglishG2P
 
     static void SplitChunk(string chunk, string ws, List<Tok> tokens)
     {
+        if (chunk.Length > 0 && LeadingPunct.IndexOf(chunk[0]) < 0 &&
+            TrailingPunct.IndexOf(chunk[chunk.Length - 1]) < 0)
+        {
+            tokens.Add(new Tok { Text = chunk, Tag = WordTag(chunk), Whitespace = ws });
+            return;
+        }
         var lead = new List<Tok>();
         var trail = new List<Tok>();
         var core = chunk;
