@@ -468,6 +468,37 @@ public sealed unsafe class AttentionBatchTests
 {
     const int Capacity = 260;
 
+    [Fact]
+    public void SlotWithoutPersistentPartialsRunsSplitAttentionOnStack()
+    {
+        if (!Attention.CanSplitPositions) return;
+        const int heads = 12, kvHeads = 2, positions = 64;
+        using var pool = new Pool(4);
+        var queries = stackalloc sbyte[heads * 48];
+        var keys = stackalloc sbyte[positions * kvHeads * 48];
+        var values = stackalloc sbyte[positions * kvHeads * 64];
+        var scales = stackalloc float[positions * kvHeads];
+        var arrivals = stackalloc int[kvHeads];
+        var expected = stackalloc float[heads * 64];
+        var actual = stackalloc float[heads * 64];
+        new Span<sbyte>(queries, heads * 48).Fill(1);
+        new Span<float>(scales, positions * kvHeads).Fill(0.1f);
+        for (var i = 0; i < positions * kvHeads * 48; i++) keys[i] = (sbyte)(i % 17);
+        for (var i = 0; i < positions * kvHeads * 64; i++) values[i] = (sbyte)(i % 31);
+        var batch = new AttentionBatch
+        {
+            Queries = queries, QueryScales = scales, Keys = keys, KeyScales = scales, Values = values, ValueScales = scales,
+            Heads = heads, KvHeads = kvHeads, QkDim = 48, VDim = 64, Position = positions - 1, Capacity = positions, CausalRows = true,
+        };
+        var reference = batch;
+        reference.Output = expected;
+        AttentionBatch.Run(pool, &reference, 1);
+        batch.Output = actual;
+        Assert.False(AttentionBatch.TryPlanSlot(pool, &batch, 1, null, arrivals));
+        for (var i = 0; i < heads * 64; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(expected[i]), BitConverter.SingleToInt32Bits(actual[i]));
+    }
+
     [Theory]
     [InlineData(1, 12, 2, 1, 150, 0, 0, false)]
     [InlineData(4, 12, 2, 1, 150, 0, 0, false)]
