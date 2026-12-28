@@ -21,6 +21,9 @@
     <Compile Include="..\..\src\Needle.Cli\Eval*.cs" LinkBase="Eval" />
     <EmbeddedResource Include="..\..\tools\game_tools.json" LogicalName="game_tools.json" />
     <EmbeddedResource Include="..\..\unity\com.needle.inference\Documentation~\agent.json" LogicalName="agent.json" />
+    <EmbeddedResource Include="..\..\unity\com.needle.inference\Runtime\Kernels\BurstSoftmax.cs" LogicalName="BurstSoftmax.cs" />
+    <EmbeddedResource Include="..\..\unity\com.needle.inference\Runtime\Kernels\BurstRowOps.cs" LogicalName="BurstRowOps.cs" />
+    <EmbeddedResource Include="..\..\unity\com.needle.inference\Runtime\Kernels\BurstMlp.cs" LogicalName="BurstMlp.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\src\Needle.Generators\*.cs" Exclude="..\..\src\Needle.Generators\IsExternalInit.cs" LinkBase="Generators" />

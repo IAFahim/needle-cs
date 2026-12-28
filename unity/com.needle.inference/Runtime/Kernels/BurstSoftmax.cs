@@ -121,7 +121,7 @@ namespace Needle.BurstKernels
             }
         }
 
-        static v128 ExpNeon(v128 x)
+        internal static v128 ExpNeon(v128 x)
         {
             if (!Arm.Neon.IsNeonSupported) return x;
             x = Arm.Neon.vminq_f32(
@@ -131,15 +131,15 @@ namespace Needle.BurstKernels
             v128 r = Arm.Neon.vfmaq_f32(x, n, Arm.Neon.vdupq_n_f32(-0.693359375f));
             r = Arm.Neon.vfmaq_f32(r, n, Arm.Neon.vdupq_n_f32(2.12194440e-4f));
             v128 p = Arm.Neon.vdupq_n_f32(1.9875691500e-4f);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.3981999507e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(8.3334519073e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(4.1665795894e-2f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.6666665459e-1f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(5.0000001201e-1f), r);
+            p = Arm.Neon.vfmaq_f32(Arm.Neon.vdupq_n_f32(1.3981999507e-3f), p, r);
+            p = Arm.Neon.vfmaq_f32(Arm.Neon.vdupq_n_f32(8.3334519073e-3f), p, r);
+            p = Arm.Neon.vfmaq_f32(Arm.Neon.vdupq_n_f32(4.1665795894e-2f), p, r);
+            p = Arm.Neon.vfmaq_f32(Arm.Neon.vdupq_n_f32(1.6666665459e-1f), p, r);
+            p = Arm.Neon.vfmaq_f32(Arm.Neon.vdupq_n_f32(5.0000001201e-1f), p, r);
             v128 y = Arm.Neon.vfmaq_f32(
-                p,
                 Arm.Neon.vaddq_f32(r, Arm.Neon.vdupq_n_f32(1f)),
-                Arm.Neon.vmulq_f32(r, r));
+                Arm.Neon.vmulq_f32(r, r),
+                p);
             v128 bits = Arm.Neon.vshlq_n_s32(
                 Arm.Neon.vaddq_s32(
                     Arm.Neon.vcvtnq_s32_f32(n),

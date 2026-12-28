@@ -900,7 +900,7 @@ namespace Needle.BurstKernels
             int i2 = 0;
             for (; i2 < vectorEnd; i2 += 4)
             {
-                var e = ExpNeon(Unity.Burst.Intrinsics.Arm.Neon.vsubq_f32(Unity.Burst.Intrinsics.Arm.Neon.vld1q_f32(scores + i2), shift));
+                var e = BurstSoftmax.ExpNeon(Unity.Burst.Intrinsics.Arm.Neon.vsubq_f32(Unity.Burst.Intrinsics.Arm.Neon.vld1q_f32(scores + i2), shift));
                 Unity.Burst.Intrinsics.Arm.Neon.vst1q_f32(scores + i2, e);
                 sum = Unity.Burst.Intrinsics.Arm.Neon.vaddq_f32(sum, e);
             }
@@ -1001,36 +1001,6 @@ namespace Needle.BurstKernels
             Unity.Burst.Intrinsics.Arm.Neon.vst1q_f32(destination + 4, b);
             Unity.Burst.Intrinsics.Arm.Neon.vst1q_f32(destination + 8, c);
             Unity.Burst.Intrinsics.Arm.Neon.vst1q_f32(destination + 12, d);
-        }
-
-        static Unity.Burst.Intrinsics.v128 ExpNeon(Unity.Burst.Intrinsics.v128 x)
-        {
-            if (!Unity.Burst.Intrinsics.Arm.Neon.IsNeonSupported) return x;
-            x = Unity.Burst.Intrinsics.Arm.Neon.vminq_f32(
-                Unity.Burst.Intrinsics.Arm.Neon.vmaxq_f32(x, Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(-87.3f)),
-                Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(88.7f));
-            var n = Unity.Burst.Intrinsics.Arm.Neon.vrndnq_f32(
-                Unity.Burst.Intrinsics.Arm.Neon.vmulq_f32(x, Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(1.44269504f)));
-            var r = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(x, n, Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(-0.693359375f));
-            r = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(r, n, Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(2.12194440e-4f));
-            var p = Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(1.9875691500e-4f);
-            p = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(1.3981999507e-3f), p, r);
-            p = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(8.3334519073e-3f), p, r);
-            p = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(4.1665795894e-2f), p, r);
-            p = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(1.6666665459e-1f), p, r);
-            p = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(5.0000001201e-1f), p, r);
-            var y = Unity.Burst.Intrinsics.Arm.Neon.vfmaq_f32(
-                Unity.Burst.Intrinsics.Arm.Neon.vaddq_f32(r, Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_f32(1f)),
-                Unity.Burst.Intrinsics.Arm.Neon.vmulq_f32(r, r),
-                p);
-            var bits = Unity.Burst.Intrinsics.Arm.Neon.vshlq_n_s32(
-                Unity.Burst.Intrinsics.Arm.Neon.vaddq_s32(
-                    Unity.Burst.Intrinsics.Arm.Neon.vcvtnq_s32_f32(n),
-                    Unity.Burst.Intrinsics.Arm.Neon.vdupq_n_s32(127)), 23);
-            uint* spill = stackalloc uint[4];
-            Unity.Burst.Intrinsics.Arm.Neon.vst1q_u32(spill, bits);
-            var scale = Unity.Burst.Intrinsics.Arm.Neon.vld1q_f32((float*)spill);
-            return Unity.Burst.Intrinsics.Arm.Neon.vmulq_f32(y, scale);
         }
 
         static float HorizontalSumNeon(Unity.Burst.Intrinsics.v128 v)

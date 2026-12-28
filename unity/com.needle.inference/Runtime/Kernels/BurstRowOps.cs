@@ -682,39 +682,10 @@ namespace Needle.BurstKernels
             X86.Sse.storeu_ps(row, X86.Sse.div_ps(v, X86.Sse.set1_ps(lanes[0] + lanes[1] + lanes[2] + lanes[3])));
         }
 
-        static v128 ExpNeon(v128 x)
-        {
-            if (!Arm.Neon.IsNeonSupported) return x;
-            x = Arm.Neon.vminq_f32(
-                Arm.Neon.vmaxq_f32(x, Arm.Neon.vdupq_n_f32(-87.3f)),
-                Arm.Neon.vdupq_n_f32(88.7f));
-            v128 n = Arm.Neon.vrndnq_f32(Arm.Neon.vmulq_f32(x, Arm.Neon.vdupq_n_f32(1.44269504f)));
-            v128 r = Arm.Neon.vfmaq_f32(x, n, Arm.Neon.vdupq_n_f32(-0.693359375f));
-            r = Arm.Neon.vfmaq_f32(r, n, Arm.Neon.vdupq_n_f32(2.12194440e-4f));
-            v128 p = Arm.Neon.vdupq_n_f32(1.9875691500e-4f);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.3981999507e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(8.3334519073e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(4.1665795894e-2f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.6666665459e-1f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(5.0000001201e-1f), r);
-            v128 y = Arm.Neon.vfmaq_f32(
-                p,
-                Arm.Neon.vaddq_f32(r, Arm.Neon.vdupq_n_f32(1f)),
-                Arm.Neon.vmulq_f32(r, r));
-            v128 bits = Arm.Neon.vshlq_n_u32(
-                Arm.Neon.vaddq_u32(
-                    Arm.Neon.vcvtnq_u32_f32(n),
-                    Arm.Neon.vdupq_n_u32(127u)), 23);
-            uint* spill = stackalloc uint[4];
-            Arm.Neon.vst1q_u32(spill, bits);
-            v128 scale = Arm.Neon.vld1q_f32((float*)spill);
-            return Arm.Neon.vmulq_f32(y, scale);
-        }
-
         static v128 SigmoidNeon(v128 x)
         {
             if (!Arm.Neon.IsNeonSupported) return x;
-            return Arm.Neon.vdivq_f32(Arm.Neon.vdupq_n_f32(1f), Arm.Neon.vaddq_f32(Arm.Neon.vdupq_n_f32(1f), ExpNeon(Arm.Neon.vnegq_f32(x))));
+            return Arm.Neon.vdivq_f32(Arm.Neon.vdupq_n_f32(1f), Arm.Neon.vaddq_f32(Arm.Neon.vdupq_n_f32(1f), BurstSoftmax.ExpNeon(Arm.Neon.vnegq_f32(x))));
         }
 
         static float HorizontalSumNeon(v128 v)

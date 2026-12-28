@@ -666,40 +666,11 @@ namespace Needle.BurstKernels
             return Arm.Neon.vgetq_lane_f32(quad, 0);
         }
 
-        internal static v128 ExpNeon(v128 x)
-        {
-            if (!Arm.Neon.IsNeonSupported) return x;
-            x = Arm.Neon.vminq_f32(
-                Arm.Neon.vmaxq_f32(x, Arm.Neon.vdupq_n_f32(-87.3f)),
-                Arm.Neon.vdupq_n_f32(88.7f));
-            v128 n = Arm.Neon.vrndnq_f32(Arm.Neon.vmulq_f32(x, Arm.Neon.vdupq_n_f32(1.44269504f)));
-            v128 r = Arm.Neon.vfmaq_f32(x, n, Arm.Neon.vdupq_n_f32(-0.693359375f));
-            r = Arm.Neon.vfmaq_f32(r, n, Arm.Neon.vdupq_n_f32(2.12194440e-4f));
-            v128 p = Arm.Neon.vdupq_n_f32(1.9875691500e-4f);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.3981999507e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(8.3334519073e-3f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(4.1665795894e-2f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(1.6666665459e-1f), r);
-            p = Arm.Neon.vfmaq_f32(p, Arm.Neon.vdupq_n_f32(5.0000001201e-1f), r);
-            v128 y = Arm.Neon.vfmaq_f32(
-                p,
-                Arm.Neon.vaddq_f32(r, Arm.Neon.vdupq_n_f32(1f)),
-                Arm.Neon.vmulq_f32(r, r));
-            v128 bits = Arm.Neon.vshlq_n_s32(
-                Arm.Neon.vaddq_s32(
-                    Arm.Neon.vcvtnq_s32_f32(n),
-                    Arm.Neon.vdupq_n_s32(127)), 23);
-            int* spill = stackalloc int[4];
-            Arm.Neon.vst1q_s32(spill, bits);
-            v128 scale = Arm.Neon.vld1q_f32((float*)spill);
-            return Arm.Neon.vmulq_f32(y, scale);
-        }
-
         internal static v128 SigmoidNeon(v128 x)
         {
             if (!Arm.Neon.IsNeonSupported) return x;
             v128 neg = Arm.Neon.vsubq_f32(Arm.Neon.vdupq_n_f32(0f), x);
-            v128 d = Arm.Neon.vaddq_f32(Arm.Neon.vdupq_n_f32(1f), ExpNeon(neg));
+            v128 d = Arm.Neon.vaddq_f32(Arm.Neon.vdupq_n_f32(1f), BurstSoftmax.ExpNeon(neg));
             float* spill = stackalloc float[4];
             Arm.Neon.vst1q_f32(spill, d);
             spill[0] = 1f / spill[0];
@@ -720,7 +691,7 @@ namespace Needle.BurstKernels
             int i2 = 0;
             for (; i2 < vectorEnd; i2 += 4)
             {
-                v128 e = ExpNeon(Arm.Neon.vsubq_f32(Arm.Neon.vld1q_f32(s + i2), shift));
+                v128 e = BurstSoftmax.ExpNeon(Arm.Neon.vsubq_f32(Arm.Neon.vld1q_f32(s + i2), shift));
                 Arm.Neon.vst1q_f32(s + i2, e);
                 sum = Arm.Neon.vaddq_f32(sum, e);
             }
