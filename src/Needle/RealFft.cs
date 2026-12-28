@@ -201,6 +201,37 @@ internal sealed unsafe class RealFft
         }
     }
 
+    // Phase-only real FFT for callers that consume the imaginary spectrum.
+    // Keep the same deinterleave, complex FFT and imaginary split arithmetic
+    // as Forward; do not compute or write the unused real spectrum.
+    internal void ForwardImaginary(float* input, float* outIm)
+    {
+        fixed (float* zr = workRe, zi = workIm, sr = splitRe, si = splitIm)
+        {
+            for (var i = 0; i < half; i++)
+            {
+                zr[i] = input[2 * i];
+                zi[i] = input[2 * i + 1];
+            }
+            Complex(zr, zi, false);
+            for (var k = 0; k <= half; k++)
+            {
+                var a = k == half ? 0 : k;
+                var b = k == 0 ? 0 : half - k;
+                var xr = zr[a];
+                var xi = zi[a];
+                var yr = zr[b];
+                var yi = -zi[b];
+                var ei = 0.5f * (xi + yi);
+                var dr = 0.5f * (xr - yr);
+                var di = 0.5f * (xi - yi);
+                var or = di;
+                var oi = -dr;
+                outIm[k] = ei + sr[k] * oi + si[k] * or;
+            }
+        }
+    }
+
     public void Inverse(float* inRe, float* inIm, float* output)
     {
         fixed (float* zr = workRe, zi = workIm, sr = splitRe, si = splitIm)
