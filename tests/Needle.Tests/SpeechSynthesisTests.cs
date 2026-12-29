@@ -162,6 +162,92 @@ public sealed class SpeechSynthesisTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public void UndersizedStepCanRetryWithoutChangingHistory(int prefixSteps)
+    {
+        using var tts = new TextToSpeech(SpeechAssets.Chotu, SpeechAssets.Lexicon);
+        var voice = tts.Voice("af_heart", out var gb);
+        const string sentence = "At nine, we set the box down and walk across the quiet room.";
+        var ids = tts.PhonemeIds(tts.Phonemize(sentence + " " + sentence, gb));
+        const int chunk = 8, lookahead = 8;
+        using var control = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        using var retried = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        using var exactCapacity = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        float[] Render(ChotuStream stream, int pos, int capacity = 0)
+        {
+            var commit = Math.Min(chunk, ids.Length - pos);
+            var buffer = new float[capacity == 0 ? ChotuStream.MaxSamples(commit) : capacity];
+            var count = stream.Step(ids.AsSpan(pos, Math.Min(commit + lookahead, ids.Length - pos)), commit, buffer);
+            Assert.InRange(count, 1, buffer.Length);
+            Array.Resize(ref buffer, count);
+            return buffer;
+        }
+        static void Same(float[] expected, float[] actual)
+        {
+            Assert.All(expected, sample => Assert.True(float.IsFinite(sample)));
+            Assert.Equal(expected.Select(BitConverter.SingleToInt32Bits), actual.Select(BitConverter.SingleToInt32Bits));
+        }
+        var position = 0;
+        for (var i = 0; i < prefixSteps; i++, position += chunk)
+        {
+            var prefix = Render(control, position);
+            Same(prefix, Render(retried, position));
+            Same(prefix, Render(exactCapacity, position));
+        }
+        var phonemePosition = retried.PhonemePosition;
+        var framePosition = retried.FramePosition;
+        var expected = Render(control, position);
+        Assert.InRange(expected.Length, 2, ChotuStream.MaxSamples(chunk) - 1);
+        var sentinel = BitConverter.Int32BitsToSingle(0x3e123456);
+        foreach (var capacity in new[] { expected.Length - 1, 1 })
+        {
+            var rejected = Enumerable.Repeat(sentinel, capacity).ToArray();
+            Assert.Throws<ArgumentException>(() => retried.Step(ids.AsSpan(position, Math.Min(chunk + lookahead, ids.Length - position)), chunk, rejected));
+            Assert.Equal(phonemePosition, retried.PhonemePosition);
+            Assert.Equal(framePosition, retried.FramePosition);
+            Assert.All(rejected, sample => Assert.Equal(BitConverter.SingleToInt32Bits(sentinel), BitConverter.SingleToInt32Bits(sample)));
+        }
+        Same(expected, Render(retried, position));
+        Same(expected, Render(exactCapacity, position, expected.Length));
+        Assert.Equal(control.PhonemePosition, retried.PhonemePosition);
+        Assert.Equal(control.FramePosition, retried.FramePosition);
+        Assert.Equal(control.PhonemePosition, exactCapacity.PhonemePosition);
+        Assert.Equal(control.FramePosition, exactCapacity.FramePosition);
+        var continuation = Render(control, position + chunk);
+        Same(continuation, Render(retried, position + chunk));
+        Same(continuation, Render(exactCapacity, position + chunk));
+    }
+
+    [Fact]
+    public void WarmExactCapacityStepsAllocateNothing()
+    {
+        var c = SpeechAssets.Cases().First();
+        const int chunk = 8, lookahead = 8;
+        using var stream = new ChotuStream(SpeechAssets.Model, c.Voice, chunk + lookahead, 1024);
+        var window = c.Ids.AsSpan(0, chunk + lookahead);
+        var roomy = new float[ChotuStream.MaxSamples(chunk)];
+        int count = stream.Step(window, chunk, roomy);
+        Assert.InRange(count, 1, roomy.Length - 1);
+        var tight = new float[count];
+        for (var i = 0; i < 2; i++)
+        {
+            stream.Reset();
+            Assert.Equal(count, stream.Step(window, chunk, tight));
+        }
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        stream.Reset();
+        int actual = stream.Step(window, chunk, tight);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(count, actual);
+        Assert.Equal(0, allocated);
+        Assert.Equal(roomy.Take(count).Select(BitConverter.SingleToInt32Bits), tight.Select(BitConverter.SingleToInt32Bits));
+    }
+
     [Fact]
     public void VoiceBlendIsTheWeightedMean()
     {
