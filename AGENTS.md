@@ -25,6 +25,7 @@ A zero-allocation, unsafe C# inference engine for two on-device models from Cact
 | Session | UTF-8 query | `Reply` plus call JSON or typed commands | `NeedleSession.cs`, `CallReplay.cs` |
 | Host | channel requests | channel replies, one dedicated thread | `Hosting/` |
 | Whistle | 16 kHz PCM | transcript, word times | `Whistle*.cs`, `Voice.cs` |
+| Speech synthesis | text or phoneme ids | 24 kHz PCM | `Chotu*.cs`, `MesmModel.cs`, `MesmKernels.cs`, `MesmStream.cs`, `Plx3Lexicon.cs`, `Speech*.cs` |
 
 Tool schema contract: `parameters` is one object schema with `properties`; `anyOf` and `oneOf` inside it are unions (see `docs/API_AND_ARCHITECTURE.md`).
 
