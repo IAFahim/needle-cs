@@ -322,7 +322,7 @@ internal static class ToolModelBuilder
                 return null;
             }
             return new ToolArg(parameter.Name, SnakeCase(parameter.Name), ArgType.Enum, type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                literals.ToImmutableArray(), members.ToImmutableArray(), 0, false, Description(parameter), optional, defaultLiteral);
+                literals.ToImmutableArray(), members.Select(Identifier).ToImmutableArray(), 0, false, Description(parameter), optional, defaultLiteral);
         }
         if (type is INamedTypeSymbol { Arity: 0 } named && named.Name.StartsWith("Utf8Text", StringComparison.Ordinal) &&
             int.TryParse(named.Name.Substring("Utf8Text".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var capacity) &&
@@ -371,7 +371,7 @@ internal static class ToolModelBuilder
     {
         foreach (var member in type.GetMembers().OfType<IFieldSymbol>())
             if (member.HasConstantValue && Equals(member.ConstantValue, value))
-                return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member.Name;
+                return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + Identifier(member.Name);
         return "(" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")" + Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
     }
 
