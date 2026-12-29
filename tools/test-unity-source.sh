@@ -37,6 +37,7 @@ done
 echo "IL2CPP symbols on the managed test runner: model and portable kernels"
 portable_cases=(
     SchemaLimitsGrammarTests
+    CallRestorerTestsLiteralAliases
     ParityTests
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed
