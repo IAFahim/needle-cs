@@ -263,8 +263,9 @@ public sealed class PeelRecognizer
                 cancellationToken.ThrowIfCancellationRequested();
                 Check(conv.Run(yStem,y55.AsSpan(j*PC*plane,PC*plane),U)==U,"Native stage0 ConvNext");
             }
-            trace?.Encoder("55",y55);var packed=new float[y55.Length];
-            for(int c=0;c<PC;c++)for(int j=0;j<b;j++)y55.AsSpan(j*PC*plane+c*plane,plane).CopyTo(packed.AsSpan(c*b*plane+j*plane,plane));
+            trace?.Encoder("55",y55);var packed=b==1?y55:new float[y55.Length];
+            if(b!=1)
+                for(int c=0;c<PC;c++)for(int j=0;j<b;j++)y55.AsSpan(j*PC*plane+c*plane,plane).CopyTo(packed.AsSpan(c*b*plane+j*plane,plane));
             cancellationToken.ThrowIfCancellationRequested();
             var proj=new float[n*C0];
             if(trace is null)projection.Run(packed,proj,n,Q);
@@ -274,20 +275,23 @@ public sealed class PeelRecognizer
                 var p0=projection.RunDiagnostic(packed,proj,n,Q,diag);
                 trace.Encoder("67q",diag.Quantized);trace.Encoder("67s",new[]{p0.Scale});trace.Encoder("67z",new[]{checked((byte)p0.ZeroPoint)});
             }
-            var current=new float[proj.Length];for(int j=0;j<b;j++)for(int t=0;t<U;t++)proj.AsSpan((j*U+t)*C0,C0).CopyTo(current.AsSpan((t*b+j)*C0,C0));
+            var current=b==1?proj:new float[proj.Length];
+            if(b!=1)
+                for(int j=0;j<b;j++)for(int t=0;t<U;t++)proj.AsSpan((j*U+t)*C0,C0).CopyTo(current.AsSpan((t*b+j)*C0,C0));
             trace?.Encoder("77",current);
             if(trace is not null)
             {
                 var q78=Dql(current);trace.Encoder("78q",q78.Q);trace.Encoder("78s",new[]{q78.S});trace.Encoder("78z",new[]{q78.Z});
             }
-            int h=current.Length;float[] entry=new float[h],tmp=new float[h],cw=new float[3*h],prob=new float[4*b*U*U];
+            int h=current.Length;float[] entry=new float[h],work=new float[4*h],prob=new float[4*b*U*U];
+            Span<float> tmp=work.AsSpan(0,h),cw=work.AsSpan(h,3*h);
             cancellationToken.ThrowIfCancellationRequested();
             f01.Run(current,entry,n,Q);a0.RunFirst(current,entry,invalid,U,b,prob,cw,tmp,PeelDotBackend.Scalar);
             cancellationToken.ThrowIfCancellationRequested();
             f02.Run(tmp,current,entry,n,Q);a0.RunSecond(entry,invalid,U,b,prob,cw,tmp,PeelDotBackend.Scalar);f03.Run(tmp,current,entry,n,Q);
-            current=entry;trace?.Encoder("358",current);
+            var terminal=current;current=entry;trace?.Encoder("358",current);
             cancellationToken.ThrowIfCancellationRequested();
-            float[] terminal=new float[h],work=new float[4*h];blocks[1]!(current,invalid,U,b,prob,work,terminal);trace?.Encoder("611",terminal);
+            blocks[1]!(current,invalid,U,b,prob,work,terminal);trace?.Encoder("611",terminal);
             cancellationToken.ThrowIfCancellationRequested();
             PeelEncoderTransition t1=tr[1]!;int tcur=t1.DownFrames(U);var retained=new float[t1.FullElements(U,b)];
             t1.ChannelTransform(terminal,retained,U,b);trace?.Encoder("622",retained);
@@ -317,7 +321,7 @@ public sealed class PeelRecognizer
                 string? tag=trace is null?null:$"S{s+1}TR";
                 trace?.Encoder(tag+":infull",retained);trace?.Encoder(tag+":interm",current);
                 PeelEncoderTransition prev=tr[s]!,after=tr[s+1]!;
-                var combined=new float[prev.FullElements(U,b)];prev.CombineUpsampled(retained,current,combined,U,b);trace?.Encoder(tag+":combined",combined);
+                var combined=retained;prev.CombineUpsampled(retained,current,combined,U,b);trace?.Encoder(tag+":combined",combined);
                 if(s==3){full3=combined;trace?.Encoder("3078",full3);}
                 if(s==4){full4=combined;trace?.Encoder("3887",full4);}
                 retained=new float[after.FullElements(U,b)];after.ChannelTransform(combined,retained,U,b);trace?.Encoder(tag+":ret",retained);
@@ -328,7 +332,7 @@ public sealed class PeelRecognizer
             Check(layer==16&&full3!=null&&full4!=null&&tcur==PeelFinalEncoderAssembly.OutputFrames(U),"All sixteen native layers and transitions");
             trace?.Encoder("3888",retained);trace?.Encoder("4421",current);
             cancellationToken.ThrowIfCancellationRequested();
-            int finalCount=PeelFinalEncoderAssembly.WorkspaceElements(U,b);var assembled=new float[finalCount];var raw=new float[finalCount];var output=new float[finalCount];var outLens=new long[b];var qb=new byte[finalCount];
+            int finalCount=PeelFinalEncoderAssembly.WorkspaceElements(U,b);var assembled=new float[finalCount];var raw=trace is null?Array.Empty<float>():new float[finalCount];var output=new float[finalCount];var outLens=new long[b];var qb=trace is null?Array.Empty<byte>():new byte[finalCount];
             var fq=final.Run(current,retained,full4!,full3!,valid,U,b,output,outLens,Q,assembled,raw,qb);
             trace?.Encoder("4464",assembled);trace?.Encoder("4465",raw);trace?.Encoder("4466",output);trace?.Encoder("4469",outLens);
             trace?.Encoder("final:q",qb);trace?.Encoder("final:s",new[]{fq.Scale});trace?.Encoder("final:z",new[]{checked((byte)fq.Zero)});

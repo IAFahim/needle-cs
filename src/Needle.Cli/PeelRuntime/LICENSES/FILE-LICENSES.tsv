@@ -38,7 +38,7 @@ PeelMlasReferenceNonlinearMix.cs	5f822adf82939a9fad6f15649c6c147b61aab5d8f423dc8
 PeelNonlinearAttention.cs	76937d6568a933447e316a686621f744bac07a1f3331840b81859cf797515f85	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-tanh;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
 PeelQueryKeyProjection.cs	2ef430435bc047de8d49c3d46d710642569d273de2f7dfa09a3d6b1640558c35	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
 PeelRecognize.cs	b4aa45226557c5ef72cc36b5d68bcd16d24fa8837698fb4c4b5553437d3bcf9c	Apache-2.0 (repository source)	model-pin;local-cli-api
-PeelRecognizer.cs	a0b66b0aa5b89be81a30be276d23283fb5d1f86ccbab759b556ab30443c9fb52	Apache-2.0 (repository source)	model-pin;local-cli-api
+PeelRecognizer.cs	d1a95668574f7efb6a265c6f671d780541cadda92bc59de758508afb9c3b6f60	Apache-2.0 (repository source)	model-pin;local-cli-api
 PeelStage0AttentionConvLayer.cs	993475a59b08a2f4e207baad21a26621f74254ac9b6c32b00f7465a02f670e8f	Apache-2.0 (repository source)	model-pin;onnx-schema
 PeelStage0TensorData.cs	2d05d82cbc7cbd88566d33fefa6a9f6ae3eab67e0af90764b396128b599d98bd	Apache-2.0 (repository source)	model-pin;onnx-schema
 PeelStage1Layer0.cs	c62713669c41561c76c790aa2e13e68b7450710082f755a5be1885537ddb7fcc	Apache-2.0 (repository source)	model-pin;onnx-schema
