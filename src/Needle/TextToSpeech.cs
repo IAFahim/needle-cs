@@ -126,17 +126,18 @@ public sealed class TextToSpeech : IDisposable
 
     public EnglishG2P G2P(bool britishEnglish)
     {
-        if (britishEnglish) return british ??= Lexicon("gb", true);
-        return american ??= Lexicon("us", false);
+        var unknown = UnknownWords;
+        if (britishEnglish) return british = (british ?? Lexicon("gb", true, unknown)).WithUnknownWords(unknown);
+        return american = (american ?? Lexicon("us", false, unknown)).WithUnknownWords(unknown);
     }
 
-    EnglishG2P Lexicon(string prefix, bool gb)
+    EnglishG2P Lexicon(string prefix, bool gb, UnknownWords unknown)
     {
         var gold = Path.Combine(lexiconDirectory, prefix + "_gold.json");
         var silver = Path.Combine(lexiconDirectory, prefix + "_silver.json");
         if (!File.Exists(gold) || !File.Exists(silver))
             throw new FileNotFoundException($"missing the misaki lexicon {prefix}_gold.json and {prefix}_silver.json in {lexiconDirectory} (tools/fetch.sh puts them in ref/misaki)", gold);
-        return new EnglishG2P(gold, silver, gb, UnknownWords);
+        return new EnglishG2P(gold, silver, gb, unknown);
     }
 
     public float[] Voice(string spec, out bool britishEnglish) => ChotuVoice.Parse(spec, voicesDirectory, out britishEnglish);
