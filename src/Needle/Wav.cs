@@ -92,8 +92,9 @@ public static class Wav
 
     public static float[] Resample(float[] input, int from, int to)
     {
+        var length = ResampledLength(input.Length, from, to);
         if (from == to || input.Length == 0) return input;
-        var output = new float[ResampledLength(input.Length, from, to)];
+        var output = new float[length];
         Resample(input, from, to, output);
         return output;
     }
@@ -103,7 +104,9 @@ public static class Wav
         if (from < 1) throw new ArgumentOutOfRangeException(nameof(from));
         if (to < 1) throw new ArgumentOutOfRangeException(nameof(to));
         if (samples < 0) throw new ArgumentOutOfRangeException(nameof(samples));
-        return from == to ? samples : (int)(samples * ((double)to / from));
+        var length = (long)samples * to / from;
+        if (length > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(samples));
+        return (int)length;
     }
 
     public static int Resample(ReadOnlySpan<float> input, int from, int to, Span<float> output)
