@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ref
-          key: ref-v5-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py', 'tools/golden_tts.py') }}
+          key: ref-v5-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py', 'tools/test_golden_whistle_wav.py', 'tools/golden_tts.py') }}
 
       - name: Set up Python
         if: steps.ref-cache.outputs.cache-hit != 'true'
@@ -52,6 +52,13 @@ jobs:
       - name: Install Python dependencies
         if: steps.ref-cache.outputs.cache-hit != 'true'
         run: pip install numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0 onnxruntime==1.32.0
+
+      - name: Validate Whistle WAV fixture reader
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_golden_whistle_wav.py -v
+          python3 -BO -m unittest discover -s tools -p test_golden_whistle_wav.py -v
+          python3 -BOO -m unittest discover -s tools -p test_golden_whistle_wav.py -v
 
       - name: Show the CPU and numpy runtime the fixtures are built on
         if: steps.ref-cache.outputs.cache-hit != 'true'
