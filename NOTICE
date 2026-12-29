@@ -86,5 +86,21 @@ The repository's own source code is licensed under the Apache License, Version 2
    this repository. tests/Needle.Tests/Fixtures/g2p_*.tsv hold phoneme
    strings that misaki produced for a corpus written for this repository.
 
+9. Mesm-TTS v5.9 weights, lexicons, and upstream attributions
+
+   https://huggingface.co/mesmertech/mesm-tts
+   Licensed under the Apache License, Version 2.0 (Copyright 2026 mesmer.tools).
+   Model weights (.pdn5 / .pdn), PLX3 lexicons (us_neon.plx3), and reference
+   WASM engines are never committed to this repository; tools/speechd/install.sh
+   downloads them dynamically into user space. src/Needle/MesmModel.cs,
+   MesmKernels.cs, MesmStream.cs, and Plx3Lexicon.cs are native C#
+   implementations targeting the PDN5 and PLX3 formats. Upstream model credits
+   from mesm-tts/NOTICE (keep when redistributing downloaded weights):
+   - Kokoro-82M by hexgrad (Apache-2.0), voice af_heart (teacher of Heart)
+   - Paradee-8M v1.1 by Sahil Mahendrakar (Apache-2.0) (starting point of Heart)
+   - Phonon-31m-en and gradium/phonon-voices by Gradium (Apache-2.0; builds on
+     Pocket TTS and Mimi codec by Kyutai; no Phonon/Pocket/Mimi weights included)
+   - misaki by hexgrad (Apache-2.0) (re-encoded English G2P lexicons)
+
 Names such as Needle, Whistle and Cactus belong to their respective owners.
 This project is not affiliated with or endorsed by Cactus Compute, Inc.

@@ -62,7 +62,7 @@ public sealed class InferenceThread : IDisposable
             closing = true;
             Monitor.PulseAll(queue);
         }
-        thread.Join();
+        if (Thread.CurrentThread != thread) thread.Join();
     }
 }
 
