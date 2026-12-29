@@ -45,6 +45,7 @@ portable_cases=(
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
+    VoiceResultJsonTests
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents

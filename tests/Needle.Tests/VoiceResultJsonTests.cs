@@ -12,9 +12,6 @@ public sealed class VoiceResultJsonTests
     [InlineData(true, true)]
     public void ExpandedCallUnavailableConfidenceStillProducesJson(bool voiceEnvelope, bool hasHead)
     {
-        // BatchedSession.ToCallResult deliberately uses NaN for unavailable
-        // confidence when ExpandedCalls is non-null. HeadConfidence is null
-        // without ConfidenceScratch and NaN when that scratch is present.
         var call = Result(float.NaN, hasHead ? float.NaN : (float?)null, float.NaN);
         using var parsed = JsonDocument.Parse(Serialize(call, voiceEnvelope));
         var root = parsed.RootElement;
@@ -57,8 +54,6 @@ public sealed class VoiceResultJsonTests
     [InlineData(true, true)]
     public void ExplicitPublicDtoInfinityConfidenceProducesJsonNull(bool voiceEnvelope, bool positive)
     {
-        // A distinct public-DTO control, not a claim that the expanded-call
-        // producer emits Infinity. Every JSON confidence must be numeric or null.
         float infinity = positive ? float.PositiveInfinity : float.NegativeInfinity;
         using var first = JsonDocument.Parse(Serialize(Result(infinity, 0.875f, infinity), voiceEnvelope));
         var root = first.RootElement;
