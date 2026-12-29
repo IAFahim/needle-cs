@@ -23,7 +23,10 @@ try
         ["voice", var needle, var whistle, var tools, var wav, .. var voptions] => Voice(needle, whistle, tools, wav, voptions),
         ["embed", var model, var text] => EmbedText(model, text),
         ["say", var tdir, var ttext, var twav, .. var toptions] => Say(tdir, ttext, twav, toptions),
+        ["say-mesm", var mmodel, var mtext, var mwav, .. var moptions] => SayMesm(mmodel, mtext, mwav, moptions),
         ["bench-tts", var bdir, .. var boptions] => BenchTts.Run(bdir, boptions),
+        ["bench-mesm", var bmmodel, .. var bmoptions] => BenchMesm.Run(bmmodel, bmoptions),
+        ["speechd", .. var sdoptions] => SpeechdMesm.Run(sdoptions),
         ["eval", var smodel2, .. var suiteOptions] when suiteOptions.Contains("--suite") => EvalSuites.Run(smodel2, suiteOptions),
         ["eval", var model, var dataset, .. var options] => Eval.Run(model, dataset, options),
         ["call", var model, var tools, .. var queries] => Call(model, tools, queries),
@@ -63,7 +66,10 @@ static int Usage()
     Console.Error.WriteLine("needle voice <needle3.cact> <whistle.cact> <tools.json> <clip.wav> [--threads n]");
     Console.Error.WriteLine("needle embed <needle3.cact> <text>");
     Console.Error.WriteLine("needle say <chotu-dir> <text> <out.wav> [--voice af_heart|af_heart:0.6,am_michael:0.4] [--lexicon <misaki-dir>] [--ipa] [--chunk 8] [--lookahead 8] [--drop-unknown] [--show-phonemes]");
+    Console.Error.WriteLine("needle say-mesm <model.pdn5> <text> <out.wav> [--lexicon <us_neon.plx3|misaki-dir>] [--ipa] [--speed 1.0] [--show-phonemes]");
     Console.Error.WriteLine(BenchTts.Usage);
+    Console.Error.WriteLine(BenchMesm.Usage);
+    Console.Error.WriteLine(SpeechdMesm.Usage);
     Console.Error.WriteLine("needle generate <needle3.cact> <raw prompt> [tokens]");
     return 2;
 }
@@ -106,6 +112,42 @@ static int Say(string modelDirectory, string text, string wavPath, string[] opti
     Wav.Write(wavPath, audio, tts.SampleRate);
     var seconds = audio.Length / (double)tts.SampleRate;
     Console.Error.WriteLine($"{seconds:F2} s of audio in {synthMs:F1} ms ({seconds * 1000 / Math.Max(synthMs, 1e-3):F0}x real time, first run), phonemize {g2pMs:F1} ms (includes the lexicon load), load {loadMs:F1} ms -> {wavPath}");
+    return 0;
+}
+
+static int SayMesm(string modelPath, string text, string wavPath, string[] options)
+{
+    string? lexicon = null;
+    bool ipa = false;
+    bool show = false;
+    float speed = 1f;
+    for (int i = 0; i < options.Length; i++)
+    {
+        string Next() => i + 1 < options.Length ? options[++i] : throw new ArgumentException($"{options[i]} needs a value");
+        switch (options[i])
+        {
+            case "--lexicon": lexicon = Next(); break;
+            case "--ipa": ipa = true; break;
+            case "--show-phonemes": show = true; break;
+            case "--speed": speed = float.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+            default: throw new ArgumentException($"unknown option {options[i]}");
+        }
+    }
+    var load = Stopwatch.StartNew();
+    using var model = MesmModel.Load(modelPath);
+    double loadMs = load.Elapsed.TotalMilliseconds;
+    var g2p = Stopwatch.StartNew();
+    string phonemes = ipa ? text : BenchMesm.Phonemize(text, lexicon, modelPath);
+    double g2pMs = g2p.Elapsed.TotalMilliseconds;
+    if (show) Console.WriteLine(phonemes);
+    int[] ids = MesmTokenizer.Encode(phonemes);
+    using var stream = new MesmStream(model);
+    var synth = Stopwatch.StartNew();
+    float[] audio = stream.Synthesize(ids, speed, 1);
+    double synthMs = synth.Elapsed.TotalMilliseconds;
+    Wav.Write(wavPath, audio, MesmModel.SampleRate);
+    double seconds = audio.Length / (double)MesmModel.SampleRate;
+    Console.Error.WriteLine($"{seconds:F2} s of audio in {synthMs:F1} ms ({seconds * 1000 / Math.Max(synthMs, 1e-3):F0}x real time, first run), phonemize {g2pMs:F1} ms, load {loadMs:F1} ms -> {wavPath}");
     return 0;
 }
 
