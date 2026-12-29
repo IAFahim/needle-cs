@@ -161,7 +161,21 @@ The CLI can verify an explicitly installed [Peel Listen 1](https://huggingface.c
 needle peel-check /path/to/local/71mb
 ```
 
-The command requires the pinned `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt` from revision `e0b0d515b74bdc63f7ca8dd63a95493038d35392`. It checks file lengths and SHA-256 identities, parses the bounded local initializer payloads, verifies token IDs, and reports the counts. Missing, truncated, modified or other model variants fail with a nonzero exit code. No files are downloaded, produced or rewritten. This is validation only: Peel is not yet a speech recognizer in Needle; `transcribe` and `VoiceSession` still use Whistle. Keep the original model license and attribution with externally installed assets.
+The command requires the pinned `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt` from revision `e0b0d515b74bdc63f7ca8dd63a95493038d35392`. It checks file lengths and SHA-256 identities, parses the bounded local initializer payloads, verifies token IDs, and reports the counts. Missing, truncated, modified or other model variants fail with a nonzero exit code. No files are downloaded, produced or rewritten. This command is validation only and never runs speech recognition. The default `transcribe` and `VoiceSession` paths still use Whistle; the separate experimental Peel recognition command requires the explicit opt-in build below. Keep the original model license and attribution with externally installed assets.
+
+### Experimental offline Peel recognition (opt-in development build)
+
+The default CLI remains unchanged. An explicitly enabled, experimental managed build can test the pinned local 71mb model with the separate greedy command:
+
+```sh
+dotnet build src/Needle.Cli -c Release -p:PublishAot=false -p:EnableExperimentalPeelRecognition=true
+dotnet src/Needle.Cli/bin/Release/net10.0/needle.dll peel-recognize /path/to/local/71mb clip.wav --wav
+dotnet src/Needle.Cli/bin/Release/net10.0/needle.dll peel-recognize /path/to/local/71mb clip.f32 --pcm-f32le
+```
+
+The experimental command accepts strict mono PCM16 RIFF/WAVE at 16 kHz (bounded LIST/JUNK metadata only), or normalized little-endian float32 mono PCM at 16 kHz. It accepts 1,360–480,000 samples, with no resampling or streaming. It uses the same pinned original local ONNX files and token table; no model data is distributed or downloaded. It emits one JSON object after a complete successful request, with the raw model token text, an independently defined local punctuation/case display, and token IDs, zero-based local encoder frames and seconds on the 40 ms frame lattice. Local frame times are not word or absolute alignment. Invalid input, failed authentication, inference errors and cooperative cancellation produce no successful output. Whistle, VoiceSession and default builds do not use this command.
+
+This experimental path is not a released or performance-qualified provider. Keep all upstream source and model notices; native AOT, Unity, physical CPU and wider recognition quality are separate gates.
 
 ### Text-to-Speech
 

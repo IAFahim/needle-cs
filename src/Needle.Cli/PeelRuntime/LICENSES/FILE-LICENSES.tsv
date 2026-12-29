@@ -1,0 +1,93 @@
+path_relative_to_PeelRuntime	sha256	license_scope	reference_ids
+BlockAttentionDigest.cs	2bd4dbf3e25de8f4daef05663f2cabbee3709257adf2be3da41462c07337cedc	Apache-2.0 (repository source)	model-pin;onnx-schema
+CompactDigest.cs	415d84b20201d3e7ececc748d346f4727a7430fbfa79b99c4f11ef7093e031ea	Apache-2.0 (repository source)	model-pin;onnx-schema
+LayerManifest.cs	449503556a24b2552129baa2c2a26f7211903f4e22e68b7e9366e3fcc64711a4	Apache-2.0 (repository source)	model-pin;onnx-schema
+NonlinearDigest.cs	c263886d71c6ea4aa84a60ca11e8c584cb86db61c3e8ad99749e0b406da9f0e2	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelAttentionProjection.cs	22b604af64815649001c71d9cc123ba5a31301377463cda3c49f0c8b92e98da0	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelBiasNorm.cs	0f3763329eb8114e7e4f4feec0b6299acc714e6d35a6b7f1906a2f7ac31c0db2	MPL-2.0; retained MIT notice	eigen-redux;eigen-packet;eigen-mpl;ort-reduction-h;ort-license
+PeelBlockFeedForwards.cs	6f42d4d654d8729dcc5f4491efe7382fa0ae55c5e283076a0d6c06c20fad79f8	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelCachedDecoder.cs	c01be570824ad1e37d2fe3c92553eb336afbb8080049625328b50837df40a1b2	Apache-2.0; MIT reference attribution	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-convolve;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelCompactPositionBank.Pinned.cs	84ec99c073e1b231066e08f80c89264439430c152f76e64f54ae6434cbd77a6c	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelCompactPositionBank.cs	3a43ae9171a91e25ef5247e2e02407fef012b95262dacc70f9db05e249b80e1a	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelCompactPositionalProjection.cs	583296de9a6fd12b149945e347b325fec74e16ffcb0a298acb17b1b8216b0a29	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelConvAffine.All.cs	a5f6fbaa9894b83b632a150032613108871b163a922454a799f85fa5ca542c1e	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelConvAffine.cs	c2259c968555ccce0835179e7c5672a7f8bd0adbded1ad429c406f552977f35c	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelConvNext.cs	afd01f59c9d864f41418f08fbeb8944e6266a2158536276db6387483c136872a	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-convolve;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelConvReferenceStage0.cs	63ac4912f5268bcf1b12fd74d5a967369169ae6b267873141260d6bbd580c7c6	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelConvSwooshR.cs	356df4204b2b5e7ccaf86e1f52227eb2ccb0df97607dddb4943e40f4599c5085	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelDecoder.cs	62b96b606ca9c8aed21971c0999a47cc8ee8e7728eb9170f023bc3764d849e5a	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-convolve;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelDepthwise.Reference.cs	0a7d4b9788db73558ab9f3b1234a64bae9e4a04a1294db4a7aefefe80e911e2a	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-convolve;ort-license
+PeelDepthwise.cs	d5b7271a94692d63dbcd5d752b68f6f307e5ced7db8f6212065a73f649d80040	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelDirectTensorLayouts.cs	f9c39f52ebb0581f554b803abfc52974a752c51ae41b2f33762c9592bc495d57	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelEncoderProjection.cs	2b9cb0b923431360a6fce25a8b9f6493c08e50c4843bcd6c306cfbe46bba92c8	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelEncoderStem.cs	132700ef3c8a2913215209dea63366cb191f3369d5215a351523594ed1dbab25	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-convolve;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelEncoderTransition.cs	10a1712c522a6c993ef36293b61c7c3ee2be5cab3f2cf90ffd39e20d7fbd1f16	Apache-2.0; MIT/Apache reference attribution	ort-reduction-h;ort-reduction-cc;ort-math-cpu;ort-math-h;ort-math-cpuonly;ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-license;onnx-license
+PeelFbank.cs	b6a965b0b45d87895f02330f2041cf7eda091e3da8a72010e686cd2cc90e5720	Apache-2.0; preserve upstream author notices	knf-window;knf-window-h;knf-mel;knf-mel-h;knf-fbank;knf-fbank-h;knf-rfft;knf-math-h;knf-license;sherpa-license;sherpa-fbank-pin
+PeelFeedForward.All.cs	eb8f5f6e0dcce2ac32bc81357980cccfcbbd44664ea4292fc74270fda0433826	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelFeedForward.cs	107f5a65c92a09eed5672efd0ea2a2c24c1333d4a1a1ae0c8520d0080c4440dc	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelFinalEncoderAssembly.cs	7338bdfbc4dbd8f0b5ce648e2cd2608b162e79436c0dc00032b52abddd9994da	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelFirstFf2Midpoint.cs	27f81d1dc5625a4fa918685ed1d07900b82f07e184e3346992c6f189b8ceb59d	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelFirstFf3Terminal.cs	9abcd41379edc05ffecf88ce45b85453359fadfe9adf93d133ee48f861abb106	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelFullSecondBlock.cs	c719ada0b0ade33640590a368b3a586cbc5566ca570c654134f5c9ad979bd465	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelInitialTensorData.cs	71960bcbb89377f1c6c3a1b42e69caaadd3fc981167939ac7abc0346a9269ee3	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelJoiner.cs	ef8b20be46065ad02cf1b095abbb9a1fb59924932f07f7b140bb42f21f0cc4b8	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-tanh;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelKissFft512.cs	1a329a89212534a7a7c98826b22f4cf6842eaa9817d73c9657e3f3d843ecac5e	BSD-3-Clause-derived portions; retain BSD terms	kiss-fft;kiss-fft-h;kiss-guts;kiss-fftr;kiss-fftr-h;kiss-copying;kiss-bsd;knf-kiss-pin
+PeelMlasReferenceAttention.cs	fbaa798c594e30fad8ff97cc7e52b088ab3098034fb5a52b4d902d0b62813efe	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-compute;ort-trans;ort-fgemm;ort-sgemm-m1;ort-license
+PeelMlasReferenceConv.cs	4e27c2e29297132b15ac0cfbc62f56d9cedde0cbba42cc43f218ae59575b5e0f	MPL-2.0; retained MIT + inherited Zlib notices	eigen-plog;eigen-mpl;pommier-mozilla;ort-compute;ort-trans;ort-logistic;ort-logistic-asm;ort-license
+PeelMlasReferenceNonlinearMix.cs	5f822adf82939a9fad6f15649c6c147b61aab5d8f423dc864571f43b6a699553	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-license
+PeelNonlinearAttention.cs	76937d6568a933447e316a686621f744bac07a1f3331840b81859cf797515f85	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-tanh;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PeelQueryKeyProjection.cs	2ef430435bc047de8d49c3d46d710642569d273de2f7dfa09a3d6b1640558c35	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
+PeelRecognize.cs	b4aa45226557c5ef72cc36b5d68bcd16d24fa8837698fb4c4b5553437d3bcf9c	Apache-2.0 (repository source)	model-pin;local-cli-api
+PeelRecognizer.cs	a0b66b0aa5b89be81a30be276d23283fb5d1f86ccbab759b556ab30443c9fb52	Apache-2.0 (repository source)	model-pin;local-cli-api
+PeelStage0AttentionConvLayer.cs	993475a59b08a2f4e207baad21a26621f74254ac9b6c32b00f7465a02f670e8f	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage0TensorData.cs	2d05d82cbc7cbd88566d33fefa6a9f6ae3eab67e0af90764b396128b599d98bd	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage1Layer0.cs	c62713669c41561c76c790aa2e13e68b7450710082f755a5be1885537ddb7fcc	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage1Layer1.cs	244caa5cf9d9a843f7f0ceb88fe18d1cfc8a35b5d3b5f96b096fadbfaa2716da	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage1PinnedLoad.cs	2d3432e56cd17cc8d1e97e19c2d4caaf8eb24b36d5662b48a1e6a415a7a021f0	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage2Layer0.cs	b00b9a19625c8c58a12855f9faef0892b378b910508066240684f813488929f7	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage2Layer1.cs	b8b4142909eb7dd27c459d427681410cbe6c9fb12a123060ea2b1c430c27fa4e	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage2Layer2.cs	95578b36d8a1e8ffb33f0caf0db884e0857a074201ab2140d8024213cb6d5745	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage2PinnedLoad.cs	c18bb51d1df20c22dd6b058c33c54fee29fd8179752766bff4ecb19a7abbd1e7	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Block7Pinned.cs	bb21aff74c25165b6506585ccefc8c387127a83491da90794e39bb5cf2292497	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer0.cs	8505050ab7935f54d01cdd2b4a75b76050da834334dc4e842e116a14416b3711	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer1.cs	f4433b9e18ef84b1ed9c42a65eb0091db4dcb0a177b44039e3f30e5f32e926aa	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer10PinnedData.cs	7cf59fec82ea3db749c3761da370ad67b52ad942b4d85085fbb03da358c50f4e	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer2.cs	5164c670b22b4e0e76b8b72be32977d57f83ca7df74ee778f636c5b809c16799	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer3.cs	643c78754adcf36781311ee493648df7021771e6b1edec7295308031622bc2a6	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer8PinnedData.cs	713290a758e8018b52c05f27382f7132a190c5ba6b41731183b85c1d05a88df1	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3Layer9PinnedData.cs	052f038d98c230ff6ade00a771ce5e8e6d67d540e19e11949e789c9000f06c24	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage3TailPinned.cs	976c8cf642ea5b1c1e94aedb88851589142906fb05bc707f5775d94519800f62	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer0.Pinned.cs	0ba2ce6e7fa4c868afacd781492940398727a571b6210d4970948fbab8c29e5b	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer0.cs	dc84d9c41d22c194f8e45437c565d80e6ba744150e01633364e6d60c71f1a2b4	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer1.Pinned.cs	42e10b7b74331bfe3054fa17b0a22ecbc41c5f41a7ea9af1685010b4d8cadd34	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer1.cs	9c58eb5c5ad65f9843dab1d09e19ffcc5e5cd820facc4116f2f7bfd6cca07e66	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer2.Pinned.cs	bb3b46dfaf8fca221fdb68abad2e070eb3296607b7c9327b35315349e71184eb	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4Layer2.cs	f4f47b8e22df3cadbfc937d3208a1bf13a08211d00d27cd24276900317040bf4	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage4ToStage5.cs	771363466f1954333fbbfd98ae9eb3d4b32eefac71cd56f91d012e01a0e87a42	Apache-2.0 (repository source)	model-pin;ort-reduction-h;ort-math-cpu
+PeelStage4TransitionPinned.cs	181dd61184922708d10ab1367bf3f8f55c8b3e8fea0e56b79651f4f2cf7c5c86	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage5Layer0.cs	0df5fb4f0068b2ff99b889e5d15c75d47b4726bec02736d08c82d6c7491281b0	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage5Layer1.cs	aacddaa6d95c1aed9f75c34ed408ace4602118a2160746b79c47374930515598	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage5Pinned.cs	a5d65248639e45c104c3920a81f78c475b63b6e9b743a6535a1c688d4d592a66	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStage5TransitionPinned.cs	c9feded5b070ce12775514fab33185fdbfe3443ec94ac62620c9f84e71dcbcb5	Apache-2.0 (repository source)	model-pin;onnx-schema
+PeelStandardAttention.cs	d986d71cba9c09e6d64807fce7ea94e2d7abdba8e4ab0b91df97f6654d7167c7	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
+PostMidDigest.cs	5a0fe4e45b2456ca7f4049bfc1a20a0d2547b6231335ca42127f5b336d6a22fc	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage0Pinned.cs	b0b19996b75c2d7d56be26719d52e5cb607f27bf907a715aec02e3a2790291b5	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage1AttentionDigest.cs	d5fe614975ccad623899c5e9058b588c3b7c7190789cf7efd6127d43ae47c216	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage1Layer1AttentionDigest.cs	102258f12a48b5764431556a977db2b7e6e5dccf45aa7a5b48a17f7efb89a895	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage2AttentionDigest.cs	2ffcff9390705a3bcd14aaf877c2d71030d1aa490cd092dcbe8ab2821912b187	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage2Layer1AttentionDigest.cs	a32e3ab2a5e22c32ec2ae1a058166fe059f605c94f5f463c4d3f67f75dfa6aa7	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage2Layer2AttentionDigest.cs	74a5456be80edbcb5de67917fc21bc7be00dd9e6366568d593587a0d48436122	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage3AttentionDigest.cs	36bbfa9b5d267623b59493f5eede961835d1e1a195fd72f201149eed2e38a912	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage3Layer1AttentionDigest.cs	3c32271c00261f47d25b7c4a5c19c6797cc7b578ae4f57816ee606435b74151c	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage3Layer2AttentionDigest.cs	10fb973a1d7318ecfed5df3f56d172e4644f4560ed0dd1784ab00d8167ef7c04	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage3Layer3AttentionDigest.cs	3b2ed122e63b90973c5602bf5d90525621defab95658d423599c25eb47bc925f	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage4Layer0AttentionDigest.cs	15fb2b3ce88aeed75ebf686a4512017196b42715c407548e32ab2c686c581828	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage4Layer1AttentionDigest.cs	5622582c5fdc1e75aa1fb5fd2d89ffaaa689d5d5ea7e2147350ce3e0f1875071	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage4Layer2AttentionDigest.cs	caf9bee9f864dda8e9afe6d65fa4108ccf168e3b1a10dd3e00495d663273e3c8	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage5Layer0AttentionDigest.cs	302dab6aebc1f09a7012e375e2f3c7a3de568f4dfba8092b3d4655cae7c64bd6	Apache-2.0 (repository source)	model-pin;onnx-schema
+Stage5Layer1AttentionDigest.cs	5996c9c7e6af1a22fdb196e60b412afc9510a3b2a79d3d5a862337ce197795b6	Apache-2.0 (repository source)	model-pin;onnx-schema
+StandardDigest.cs	81b3b5fdc875e9121c296be5948070dc33a4e31b10f2c1d07d424f0f3175ebd8	Apache-2.0 (repository source)	model-pin;onnx-schema
+../PeelCheck.cs	3ce95142bb510af50f90c1b377e5237b797e15fee2f9b484c3c0275cfcf33d09	Apache-2.0 (repository source)	model-pin;onnx-schema;local-cli-api
+../PeelPinnedModelTensors.cs	c0ef2c9ed1b68c8aedab09ec3b86bad6c729fa762e7e75bc2ceaa77cd576c5ab	Apache-2.0 (repository source)	model-pin;onnx-schema;onnx-license
+../../Needle/RealFft.cs	7a284ab5e9f1ebdc9b1bb7243c7e07506b5fa1311574c5bbac514ffff13b0d1a	Apache-2.0 (existing repository source)	local-cli-api
+../../../tests/Needle.Tests/PeelRecognizeCliTests.cs	ff8d64bf3e89883a72d390341a6c901d4a6da3b97a3fcd96bd382d90a02072f7	Apache-2.0 (repository test source)	local-cli-api

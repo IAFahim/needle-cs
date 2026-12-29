@@ -27,7 +27,7 @@ internal static class PeelCheck
         string encoder = Inspect(directory, PeelPinnedGraph.Encoder, "encoder.int8.onnx");
         string decoder = Inspect(directory, PeelPinnedGraph.Decoder, "decoder.int8.onnx");
         string joiner = Inspect(directory, PeelPinnedGraph.Joiner, "joiner.int8.onnx");
-        int tokens = ReadTokens(directory);
+        int tokens = ReadPinnedTokens(directory).Length;
         output.WriteLine("Peel Listen 1 71mb INT8 pinned revision " + Revision);
         output.WriteLine(encoder);
         output.WriteLine(decoder);
@@ -56,7 +56,7 @@ internal static class PeelCheck
         return FormattableString.Invariant($"{name}: {tensors.Count} initializers ({fp32} FP32, {int8} INT8, {int64} INT64), {bytes} tensor bytes, SHA-256 verified");
     }
 
-    private static int ReadTokens(string directory)
+    internal static string[] ReadPinnedTokens(string directory)
     {
         string file = Path.Combine(directory, "tokens.txt");
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -66,16 +66,19 @@ internal static class PeelCheck
         if (stream.ReadByte() != -1) throw new InvalidDataException("Unexpected pinned tokens.txt length.");
         if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(TokenSha, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Pinned tokens.txt SHA-256 mismatch.");
-        return ValidateTokenBytes(bytes);
+        return ParseTokenBytes(bytes);
     }
 
-    internal static int ValidateTokenBytes(ReadOnlySpan<byte> bytes)
+    internal static int ValidateTokenBytes(ReadOnlySpan<byte> bytes) => ParseTokenBytes(bytes).Length;
+
+    private static string[] ParseTokenBytes(ReadOnlySpan<byte> bytes)
     {
         string text;
         try { text = new UTF8Encoding(false, true).GetString(bytes); }
         catch (DecoderFallbackException) { throw new InvalidDataException("Invalid token UTF-8."); }
         using var reader = new StringReader(text);
         var names = new HashSet<string>(StringComparer.Ordinal);
+        var tokens = new string[TokenCount];
         for (int i = 0; i < TokenCount; i++)
         {
             string? line = reader.ReadLine();
@@ -86,8 +89,9 @@ internal static class PeelCheck
             string token = line.Substring(0, split);
             if (token.IndexOf(' ') >= 0 || token.IndexOf('\0') >= 0 || !names.Add(token))
                 throw new InvalidDataException("Invalid or duplicate token.");
+            tokens[i] = token;
         }
         if (reader.ReadLine() != null) throw new InvalidDataException("Too many tokens.");
-        return names.Count;
+        return tokens;
     }
 }
