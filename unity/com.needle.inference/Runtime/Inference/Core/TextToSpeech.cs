@@ -42,8 +42,12 @@ public static class ChotuVoice
         var parts = spec.Split(new[] { ',', '+' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) throw new ArgumentException("empty voice");
         var voice = new float[Dim];
+        Span<double> wideVoice = stackalloc double[Dim];
+        wideVoice.Clear();
         var total = 0f;
         var britishWeight = 0f;
+        var wideTotal = 0d;
+        var wideBritishWeight = 0d;
         foreach (var part in parts)
         {
             var colon = part.IndexOf(':');
@@ -54,12 +58,28 @@ public static class ChotuVoice
             if (!File.Exists(path)) throw new FileNotFoundException($"voice {name} not found; built-in voices are {string.Join(", ", BuiltIn)}", path);
             var v = Load(path);
             for (var i = 0; i < Dim; i++) voice[i] += weight * v[i];
+            for (var i = 0; i < Dim; i++) wideVoice[i] += (double)weight * v[i];
             total += weight;
-            if (IsBritish(Path.GetFileNameWithoutExtension(name))) britishWeight += weight;
+            wideTotal += weight;
+            if (IsBritish(Path.GetFileNameWithoutExtension(name)))
+            {
+                britishWeight += weight;
+                wideBritishWeight += weight;
+            }
         }
         if (total <= 0) throw new ArgumentException("voice weights sum to zero");
-        for (var i = 0; i < Dim; i++) voice[i] /= total;
+        var needsWide = !float.IsFinite(total);
+        for (var i = 0; i < Dim; i++)
+        {
+            voice[i] /= total;
+            needsWide |= !float.IsFinite(voice[i]);
+        }
         british = britishWeight * 2 > total;
+        if (!needsWide || !double.IsFinite(wideTotal) || wideTotal <= 0) return voice;
+        for (var i = 0; i < Dim; i++)
+            if (!double.IsFinite(wideVoice[i])) return voice;
+        for (var i = 0; i < Dim; i++) voice[i] = (float)(wideVoice[i] / wideTotal);
+        british = wideBritishWeight * 2 > wideTotal;
         return voice;
     }
 }
