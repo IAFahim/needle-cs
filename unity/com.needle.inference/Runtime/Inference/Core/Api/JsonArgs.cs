@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Text;
+using System.Text;
 
 namespace Needle;
 
@@ -35,7 +36,9 @@ internal static class JsonArgs
             var valueStart = at;
             var str = at < json.Length && json[at] == (byte)'"';
             if (!SkipValue(json, ref at)) return false;
-            var matched = chars ? Utf8Compare.EqualsOrdinal(name, keyChars) : name.SequenceEqual(keyUtf8);
+            var matched = name.IndexOf((byte)'\\') < 0
+                ? (chars ? Utf8Compare.EqualsOrdinal(name, keyChars) : name.SequenceEqual(keyUtf8))
+                : EscapedKeyMatches(name, keyUtf8, keyChars, chars);
             if (matched)
             {
                 isString = str;
@@ -43,6 +46,67 @@ internal static class JsonArgs
                 return true;
             }
         }
+    }
+
+    static bool EscapedKeyMatches(ReadOnlySpan<byte> name, ReadOnlySpan<byte> keyUtf8, ReadOnlySpan<char> keyChars, bool chars)
+    {
+        Span<byte> decoded = stackalloc byte[4];
+        Span<byte> expected = stackalloc byte[4];
+        var at = 0;
+        var pendingAt = 0;
+        var pendingLength = 0;
+        while (!name.IsEmpty)
+        {
+            var slash = name.IndexOf((byte)'\\');
+            var literal = slash < 0 ? name : name[..slash];
+            if (!MatchKeyBytes(literal, keyUtf8, keyChars, chars, ref at, expected, ref pendingAt, ref pendingLength)) return false;
+            if (slash < 0) break;
+            name = name[slash..];
+            if (name.Length < 2) return false;
+            var size = 2;
+            var kind = name[1];
+            if (kind == (byte)'u')
+            {
+                size = 6;
+                if (name.Length < size || !Utf8Parser.TryParse(name.Slice(2, 4), out ushort high, out var used, 'x') || used != 4) return false;
+                if (high >= 0xD800 && high <= 0xDBFF)
+                {
+                    if (name.Length < 12 || name[6] != (byte)'\\' || name[7] != (byte)'u' ||
+                        !Utf8Parser.TryParse(name.Slice(8, 4), out ushort low, out used, 'x') || used != 4 || low < 0xDC00 || low > 0xDFFF) return false;
+                    size = 12;
+                }
+                else if (high >= 0xDC00 && high <= 0xDFFF) return false;
+            }
+            else if (kind is not ((byte)'"' or (byte)'\\' or (byte)'/' or (byte)'b' or (byte)'f' or (byte)'n' or (byte)'r' or (byte)'t')) return false;
+            if (!TryUnescape(name[..size], decoded, out var written) ||
+                !MatchKeyBytes(decoded[..written], keyUtf8, keyChars, chars, ref at, expected, ref pendingAt, ref pendingLength)) return false;
+            name = name[size..];
+        }
+        return chars ? at == keyChars.Length && pendingAt == pendingLength : at == keyUtf8.Length;
+    }
+
+    static bool MatchKeyBytes(ReadOnlySpan<byte> part, ReadOnlySpan<byte> keyUtf8, ReadOnlySpan<char> keyChars, bool chars,
+        ref int at, Span<byte> expected, ref int pendingAt, ref int pendingLength)
+    {
+        if (!chars)
+        {
+            if (!keyUtf8[at..].StartsWith(part)) return false;
+            at += part.Length;
+            return true;
+        }
+        foreach (var b in part)
+        {
+            if (pendingAt == pendingLength)
+            {
+                if (at == keyChars.Length) return false;
+                var units = char.IsHighSurrogate(keyChars[at]) && at + 1 < keyChars.Length && char.IsLowSurrogate(keyChars[at + 1]) ? 2 : 1;
+                pendingLength = Encoding.UTF8.GetBytes(keyChars.Slice(at, units), expected);
+                pendingAt = 0;
+                at += units;
+            }
+            if (expected[pendingAt++] != b) return false;
+        }
+        return true;
     }
 
     static void SkipSpace(ReadOnlySpan<byte> json, ref int at)
