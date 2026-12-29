@@ -61,6 +61,7 @@ public static unsafe class Utf8
 {
     public static Span<byte> AsSpan(ref QueryUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.QueryCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
@@ -70,6 +71,7 @@ public static unsafe class Utf8
 
     public static Span<byte> AsSpan(ref CallsUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.CallsCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
@@ -79,6 +81,7 @@ public static unsafe class Utf8
 
     public static Span<byte> AsSpan(ref TextUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.TextCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
