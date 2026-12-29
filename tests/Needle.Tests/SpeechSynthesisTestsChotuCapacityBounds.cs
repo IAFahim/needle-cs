@@ -32,7 +32,7 @@ public sealed class SpeechSynthesisTestsChotuCapacityBounds
         long required = (long)commit * 90 * 300;
         Assert.True(required > int.MaxValue);
         int? result = null;
-        var error = Record.Exception(() => { result = ChotuStream.MaxSamples(commit); });
+        var error = global::Xunit.Record.Exception(() => { result = ChotuStream.MaxSamples(commit); });
         Assert.True(error is OverflowException or ArgumentOutOfRangeException,
             $"More than Int32.MaxValue samples must be rejected: {commit} needs {required}, returned {result?.ToString() ?? error?.GetType().Name ?? "nothing"}.");
     }
