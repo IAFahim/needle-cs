@@ -9,7 +9,8 @@ public sealed class MesmTestsAttentionGeometry
 {
     internal static byte[] BuildModel(int heads, bool hasRa = true, int? acousticInputCols = null, bool variedTrunkChannels = false,
         int trunkBlock = -1, int trunkInputDelta = 0, int trunkShortcutDelta = 0, int finalTrunkOutputDelta = 0,
-        int? raFirstInputCols = null, int? raHiddenRows = null, int? raSecondInputCols = null)
+        int? raFirstInputCols = null, int? raHiddenRows = null, int? raSecondInputCols = null,
+        ushort embeddingValue = 0, bool duplicateEmbedding = false, bool duplicateFirst = false)
     {
         const int dim = 4, hidden = 4, kernel = 3, aDim = 4, aresDim = 2, trOut = 4, vocab = 178;
         var tensors = new List<(string Name, ushort Rows, ushort Cols, ushort Value)>();
@@ -35,7 +36,9 @@ public sealed class MesmTestsAttentionGeometry
             Linear(name + ".pw1", hidden, dim);
             Linear(name + ".pw2", dim, hidden);
         }
-        Add("e.emb", vocab, dim);
+        if (duplicateEmbedding && duplicateFirst) Add("e.emb", vocab, dim, 0x3c00);
+        Add("e.emb", vocab, dim, embeddingValue);
+        if (duplicateEmbedding && !duplicateFirst) Add("e.emb", vocab, dim, 0x3c00);
         Ln("e.ln0", dim);
         Block("e.b0");
         if (hasRa)
