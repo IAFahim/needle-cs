@@ -186,7 +186,7 @@ public sealed unsafe class ChotuStream : IDisposable
         phase = 0;
     }
 
-    public static int MaxSamples(int commit) => commit * 90 * Hop;
+    public static int MaxSamples(int commit) => checked(commit * 90 * Hop);
 
     public int Step(ReadOnlySpan<int> phonemes, int commit, Span<float> audio)
     {
