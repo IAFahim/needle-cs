@@ -175,7 +175,7 @@ public sealed unsafe class MesmStream : IDisposable
     int capTokens;
     int capFrames40;
     int capStep80;
-    bool disposed;
+    int lifecycle;
 
     float* encX;
     float* encTmp;
@@ -1159,9 +1159,24 @@ public sealed unsafe class MesmStream : IDisposable
         return h;
     }
 
+    void Enter()
+    {
+        int previous = Interlocked.CompareExchange(ref lifecycle, 1, 0);
+        if (previous == 2) throw new ObjectDisposedException(nameof(MesmStream));
+        if (previous != 0) throw new InvalidOperationException("Mesm stream is already active.");
+    }
+
+    void Exit() => Volatile.Write(ref lifecycle, 0);
+
     public int Stream(ReadOnlySpan<int> ids, AudioSink sink, float speed = 1f, uint seed = 1, CancellationToken cancellation = default)
     {
-        if (disposed) throw new ObjectDisposedException(nameof(MesmStream));
+        Enter();
+        try { return StreamCore(ids, sink, speed, seed, cancellation); }
+        finally { Exit(); }
+    }
+
+    int StreamCore(ReadOnlySpan<int> ids, AudioSink sink, float speed, uint seed, CancellationToken cancellation)
+    {
         if (sink == null) throw new ArgumentNullException(nameof(sink));
         cancellation.ThrowIfCancellationRequested();
         SeedRng(seed);
@@ -1184,7 +1199,13 @@ public sealed unsafe class MesmStream : IDisposable
 
     public float[] Synthesize(ReadOnlySpan<int> ids, float speed = 1f, uint seed = 1)
     {
-        if (disposed) throw new ObjectDisposedException(nameof(MesmStream));
+        Enter();
+        try { return SynthesizeCore(ids, speed, seed); }
+        finally { Exit(); }
+    }
+
+    float[] SynthesizeCore(ReadOnlySpan<int> ids, float speed, uint seed)
+    {
         SeedRng(seed);
         int total40 = RunTextStage(ids, speed);
         int total80 = total40 * 2;
@@ -1205,7 +1226,13 @@ public sealed unsafe class MesmStream : IDisposable
 
     internal void DebugRun(ReadOnlySpan<int> ids, ReadOnlySpan<float> znExt, float speed, uint seed, out float[] f0, out float[] n, out float[] headOut, out float[] wave)
     {
-        if (disposed) throw new ObjectDisposedException(nameof(MesmStream));
+        Enter();
+        try { DebugRunCore(ids, znExt, speed, seed, out f0, out n, out headOut, out wave); }
+        finally { Exit(); }
+    }
+
+    void DebugRunCore(ReadOnlySpan<int> ids, ReadOnlySpan<float> znExt, float speed, uint seed, out float[] f0, out float[] n, out float[] headOut, out float[] wave)
+    {
         SeedRng(seed);
         int total40 = RunTextStage(ids, speed);
         int total80 = total40 * 2;
@@ -1232,8 +1259,9 @@ public sealed unsafe class MesmStream : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
+        int previous = Interlocked.CompareExchange(ref lifecycle, 2, 0);
+        if (previous == 2) return;
+        if (previous != 0) throw new InvalidOperationException("Cannot dispose an active Mesm stream.");
         if (tokArena.Base != null) { tokArena.Free(); tokArena = default; }
         if (frameArena.Base != null) { frameArena.Free(); frameArena = default; }
         if (decArena.Base != null) { decArena.Free(); decArena = default; }
@@ -1246,7 +1274,7 @@ public sealed class MesmSpeechBackend : ISpeechBackend
     readonly MesmStream stream;
     readonly Func<string, string> phonemize;
     readonly bool ownsModel;
-    bool disposed;
+    int lifecycle;
 
     public string EngineId => "mesm-v5";
     public string Locale { get; }
@@ -1267,18 +1295,25 @@ public sealed class MesmSpeechBackend : ISpeechBackend
 
     public int Synthesize(string text, AudioSink sink, CancellationToken cancellation)
     {
-        if (disposed) throw new ObjectDisposedException(nameof(MesmSpeechBackend));
-        if (sink == null) throw new ArgumentNullException(nameof(sink));
-        cancellation.ThrowIfCancellationRequested();
-        string phonemes = phonemize(text);
-        int[] ids = MesmTokenizer.Encode(phonemes);
-        return stream.Stream(ids, sink, Speed, Seed, cancellation);
+        int previous = Interlocked.CompareExchange(ref lifecycle, 1, 0);
+        if (previous == 2) throw new ObjectDisposedException(nameof(MesmSpeechBackend));
+        if (previous != 0) throw new InvalidOperationException("Mesm speech backend is already active.");
+        try
+        {
+            if (sink == null) throw new ArgumentNullException(nameof(sink));
+            cancellation.ThrowIfCancellationRequested();
+            string phonemes = phonemize(text);
+            int[] ids = MesmTokenizer.Encode(phonemes);
+            return stream.Stream(ids, sink, Speed, Seed, cancellation);
+        }
+        finally { Volatile.Write(ref lifecycle, 0); }
     }
 
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
+        int previous = Interlocked.CompareExchange(ref lifecycle, 2, 0);
+        if (previous == 2) return;
+        if (previous != 0) throw new InvalidOperationException("Cannot dispose an active Mesm speech backend.");
         stream.Dispose();
         if (ownsModel) model.Dispose();
     }
