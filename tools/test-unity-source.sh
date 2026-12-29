@@ -44,6 +44,7 @@ portable_cases=(
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
+    MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
