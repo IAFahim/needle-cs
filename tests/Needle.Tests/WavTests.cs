@@ -1,0 +1,172 @@
+using System;
+using System.IO;
+using Xunit;
+
+namespace Needle.Tests;
+
+[Collection(nameof(SpeechTests))]
+public sealed class WavTests
+{
+    static byte[] WavBytes(ushort tag, ushort channels, uint rate, ushort blockAlign, int fmtLength = 16, int dataBytes = 4)
+    {
+        var fmt = new byte[fmtLength];
+        BitConverter.GetBytes(tag).CopyTo(fmt, 0);
+        if (fmtLength >= 4) BitConverter.GetBytes(channels).CopyTo(fmt, 2);
+        if (fmtLength >= 8) BitConverter.GetBytes(rate).CopyTo(fmt, 4);
+        if (fmtLength >= 14) BitConverter.GetBytes(blockAlign).CopyTo(fmt, 12);
+        var bytes = new System.Collections.Generic.List<byte>();
+        bytes.AddRange("RIFF"u8.ToArray());
+        bytes.AddRange(BitConverter.GetBytes(4 + 8 + fmtLength + 8 + dataBytes));
+        bytes.AddRange("WAVE"u8.ToArray());
+        bytes.AddRange("fmt "u8.ToArray());
+        bytes.AddRange(BitConverter.GetBytes(fmtLength));
+        bytes.AddRange(fmt);
+        bytes.AddRange("data"u8.ToArray());
+        bytes.AddRange(BitConverter.GetBytes(dataBytes));
+        bytes.AddRange(new byte[dataBytes]);
+        return bytes.ToArray();
+    }
+
+    static float[] DirectSinc(float[] input, int from, int to)
+    {
+        var ratio = (double)to / from;
+        var scale = Math.Min(1.0, ratio);
+        var radius = 24 / scale;
+        var output = new float[checked((int)((long)input.Length * to / from))];
+        for (var n = 0; n < output.Length; n++)
+        {
+            var center = n / ratio;
+            double sum = 0, weight = 0;
+            for (var i = Math.Max(0, (int)Math.Ceiling(center - radius)); i <= Math.Min(input.Length - 1, (int)Math.Floor(center + radius)); i++)
+            {
+                var t = (i - center) * scale;
+                var sinc = t == 0 ? 1.0 : Math.Sin(Math.PI * t) / (Math.PI * t);
+                var kernel = sinc * (0.5 + 0.5 * Math.Cos(Math.PI * (i - center) / radius));
+                sum += input[i] * kernel;
+                weight += kernel;
+            }
+            output[n] = (float)(weight == 0 ? 0 : sum / weight);
+        }
+        return output;
+    }
+
+    [Theory]
+    [InlineData(44007, 44007, 16000, 16000)]
+    [InlineData(531, 1062, 16000, 8000)]
+    [InlineData(44100, 44100, 16000, 16000)]
+    [InlineData(48001, 48000, 16000, 16000)]
+    [InlineData(int.MaxValue, 16000, 16000, int.MaxValue)]
+    [InlineData(int.MaxValue, 2, 1, 1073741823)]
+    public void ResampledLengthUsesTheExactRationalFloor(int samples, int from, int to, int expected)
+    {
+        Assert.Equal(expected, Wav.ResampledLength(samples, from, to));
+    }
+
+    [Fact]
+    public void AOneSecondRecordingResamplesToExactlyOneSecond()
+    {
+        var input = new float[44007];
+        Array.Fill(input, 0.5f);
+        var actual = Wav.Resample(input, 44007, 16000);
+        Assert.Equal(16000, actual.Length);
+        foreach (float sample in actual) Assert.InRange(sample, 0.49999f, 0.50001f);
+    }
+
+    [Fact]
+    public void ResampledLengthRejectsUnrepresentableOutputBeforeAllocation()
+    {
+        Assert.Equal("samples", Assert.Throws<ArgumentOutOfRangeException>(() => Wav.ResampledLength(int.MaxValue, 16000, 48000)).ParamName);
+    }
+
+    [Fact]
+    public void ArrayResamplingValidatesRatesEvenWhenNoConversionIsNeeded()
+    {
+        var input = new[] { 0.5f };
+        var empty = Array.Empty<float>();
+        Assert.Equal("from", Assert.Throws<ArgumentOutOfRangeException>(() => Wav.Resample(input, 0, 0)).ParamName);
+        Assert.Equal("from", Assert.Throws<ArgumentOutOfRangeException>(() => Wav.Resample(empty, -1, 16000)).ParamName);
+        Assert.Equal("to", Assert.Throws<ArgumentOutOfRangeException>(() => Wav.Resample(empty, 16000, 0)).ParamName);
+        Assert.Same(input, Wav.Resample(input, 16000, 16000));
+        Assert.Same(empty, Wav.Resample(empty, 44100, 16000));
+    }
+
+    [Fact]
+    public void MetadataLengthMatchesIntegerArithmeticWithoutAllocatingSamples()
+    {
+        var random = new Random(13);
+        for (var i = 0; i < 512; i++)
+        {
+            var samples = random.Next(0, int.MaxValue);
+            var from = random.Next(1, int.MaxValue);
+            var to = random.Next(1, int.MaxValue);
+            var expected = (System.Numerics.BigInteger)samples * to / from;
+            if (expected > int.MaxValue)
+                Assert.Equal("samples", Assert.Throws<ArgumentOutOfRangeException>(() => Wav.ResampledLength(samples, from, to)).ParamName);
+            else
+                Assert.Equal((int)expected, Wav.ResampledLength(samples, from, to));
+        }
+    }
+
+    [Fact]
+    public void SpanAndArrayAgreeAtAnExactBoundaryWithoutWritingPastTheOutput()
+    {
+        var input = new float[531];
+        Array.Fill(input, 0.25f);
+        var output = new float[8001];
+        Array.Fill(output, -0.75f);
+        Assert.Equal(8000, Wav.Resample(input, 1062, 16000, output));
+        var allocated = Wav.Resample(input, 1062, 16000);
+        Assert.Equal(8000, allocated.Length);
+        for (var i = 0; i < allocated.Length; i++)
+        {
+            Assert.Equal(allocated[i], output[i]);
+            Assert.InRange(output[i], 0.24999f, 0.25001f);
+        }
+        Assert.Equal(-0.75f, output[8000]);
+        Assert.Throws<ArgumentException>(() => Wav.Resample(input, 1062, 16000, new float[7999]));
+    }
+
+    [Fact]
+    public void PolyphaseResamplingMatchesTheDirectWindowedSinc()
+    {
+        var random = new Random(7);
+        foreach (var rate in new[] { 8000, 11025, 22050, 32000, 44100, 44101, 48000, 96000 })
+        {
+            var input = new float[rate + 37];
+            for (var i = 0; i < input.Length; i++) input[i] = (float)(0.5 * Math.Sin(i * 0.013) + random.NextDouble() - 0.5);
+            var expected = DirectSinc(input, rate, Wav.SampleRate);
+            var actual = Wav.Resample(input, rate, Wav.SampleRate);
+            Assert.Equal(expected.Length, actual.Length);
+            for (var i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-6f, $"{rate} Hz sample {i}: {expected[i]} vs {actual[i]}");
+        }
+        var pcm = new float[48000];
+        var resampled = new float[Wav.ResampledLength(pcm.Length, 48000, Wav.SampleRate)];
+        Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+        Assert.True(GC.TryStartNoGCRegion(1024 * 1024), "Could not reserve a no-GC region for the resampler allocation check.");
+        long allocated;
+        try
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Wav.Resample(pcm, 48000, Wav.SampleRate, resampled);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        finally
+        {
+            GC.EndNoGCRegion();
+        }
+        Assert.Equal(0, allocated);
+        Assert.Throws<ArgumentException>(() => Wav.Resample(pcm, 48000, Wav.SampleRate, new float[10]));
+    }
+
+    [Fact]
+    public void MalformedWavHeadersAreRejectedAsInvalidData()
+    {
+        Assert.Equal(2, Wav.Decode(WavBytes(1, 1, 16000, 2)).Length);
+        Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(1, 0, 16000, 2)));
+        Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(1, 1, 16000, 2, fmtLength: 8)));
+        Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(1, 1, 16000, 0)));
+        Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(1, 1, 0, 2)));
+        Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(0xFFFE, 1, 16000, 2)));
+        Assert.Throws<InvalidDataException>(() => Wav.Decode("RIFF0000WAVX"u8.ToArray()));
+    }
+}
