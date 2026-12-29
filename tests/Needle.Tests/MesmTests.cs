@@ -313,6 +313,36 @@ public sealed class MesmTests
     }
 
     [Fact]
+    public void PinnedHqInstallationMatchesExplicitNativeVoice()
+    {
+        string? configured = Environment.GetEnvironmentVariable("MESM_DIR");
+        string? dir = configured == null ? FindMesmV5Dir() :
+            File.Exists(Path.Combine(configured, MesmPinnedInstallation.ModelRelativePath)) ? configured : Path.Combine(configured, "web/v5");
+        if (dir == null || !File.Exists(Path.Combine(dir, MesmPinnedInstallation.ModelRelativePath)) ||
+            !File.Exists(Path.Combine(dir, MesmPinnedInstallation.LexiconRelativePath)))
+        {
+            const string message = "Pinned Mesm HQ and PLX3 fixtures are required for this test.";
+            if (configured != null || Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_MESM") == "1") Assert.Fail(message);
+            throw Xunit.Sdk.SkipException.ForSkip(message);
+        }
+        using var model = MesmModel.Load(Path.Combine(dir, MesmPinnedInstallation.ModelRelativePath));
+        var lexicon = Plx3Lexicon.Load(Path.Combine(dir, MesmPinnedInstallation.LexiconRelativePath));
+        using var direct = new MesmStream(model);
+        using var pinned = MesmPinnedInstallation.OpenHq(Path.GetFullPath(dir));
+        Assert.Equal("mesm-v5", pinned.EngineId);
+        Assert.Equal("v59_hq", pinned.VoiceId);
+        Assert.Equal("en-US", pinned.Locale);
+        Assert.Equal(24000, pinned.SampleRate);
+        const string text = "The quick brown fox jumps over the lazy dog near the river bank.";
+        var exact = direct.Synthesize(MesmTokenizer.Encode(lexicon.Phonemize(text)));
+        var installed = SpeechSynthesis.Speak(pinned, "mesm-v5", "en-US", "v59_hq", 24000, text, validateFinitePcm: true);
+        Assert.Equal(100200, installed.Length);
+        Assert.Equal(exact.Select(BitConverter.SingleToInt32Bits), installed.Select(BitConverter.SingleToInt32Bits));
+        pinned.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => SpeechSynthesis.Speak(pinned, "mesm-v5", "en-US", "v59_hq", 24000, text));
+    }
+
+    [Fact]
     public void MesmTokenizerMatchesCheckJsonIds()
     {
         string? dir = FindMesmV5Dir();
