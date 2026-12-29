@@ -62,7 +62,7 @@ case "$mode" in
       "/out:$root/out/bench-ns21/mono/bench-mono.exe" \
       $refs \
       "/r:$root/out/bench-ns21/mono/Needle.Inference.dll" \
-      "$root/unity/com.needle.inference/Tests/Bench/BenchDriver.cs" \
+      "$root/unity/com.needle.inference/Needle.Bench/BenchDriver.cs" \
       "$root/samples/BenchNs21/BenchArgs.cs" \
       "$root/samples/BenchNs21/MonoMain.cs"
     (cd "$root/out/bench-ns21/mono" && if [ -z "$out" ]; then

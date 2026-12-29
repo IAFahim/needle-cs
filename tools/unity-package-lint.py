@@ -20,11 +20,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "unity" / "com.needle.inference"
-ENGINE = pathlib.Path("Runtime/Inference")
+ENGINE = pathlib.Path("Needle.Inference")
 REQUIRED_ASSETS = [
     "Analyzers/Needle.Generators.dll",
-    "Runtime/Inference/Needle.Inference.asmdef",
-    "Runtime/Inference/csc.rsp",
+    "Needle.Inference/Needle.Inference.asmdef",
+    "Needle.Inference/csc.rsp",
 ]
 NEWER_SYNTAX = [
     (re.compile(r'"[^"\n]*"u8'), 'u8 string literal (C# 11); use Encoding.UTF8.GetBytes'),

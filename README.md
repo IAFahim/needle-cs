@@ -284,7 +284,7 @@ When upgrading from 0.2.0, update the existing dependency and remove any copies 
 ```
 
 
-Unity 7 (7000.0.0a23 or newer with .NET 10 references) compiles `Needle.Inference` from the package. Edit the engine under `src/Needle`. The package mirror lives in `Runtime/Inference/Core`, with CoreCLR installation in `Runtime/Inference/Host` and Burst kernels in `Runtime/Kernels`. Commit the refreshed sources and Unity-imported metadata together.
+Unity 7 (7000.0.0a23 or newer with .NET 10 references) compiles `Needle.Inference` from the package. Edit the engine under `src/Needle`. The package mirror lives in `Needle.Inference/Core`, with CoreCLR installation in `Needle.Inference/Host` and Burst kernels in `Needle.Kernels.Burst`. Commit the refreshed sources and Unity-imported metadata together.
 
 ```sh
 tools/sync-unity.sh            # update the engine mirror

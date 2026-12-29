@@ -6,8 +6,9 @@ import xml.etree.ElementTree as ET
 
 root = pathlib.Path(__file__).resolve().parents[1]
 source = root / "src/Needle"
-runtime = root / "unity/com.needle.inference/Runtime"
-target = runtime / "Inference/Core"
+package = root / "unity/com.needle.inference"
+inference = package / "Needle.Inference"
+target = inference / "Core"
 
 
 def sources(folder):
@@ -16,7 +17,7 @@ def sources(folder):
 
 
 def with_lifecycle_policy(data):
-    host = (runtime / "Inference/Host/CompiledKernels.cs").read_bytes().replace(b"\r\n", b"\n")
+    host = (inference / "Host/CompiledKernels.cs").read_bytes().replace(b"\r\n", b"\n")
     alias = host.splitlines()[0]
     marker = host[host.index(b"namespace Unity.Scripting.LifecycleManagement"):]
     if b"file sealed class NoAutoStaticsCleanupAttribute" not in marker:
@@ -41,8 +42,8 @@ def mirror(path):
 
 
 def check_metadata(errors):
-    package = runtime / "Inference"
-    for asset in [package, *sorted(package.rglob("*"))]:
+    folder_path = inference
+    for asset in [folder_path, *sorted(folder_path.rglob("*"))]:
         if asset.name.endswith((".gen.csproj", ".Analyzers.gen.props")):
             continue
         if asset.suffix == ".meta":
@@ -51,7 +52,7 @@ def check_metadata(errors):
         elif not asset.with_name(asset.name + ".meta").is_file():
             errors.append(f"import through Unity: {asset.relative_to(root)}")
     if (root / ".git").exists():
-        folder = package.relative_to(root).as_posix()
+        folder = folder_path.relative_to(root).as_posix()
         file = folder
         diff = subprocess.run(
             ["git", "diff", "--no-ext-diff", "--diff-filter=M", "-U0", "HEAD", "--",
@@ -89,8 +90,9 @@ def main():
     for path in sorted(target.rglob("*")):
         if path.is_file() and path.suffix != ".meta" and path.relative_to(target) not in files:
             errors.append(f"extra mirror file: {path.relative_to(root)}")
-    for path in runtime.rglob("*.dll"):
-        errors.append(f"unexpected runtime plugin: {path.relative_to(root)}")
+    for path in package.rglob("*.dll"):
+        if path.relative_to(package) != pathlib.Path("Analyzers/Needle.Generators.dll"):
+            errors.append(f"unexpected runtime plugin: {path.relative_to(root)}")
     if args.check:
         check_metadata(errors)
     for error in errors:

@@ -8,7 +8,7 @@ runner, so a run by hand and a CI run do the same thing.
 
 | Assembly | Mode | Needs the model | What it checks |
 |---|---|---|---|
-| `Needle.Unity.Tests` (`Tests/Runtime`) | EditMode | some tests | The model and SIMD exports share one compiled source assembly, a CoreCLR Editor runs the `net10.0` kernels, the kernel table is installed, `ModelLoader` paths and errors, the unmanaged channel rings, the Burst `NeedleSystem` in a private `World`, and end to end: tool calls from a session and from `NeedleHost`, zero managed allocation on the span API, Whistle transcribing `record.wav`. |
+| `Needle.Unity.Tests` (`Needle.Unity.Tests`) | EditMode | some tests | The model and SIMD exports share one compiled source assembly, a CoreCLR Editor runs the `net10.0` kernels, the kernel table is installed, `ModelLoader` paths and errors, the unmanaged channel rings, the Burst `NeedleSystem` in a private `World`, and end to end: tool calls from a session and from `NeedleHost`, zero managed allocation on the span API, Whistle transcribing `record.wav`. |
 | `Needle.Unity.PlayMode.Tests` (`Tests/PlayMode`) | PlayMode | yes | `NeedleHost` answers while frames keep ticking, and submitting plus polling costs the main thread under 1 ms in every frame (`NEEDLE_FRAME_BUDGET_MS` changes the budget). The game-path bench asks the game tool set `NEEDLE_REPS` times over and fails when an ask fails or when submitting or polling allocates on the main thread; it reports main-thread microseconds per ask, frame-time spikes while the model runs and engine latency against the Unity targets of the 4.x plan (`gamepath-playmode.json`). |
 | `Needle.Conformance.Tests`, `Needle.Kernels.Burst.Tests`, `Needle.Probe.Tests` | EditMode | no | The Burst kernels against the managed reference kernels, and the runtime probe. |
 | `Needle.Bench.Tests` | EditMode | yes | The golden-set bench inside the Editor; writes `needle.bench-e2e/1` JSON. |
@@ -77,7 +77,7 @@ an untracked or git-ignored DLL, a file without a `.meta`, a test assembly that 
 ## Engine sources
 
 Run `tools/sync-unity.sh` after editing `src/Needle`. Unity compiles the mirror in
-`Runtime/Inference/Core` with its local C# 14 response file. The sync adds the backend guard
+`Needle.Inference/Core` with its local C# 14 response file. The sync adds the backend guard
 for SIMD and derives friend assemblies from the .NET project. It preserves existing metadata.
 Import new files in Unity and commit the generated metadata with the sources. Remove obsolete
 source assets through Unity. Run `tools/sync-unity.sh --check` to detect drift.

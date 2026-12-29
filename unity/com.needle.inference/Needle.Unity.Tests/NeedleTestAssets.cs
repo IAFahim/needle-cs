@@ -33,7 +33,7 @@ namespace Needle.Unity.Tests
         public static string Require(string path, string what)
         {
             if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
-            string message = what + " not found at '" + path + "'. Run tools/fetch.sh in the needle-cs checkout, or set the environment variable for it (see Tests/Runtime/NeedleTestAssets.cs).";
+            string message = what + " not found at '" + path + "'. Run tools/fetch.sh in the needle-cs checkout, or set the environment variable for it (see Needle.Unity.Tests/NeedleTestAssets.cs).";
             if (ModelsRequired) Assert.Fail(message);
             Assert.Ignore(message);
             return path;
