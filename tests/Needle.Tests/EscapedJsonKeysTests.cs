@@ -37,6 +37,30 @@ public class EscapedJsonKeysTests
         Assert.False(call.TryGet("missing", out _));
     }
 
+    [Theory]
+    [InlineData("\\q", "q")]
+    [InlineData("\\ud800", "\ufffd")]
+    [InlineData("\\udc00", "\ufffd")]
+    [InlineData("\\ud800\\u0041", "\ufffdA")]
+    [InlineData("\\u12xz", "x")]
+    [InlineData("\\u123", "123")]
+    [InlineData("\\u", "u")]
+    public void MalformedEscapedNamesDoNotMatchAliasesOrRawSpelling(string escaped, string alias)
+    {
+        byte[] json = Encoding.UTF8.GetBytes("{\"" + escaped + "\":1,\"plain\":\"say \\\"hi\\\"\\u00e9\"}");
+        Assert.False(JsonArgs.TryFind(json, alias.AsSpan(), out _, out _));
+        Assert.False(JsonArgs.TryFind(json, Encoding.UTF8.GetBytes(alias), out _, out _));
+        Assert.False(JsonArgs.TryFind(json, escaped.AsSpan(), out _, out _));
+        Assert.False(JsonArgs.TryFind(json, Encoding.UTF8.GetBytes(escaped), out _, out _));
+
+        Assert.True(JsonArgs.TryFind(json, "plain"u8, out var raw, out bool isString));
+        Assert.True(isString);
+        Assert.True(raw.SequenceEqual("say \\\"hi\\\"\\u00e9"u8));
+        Span<byte> decoded = stackalloc byte[32];
+        Assert.True(JsonArgs.TryUnescape(raw, decoded, out int written));
+        Assert.True(decoded[..written].SequenceEqual("say \"hi\"é"u8));
+    }
+
     [Fact]
     public void LongEscapedNamesDoNotAllocateForEitherGetterOrNegativeLookup()
     {
