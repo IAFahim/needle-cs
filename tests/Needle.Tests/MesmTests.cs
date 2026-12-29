@@ -11,9 +11,20 @@ namespace Needle.Tests;
 
 public sealed class MesmTests
 {
+    static bool RequireMesm => Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_MESM") == "1";
+
     static string? FindMesmV5Dir()
     {
         string? env = Environment.GetEnvironmentVariable("MESM_DIR");
+        if (RequireMesm)
+        {
+            string configured = env ?? Path.Combine(Assets.Root, "ref/mesm");
+            string dir = File.Exists(Path.Combine(configured, "models/v59_hq.pdn5")) ? configured : Path.Combine(configured, "web/v5");
+            foreach (string relative in new[] { "models/v59_hq.pdn5", "models/v59_turbo.pdn5", "check.json", "frontend/us_neon.plx3", "engine/pdn_v5.mjs", "engine/pdn_v5.wasm", "engine/pdn_v5_r.wasm" })
+                if (!File.Exists(Path.Combine(dir, relative)))
+                    throw new InvalidOperationException($"Required Mesm v5.9 fixture is missing: {relative}");
+            return dir;
+        }
         string[] candidates =
         {
             env != null ? Path.Combine(env, "web/v5") : "",
@@ -520,7 +531,7 @@ import { createV5Engine } from " + JsonSerializer.Serialize(new Uri(Path.Combine
 const dir = process.argv[2];
 const model = process.argv[3];
 const ids = JSON.parse(process.argv[4]);
-const eng = await createV5Engine(dir + '/models/' + model + '.pdn5', { relaxed: false });
+const eng = await createV5Engine(dir + '/models/' + model + '.pdn5', { relaxed: false, wasm: dir + '/engine/pdn_v5.wasm' });
 const base = eng.debugRun(ids, null, 1.0, 1);
 const zn = new Float32Array(base.S);
 const r = eng.debugRun(ids, zn, 1.0, 1);
@@ -721,14 +732,15 @@ fs.writeFileSync(process.argv[7], Buffer.from(r.wave.buffer));
     static string? FindNode()
     {
         string mise = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/share/mise/installs/node/26.13.1/bin/node");
-        if (File.Exists(mise)) return mise;
+        if (!RequireMesm && File.Exists(mise)) return mise;
         string? env = Environment.GetEnvironmentVariable("PATH");
-        if (env == null) return null;
-        foreach (var d in env.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string c = Path.Combine(d, "node");
-            if (File.Exists(c)) return c;
-        }
+        if (env != null)
+            foreach (var d in env.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string c = Path.Combine(d, OperatingSystem.IsWindows() ? "node.exe" : "node");
+                if (File.Exists(c)) return c;
+            }
+        if (RequireMesm) throw new InvalidOperationException("Required Node.js runtime for Mesm parity was not installed.");
         return null;
     }
 }

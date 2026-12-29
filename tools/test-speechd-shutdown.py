@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Linux Speech Dispatcher shutdown regression with a silent private player.
 
-Use tools/fetch-mesm-hq.sh for the pinned HQ model. Supply the official
+Use tools/fetch-mesm-v59.sh for the pinned HQ model. Supply the official
 us_neon.plx3 from the same Mesm revision ddaed5ab13f595e2913afa1915325c9ee3c14ed0.
 Pass SHA256 identities of the exact compiled Release CLI and its adjacent guarded
 Needle.Inference.dll. The test verifies both assets and both assemblies.
