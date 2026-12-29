@@ -37,6 +37,10 @@ done
 echo "IL2CPP symbols on the managed test runner: model and portable kernels"
 portable_cases=(
     SchemaLimitsGrammarTests
+    ArgAttributeTests.ExplicitSignedMapCoordinatesRemainGrounded
+    ArgAttributeTests.OrdinaryIdentifierHyphensDoNotBecomeNegativeNumericSigns
+    ArgAttributeTests.AnAppendedTurnKeepsSignedNumberSeparateFromPreamble
+    GroundingGateTests
     ParityTests
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed

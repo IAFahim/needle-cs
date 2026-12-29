@@ -14,6 +14,7 @@ internal sealed class RepairText
     public readonly int[] WordClause;
     public readonly double[] Numbers;
     public readonly int[] NumberWord;
+    readonly bool[] negativeNumbers;
     public int SourceLength;
     public int Length;
     public int Words;
@@ -31,6 +32,7 @@ internal sealed class RepairText
         WordClause = new int[capacity / 2 + 1];
         Numbers = new double[MaxNumbers];
         NumberWord = new int[MaxNumbers];
+        negativeNumbers = new bool[MaxNumbers];
     }
 
     public int Capacity => Source.Length;
@@ -227,15 +229,37 @@ internal sealed class RepairText
     public bool HasTurnNumber(double value)
     {
         for (var i = 0; i < NumberCount; i++)
-            if (Math.Abs(Numbers[i] - value) < 1e-9 && Origin[WordStart[NumberWord[i]]] >= Preamble && !SignDropped(i, value)) return true;
+            if (Origin[WordStart[NumberWord[i]]] >= Preamble && MatchesSignedNumber(i, value)) return true;
         return false;
     }
 
     public bool HasSignedNumber(double value)
     {
         for (var i = 0; i < NumberCount; i++)
-            if (Math.Abs(Numbers[i] - value) < 1e-9 && !SignDropped(i, value)) return true;
+            if (MatchesSignedNumber(i, value)) return true;
         return false;
+    }
+
+    bool MatchesSignedNumber(int number, double value)
+    {
+        var signed = negativeNumbers[number] ? -Numbers[number] : Numbers[number];
+        return (signed < 0) == (value < 0) && Math.Abs(signed - value) < 1e-9 && !SignDropped(number, value);
+    }
+
+    internal bool HasLiteralNegativeSign(int word)
+    {
+        var start = Origin[WordStart[word]];
+        return start > 0 && IsDigit(Source[start]) && Source[start - 1] == (byte)'-' &&
+            (start == 1 || Source[start - 2] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or
+                (byte)'(' or (byte)'[' or (byte)'{' or (byte)',' or (byte)':' or (byte)'=');
+    }
+
+    bool HasNegativeSign(int word)
+    {
+        if (HasLiteralNegativeSign(word)) return true;
+        if (word == 0 || WordClause[word - 1] != WordClause[word]) return false;
+        var previous = Word(word - 1);
+        return previous.SequenceEqual("negative"u8) || previous.SequenceEqual("minus"u8);
     }
 
     bool SignDropped(int number, double value)
@@ -257,42 +281,46 @@ internal sealed class RepairText
     {
         var pending = -1.0;
         var pendingWord = -1;
+        var pendingNegative = false;
         for (var w = 0; w < Words && NumberCount < MaxNumbers; w++)
         {
             var word = Word(w);
             if (TryParseDecimal(word, out var parsed))
             {
-                Flush(ref pending, ref pendingWord);
-                AddNumber(parsed, w);
+                Flush(ref pending, ref pendingWord, ref pendingNegative);
+                AddNumber(parsed, w, HasNegativeSign(w));
                 continue;
             }
+            var continues = pendingWord == w - 1 && (!pendingNegative || WordClause[pendingWord] == WordClause[w]);
             var small = SmallNumber(word);
             if (small >= 0)
             {
-                if (pending >= 20 && pending % 10 == 0 && small < 10 && pendingWord == w - 1) { pending += small; pendingWord = w; }
-                else { Flush(ref pending, ref pendingWord); pending = small; pendingWord = w; }
+                if (pending >= 20 && pending % 10 == 0 && small < 10 && continues) { pending += small; pendingWord = w; }
+                else { Flush(ref pending, ref pendingWord, ref pendingNegative); pending = small; pendingWord = w; pendingNegative = HasNegativeSign(w); }
                 continue;
             }
-            if (word.SequenceEqual("hundred"u8) && pendingWord == w - 1 && pending > 0) { pending *= 100; pendingWord = w; continue; }
-            if (word.SequenceEqual("thousand"u8) && pendingWord == w - 1 && pending > 0) { pending *= 1000; pendingWord = w; continue; }
-            if (word.SequenceEqual("dozen"u8)) { Flush(ref pending, ref pendingWord); AddNumber(12, w); continue; }
-            Flush(ref pending, ref pendingWord);
+            if (word.SequenceEqual("hundred"u8) && continues && pending > 0) { pending *= 100; pendingWord = w; continue; }
+            if (word.SequenceEqual("thousand"u8) && continues && pending > 0) { pending *= 1000; pendingWord = w; continue; }
+            if (word.SequenceEqual("dozen"u8)) { Flush(ref pending, ref pendingWord, ref pendingNegative); AddNumber(12, w, HasNegativeSign(w)); continue; }
+            Flush(ref pending, ref pendingWord, ref pendingNegative);
         }
-        Flush(ref pending, ref pendingWord);
+        Flush(ref pending, ref pendingWord, ref pendingNegative);
     }
 
-    void Flush(ref double pending, ref int pendingWord)
+    void Flush(ref double pending, ref int pendingWord, ref bool pendingNegative)
     {
-        if (pending >= 0 && pendingWord >= 0) AddNumber(pending, pendingWord);
+        if (pending >= 0 && pendingWord >= 0) AddNumber(pending, pendingWord, pendingNegative);
         pending = -1;
         pendingWord = -1;
+        pendingNegative = false;
     }
 
-    void AddNumber(double value, int word)
+    void AddNumber(double value, int word, bool negative)
     {
         if (NumberCount >= MaxNumbers) return;
         Numbers[NumberCount] = value;
         NumberWord[NumberCount] = word;
+        negativeNumbers[NumberCount] = negative;
         NumberCount++;
     }
 
