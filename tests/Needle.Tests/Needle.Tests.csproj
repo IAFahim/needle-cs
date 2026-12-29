@@ -6,6 +6,9 @@
     <DefineConstants>$(DefineConstants);NEEDLE_SIMD</DefineConstants>
     <WarningsAsErrors>$(WarningsAsErrors);CS0414;CS1522;CS0169;CS0649</WarningsAsErrors>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(EnableExperimentalPeelRecognition)' == 'true'">
+    <DefineConstants>$(DefineConstants);NEEDLE_EXPERIMENTAL_PEEL_RECOGNITION</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(NeedlePackageAssembly)' != ''">
     <DefineConstants>$(DefineConstants);NEEDLE_SOURCE_HOST</DefineConstants>
     <OutputPath>$([System.IO.Path]::GetDirectoryName('$(NeedlePackageAssembly)'))/tests/</OutputPath>
@@ -19,6 +22,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\Needle.Cli\Bench*.cs" LinkBase="Bench" />
     <Compile Include="..\..\src\Needle.Cli\Eval*.cs" LinkBase="Eval" />
+    <Compile Include="..\..\src\Needle.Cli\Peel*.cs" LinkBase="Peel" />
     <EmbeddedResource Include="..\..\tools\game_tools.json" LogicalName="game_tools.json" />
     <EmbeddedResource Include="..\..\unity\com.needle.inference\Documentation~\agent.json" LogicalName="agent.json" />
     <EmbeddedResource Include="..\..\unity\com.needle.inference\Runtime\Kernels\BurstSoftmax.cs" LogicalName="BurstSoftmax.cs" />
