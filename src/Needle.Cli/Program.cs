@@ -19,6 +19,8 @@ try
         ["bench-contention", var cmodel, var ctools, .. var coptions] => BenchContention.Run(cmodel, ctools, coptions),
         ["generate", var model, var text, .. var count] => Generate(model, text, count.Length > 0 ? int.Parse(count[0]) : 80),
         ["transcribe", var model, var wav, .. var options] => Transcribe(model, wav, options),
+        ["peel-check", "--help" or "-h"] => PeelCheck.Help(Console.Out),
+        ["peel-check", var directory] => PeelCheck.Run(directory, Console.Out),
         ["stream", var model, var wav, .. var soptions] => StreamClip(model, wav, soptions),
         ["voice", var needle, var whistle, var tools, var wav, .. var voptions] => Voice(needle, whistle, tools, wav, voptions),
         ["embed", var model, var text] => EmbedText(model, text),
@@ -63,6 +65,7 @@ static int Usage()
     Console.Error.WriteLine("needle call <model.cact> <tools.json> [query ...] [--no-date] [--retrieval K] [--prefix <out.prefix>]");
     Console.Error.WriteLine("needle transcribe <whistle.cact> <clip.wav> [--language xx] [--words] [--keywords a,b] [--repeat n] [--threads n]");
     Console.Error.WriteLine("needle stream <whistle.cact> <clip.wav> [--threads n]");
+    Console.Error.WriteLine(PeelCheck.Usage);
     Console.Error.WriteLine("needle voice <needle3.cact> <whistle.cact> <tools.json> <clip.wav> [--threads n]");
     Console.Error.WriteLine("needle embed <needle3.cact> <text>");
     Console.Error.WriteLine("needle say <chotu-dir> <text> <out.wav> [--voice af_heart|af_heart:0.6,am_michael:0.4] [--lexicon <misaki-dir>] [--ipa] [--chunk 8] [--lookahead 8] [--drop-unknown] [--show-phonemes]");
