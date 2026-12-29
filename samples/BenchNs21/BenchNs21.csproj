@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Needle\Needle.csproj" SetTargetFramework="TargetFramework=netstandard2.1" />
-    <Compile Include="..\..\unity\com.needle.inference\Tests\Bench\BenchDriver.cs" />
+    <Compile Include="..\..\unity\com.needle.inference\Needle.Bench\BenchDriver.cs" />
     <Compile Remove="MonoMain.cs" />
   </ItemGroup>
 </Project>

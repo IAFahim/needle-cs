@@ -3,7 +3,7 @@
 ## Start here (mandatory)
 
 1. Pull and read the field notes before any work: `git -C <clone of IAFahim/unity-cli-skill> pull --ff-only`, then `skills/unity-cli-field-notes/SKILL.md` top to bottom. Owner rules 1-23 apply here: decide instead of asking (15), own issue lifecycle (17), know the project before touching it (18), search the web when stuck (20), push what you learned back (1).
-2. Hard rules for this repo: newest Unity 7 editor only; one Unity process at a time (`mkdir _work/unity.lock`); never hand-edit Unity-serialized files; no code comments; zero warnings from our own code; a failing or skipped gate is never ticked as done.
+2. Hard rules for this repo: newest Unity 7 editor only; one Unity process at a time (`mkdir _work/unity.lock`); never hand-edit Unity-serialized files; no code comments; zero warnings from our own code; a failing or skipped gate is never ticked as done; keep one flat folder per assembly at `unity/com.needle.inference/` root named identically to its `.asmdef` `"name"`, with `UNITY_INCLUDE_TESTS` on test assemblies and `versionDefines`+`defineConstraints` on optional bridges.
 3. Then read `README.md` and `docs/API_AND_ARCHITECTURE.md`. The roadmap is `plan.md`; open work is in GitHub issues.
 
 ## What it is

@@ -121,9 +121,9 @@ For `S > 0` initial symbols, there are at most `S − 1` initial adjacent pairs.
 ### Unity Package (`com.needle.inference` v`0.2.1`, Unity `7000.0+`)
 | Assembly / Path | Role |
 |---|---|
-| `Needle.Inference` | Engine-free asmdef. Shared sources in `Runtime/Inference/Core`, kernel setup in `Runtime/Inference/Host` |
+| `Needle.Inference` | Engine-free asmdef. Shared sources in `Needle.Inference/Core`, kernel setup in `Needle.Inference/Host` |
 | `Needle.Unity` (`Runtime/Needle.Unity.asmdef`) | `ModelLoader`, `NeedleComponents`, `NeedleSystem` (ECS), `NeedleProfiler`, `OutOfProcessNeedle` |
-| `Needle.Kernels.Burst` (`Runtime/Kernels/Needle.Kernels.Burst.asmdef`) | Burst 2.0 AVX2/NEON unmanaged kernels & `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` bootstrap |
+| `Needle.Kernels.Burst` (`Needle.Kernels.Burst/Needle.Kernels.Burst.asmdef`) | Burst 2.0 AVX2/NEON unmanaged kernels & `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` bootstrap |
 
 ### Environment Flags (Diagnostics & Tuning)
 | Variable | Effect |

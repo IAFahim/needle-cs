@@ -19,7 +19,7 @@ RowOps list, ArgMaxMasked, BestProbability). Two jobs:
                          Burst provider port can be compared bitwise (H7).
 
 Golden math truths printed by `golden` are embedded in both the xunit suite
-and the Unity EditMode mirror (package Tests/Conformance/). They are pure
+and the Unity EditMode mirror (package Needle.Conformance.Tests/). They are pure
 float32 (struct) evaluations, portable across runtimes.
 """
 

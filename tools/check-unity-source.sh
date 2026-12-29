@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tools/sync-unity.sh --check
-source_dir=unity/com.needle.inference/Runtime/Inference
+source_dir=unity/com.needle.inference/Needle.Inference
 if [[ -n "${UNITY_DATA:-}" ]]; then
     sdk="$UNITY_DATA/DotNetSdk"
 else

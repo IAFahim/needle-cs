@@ -10,7 +10,7 @@ namespace Needle.Bench.Tests
     {
         public static void PerformLinuxIl2cpp()
         {
-            string scene = "Packages/com.needle.inference/Tests/Bench/BenchPlayerScene.unity";
+            string scene = "Packages/com.needle.inference/Needle.Bench/BenchPlayerScene.unity";
             string output = Environment.GetEnvironmentVariable("NEEDLE_PLAYER_OUT");
             if (string.IsNullOrEmpty(output))
                 output = "out/bench-ns21/BenchNs21";
@@ -28,7 +28,7 @@ namespace Needle.Bench.Tests
 
         public static void PerformLinuxCoreClr()
         {
-            string scene = "Packages/com.needle.inference/Tests/Bench/BenchPlayerScene.unity";
+            string scene = "Packages/com.needle.inference/Needle.Bench/BenchPlayerScene.unity";
             string output = Environment.GetEnvironmentVariable("NEEDLE_PLAYER_OUT");
             if (string.IsNullOrEmpty(output))
                 output = "out/bench-ns21/BenchNs21CoreClr";

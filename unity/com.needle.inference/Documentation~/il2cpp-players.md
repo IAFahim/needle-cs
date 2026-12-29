@@ -55,7 +55,7 @@ unity install-modules --editor-version 7000.0.0a12 -m linux-il2cpp --accept-eula
 ```
 
 `BenchBuild.PerformLinuxIl2cpp` needs no change: scene path
-`Packages/com.needle.inference/Tests/Bench/BenchPlayerScene.unity` resolves
+`Packages/com.needle.inference/Needle.Bench/BenchPlayerScene.unity` resolves
 (the `~/Say` project references the package by `file:` path) and it already
 sets `ScriptingImplementation.IL2CPP` for `StandaloneLinux64`.
 
@@ -141,7 +141,7 @@ Follow-up build `out/bench-ns21/BenchNs21Burst2` fixes the strip and sets the
 AOT target, then re-runs golden T1+T4. Archives:
 `ref/bench/n41-il2cpp-x64-T{1,4}-burst2.json`,
 `n41-il2cpp-x64-probe-burst2.json`. Two repo touches, both in
-`Tests/Bench/`: `Needle.Bench.asmdef` gains `Needle.Kernels.Burst` (the
+`Needle.Bench/`: `Needle.Bench.asmdef` gains `Needle.Kernels.Burst` (the
 `BenchPlayer.cs` explicit `EnsureInstalled`/`Install` calls are the load-bearing
 half — the asmdef reference alone is pruned from the compiled `Needle.Bench`
 when no Bench source names a Burst type, verified via
