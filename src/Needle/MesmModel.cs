@@ -369,6 +369,8 @@ public sealed unsafe class MesmModel : IDisposable
 
         if (NMel != 80 || HFactor != 2)
             throw new InvalidDataException($"Unsupported Mesm v5 model geometry: nMel={NMel}, hFactor={HFactor}.");
+        if (HasRa && (EncDim <= 0 || RaHeads <= 0 || EncDim % RaHeads != 0))
+            throw new InvalidDataException($"Unsupported Mesm v5 rotary attention geometry: encDim={EncDim}, raHeads={RaHeads}.");
 
         long totalBytes = 1 << 18;
         foreach (var kv in t)
