@@ -478,6 +478,24 @@ jobs:
         if: matrix.shard != 'unit' && (matrix.name == 'linux-x64' || matrix.name == 'linux-arm64')
         run: dotnet test tests/Needle.Tests -c Release -p:NeedlePoisonArena=true --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
 
+      - name: Run the counter-backed Chotu constructor regression
+        if: matrix.name == 'linux-x64' && matrix.shard == 'heavy'
+        env:
+          NEEDLE_REQUIRE_CHOTU_ALLOC_COUNTERS: "1"
+        run: |
+          counter_build="$(mktemp -d "$RUNNER_TEMP/chotu-counters.XXXXXX")"
+          test_output="tests/Needle.Tests/bin/Release/net10.0"
+          dotnet build src/Needle -c Release -f net10.0 --no-restore -p:NeedleAllocCounters=true -o "$counter_build"
+          cp "$test_output/Needle.Inference.dll" "$counter_build/original.dll"
+          cp "$test_output/Needle.Inference.pdb" "$counter_build/original.pdb"
+          trap 'cp "$counter_build/original.dll" "$test_output/Needle.Inference.dll"; cp "$counter_build/original.pdb" "$test_output/Needle.Inference.pdb"' EXIT
+          cp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
+          cp "$counter_build/Needle.Inference.pdb" "$test_output/Needle.Inference.pdb"
+          cmp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
+          dotnet test tests/Needle.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation|FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false | tee "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm" "$counter_build/construction-tests.log"
+
   native-parity:
     name: AVX-VNNI native parity
     needs: test
