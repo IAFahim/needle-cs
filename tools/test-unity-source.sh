@@ -43,6 +43,7 @@ portable_cases=(
     SessionTests
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
+    WavTestsEmptyInput
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
