@@ -52,6 +52,7 @@ portable_cases=(
     TurnStreamTests.EventViewsGoStaleWithTheNextTurn
     MesmTestsAttentionGeometry
     MesmTestsAcousticGeometry
+    MesmTestsTrunkGeometry
 )
 filter=""
 for name in "${portable_cases[@]}"; do
