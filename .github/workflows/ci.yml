@@ -80,6 +80,9 @@ jobs:
         if: steps.ref-cache.outputs.cache-hit != 'true'
         run: python3 tools/golden_tts.py
 
+      - name: Fetch the pinned Mesm v5.9 fixtures
+        run: bash tools/fetch-mesm-v59.sh
+
       - name: Verify fixtures are present
         run: |
           test -s ref/hf/needle3.cact
@@ -126,7 +129,18 @@ jobs:
         with:
           name: ref-fixtures
           path: ref
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify the Mesm v5.9 fixture and Node runtime
+        run: |
+          bash tools/fetch-mesm-v59.sh --verify
+          test "$(node --version)" = v24.24.0
       - name: Run the CoreCLR suite and portable parity against the package
+        env:
+          MESM_DIR: ${{ github.workspace }}/ref/mesm
+          NEEDLE_REQUIRE_MESM: "1"
+          NEEDLE_REQUIRE_MESM_HQ: "1"
         run: tools/test-unity-source.sh
       - name: Upload package test results and hang diagnostics
         if: always()
@@ -264,6 +278,22 @@ jobs:
           path: ref
 
 
+      - uses: actions/setup-node@v4
+        if: matrix.shard == 'heavy'
+        with:
+          node-version: '24.24.0'
+      - name: Verify the Mesm v5.9 fixture and Node runtime
+        if: matrix.shard == 'heavy'
+        run: |
+          bash tools/fetch-mesm-v59.sh --verify
+          test "$(node --version)" = v24.24.0
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            fixture="$(cd ref/mesm && pwd -W)"
+          else
+            fixture="$(cd ref/mesm && pwd -P)"
+          fi
+          printf 'MESM_DIR=%s\nNEEDLE_REQUIRE_MESM=1\nNEEDLE_REQUIRE_MESM_HQ=1\n' "$fixture" >> "$GITHUB_ENV"
+
       - name: Log host SIMD capabilities
         run: |
           grep -o 'avx512[a-z0-9]*\|avx2\|vnni\|fma' /proc/cpuinfo 2>/dev/null | sort -u || lscpu 2>/dev/null | grep -i 'flags\|arch' || sysctl -a 2>/dev/null | grep -iE 'machdep.cpu.features|hw.optional.arm' || echo NO_CPUINFO
@@ -286,7 +316,7 @@ jobs:
           case "${{ matrix.shard }}" in
             unit) echo 'FILTER=FullyQualifiedName~Needle.Tests.AgentExportTests|FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~ProjectionWidthTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests|FullyQualifiedName~SpeechKernelTests|FullyQualifiedName~RealFftImaginaryTests|FullyQualifiedName~SanoExternalInstallationTests|FullyQualifiedName~SpeechSynthesisProviderTests|FullyQualifiedName~EscapedJsonKeysTests|FullyQualifiedName~WavTests|FullyQualifiedName~InferenceThreadSelfDisposeTests|FullyQualifiedName~MesmTestsAttentionGeometry|FullyQualifiedName~MesmTestsAcousticGeometry|FullyQualifiedName~MesmTestsTrunkGeometry|FullyQualifiedName~MesmTestsRotaryProjectionGeometry|FullyQualifiedName~MesmTestsTensorNames' >> $GITHUB_ENV ;;
             core) echo 'FILTER=FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' >> $GITHUB_ENV ;;
-            heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests|FullyQualifiedName~SpeechSynthesisTests|FullyQualifiedName~EnglishG2PTests' >> $GITHUB_ENV ;;
+            heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests|FullyQualifiedName~SpeechSynthesisTests|FullyQualifiedName~EnglishG2PTests|FullyQualifiedName~Needle.Tests.MesmTests' >> $GITHUB_ENV ;;
           esac
           if [ "${{ matrix.noavx512 }}" = "true" ]; then echo 'DOTNET_EnableAVX512F=0' >> $GITHUB_ENV; echo 'DOTNET_EnableAVX512=0' >> $GITHUB_ENV; fi
 
