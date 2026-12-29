@@ -7,7 +7,7 @@ namespace Needle.Tests;
 
 public sealed class MesmTestsAttentionGeometry
 {
-    static byte[] BuildModel(int heads, bool hasRa = true)
+    internal static byte[] BuildModel(int heads, bool hasRa = true, int? acousticInputCols = null)
     {
         const int dim = 4, hidden = 4, kernel = 3, aDim = 4, aresDim = 2, trOut = 4, vocab = 178;
         var tensors = new List<(string Name, ushort Rows, ushort Cols, ushort Value)>();
@@ -48,7 +48,7 @@ public sealed class MesmTestsAttentionGeometry
         Ln("e.norm", dim);
         Block("u");
         Linear("u.proj", 2, dim);
-        Linear("a.l1", aDim, dim);
+        Linear("a.l1", aDim, acousticInputCols ?? dim);
         Linear("a.l2", aDim, aDim);
         Linear("f.in", dim, 2 * dim + 3);
         Block("f.b0");

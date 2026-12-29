@@ -541,7 +541,7 @@ public sealed unsafe class MesmModel : IDisposable
             DurationBlock = GetConvNeXt("u", EncDim, UHidden, UKernel, 1, false);
             DurationProj = GetFloatLinear("u.proj", MaxDur, EncDim);
 
-            AcousticL1 = GetQuantLinear("a.l1", true);
+            AcousticL1 = GetQuantLinear("a.l1", true, expectedCols: EncDim);
             int aMid = AcousticL1.Rows;
             AcousticL2 = GetQuantLinear("a.l2", true, -1, aMid);
             int aDim = AcousticL2.Rows;
