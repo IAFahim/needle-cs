@@ -1,0 +1,74 @@
+name: Needle 306 model-free prefix-copy law
+
+on:
+  push:
+    branches: [dot/needle306-prefix-copy-check]
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: Needle 306 paired model-free allocation and PCM law
+    if: >-
+      github.repository == 'IAFahim/needle-cs' &&
+      github.repository_owner == 'IAFahim' &&
+      github.actor == 'IAFahim' &&
+      github.triggering_actor == 'IAFahim' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dot/needle306-prefix-copy-check' &&
+      github.event.created == true &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha &&
+      github.event.sender.login == 'IAFahim' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/needle306-prefix-copy-check.yml
+            /.github/validation/needle306-prefix-copy/
+            /Directory.Build.props
+            /src/Needle/
+            /tests/Needle.Tests/SpeechSynthesisCollectorTests.cs
+            /tests/Needle.Tests/SpeechSynthesisProviderTests.cs
+            /unity/com.needle.inference/Runtime/
+            /tools/sync-unity.sh
+            /tools/sync-unity.py
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Exact first-owner push and model-free source validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c - <<'SUMS'
+          6562b8193647c39253cf69d2c25ab98daaf5edaa635a45ac57b024ed4b494c55  .github/validation/needle306-prefix-copy/CollectorHost.csproj
+          0b672c05de82fed0ad7af49113c524aefe860d506507f225ed951af0742f9faa  .github/validation/needle306-prefix-copy/IdentityTests.cs
+          82afe558713eab26df2a98508022a14916e1bff1f97106abfe9abe85aef7ac23  .github/validation/needle306-prefix-copy/validate.py
+          SUMS
+          python3 -B .github/validation/needle306-prefix-copy/validate.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: needle306-model-free-prefix-copy-law-${{ github.run_id }}
+          path: ${{ runner.temp }}/needle306-prefix-copy-check/artifacts
+          if-no-files-found: warn
+          retention-days: 7
