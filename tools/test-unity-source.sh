@@ -44,6 +44,7 @@ portable_cases=(
     ArgAttributeTests.ManagedCallJson
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
+    WavTestsEmptyInput
     RealFftSizeKernelTests
     MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
