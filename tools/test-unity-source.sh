@@ -45,6 +45,7 @@ portable_cases=(
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
+    SpeechSynthesisTestsChotuCapacityBounds
     SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
