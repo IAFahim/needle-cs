@@ -7,7 +7,8 @@ namespace Needle.Tests;
 
 public sealed class MesmTestsAttentionGeometry
 {
-    internal static byte[] BuildModel(int heads, bool hasRa = true, int? acousticInputCols = null)
+    internal static byte[] BuildModel(int heads, bool hasRa = true, int? acousticInputCols = null, bool variedTrunkChannels = false,
+        int trunkBlock = -1, int trunkInputDelta = 0, int trunkShortcutDelta = 0, int finalTrunkOutputDelta = 0)
     {
         const int dim = 4, hidden = 4, kernel = 3, aDim = 4, aresDim = 2, trOut = 4, vocab = 178;
         var tensors = new List<(string Name, ushort Rows, ushort Cols, ushort Value)>();
@@ -59,15 +60,21 @@ public sealed class MesmTestsAttentionGeometry
         Linear("tr.f0", 1, 3);
         Linear("tr.n", 1, 3);
         Linear("tr.ares", aresDim, aDim);
+        int previousOut = 0;
         for (int b = 0; b < 3; b++)
         {
             string name = "tr.b" + b;
-            int input = b == 0 ? aDim + 2 : trOut + aresDim + 2;
-            Linear(name + ".sc", trOut, input, false);
+            int input = b == 0 ? aDim + 2 : previousOut + aresDim + 2;
+            if (b == trunkBlock) input += trunkInputDelta;
+            int output = b == 2 ? trOut + finalTrunkOutputDelta :
+                variedTrunkChannels ? b == 0 ? trOut - 1 : trOut + 1 : trOut;
+            int shortcutRows = output + (b == trunkBlock ? trunkShortcutDelta : 0);
+            Linear(name + ".sc", shortcutRows, input, false);
             Add(name + ".n1.a", 1, input, 0x3c00);
             Add(name + ".n1.b", 1, input);
-            Linear(name + ".c1", trOut, input * 3);
-            Linear(name + ".c2", trOut, trOut * 3);
+            Linear(name + ".c1", output, input * 3);
+            Linear(name + ".c2", output, output * 3);
+            previousOut = output;
             if (b == 2)
             {
                 Add(name + ".pw", input, 3);

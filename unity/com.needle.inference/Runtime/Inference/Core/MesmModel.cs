@@ -586,10 +586,13 @@ public sealed unsafe class MesmModel : IDisposable
             for (int b = 0; b < 3; b++)
             {
                 string p = $"tr.b{b}";
-                var sc = GetQuantLinear(p + ".sc", false);
+                int expectedInCh = b == 0 ? aDim + 2 : TrunkBlocks[b - 1].OutCh + TrAres.Rows + 2;
+                var sc = GetQuantLinear(p + ".sc", false, expectedCols: expectedInCh);
                 int inCh = sc.Cols;
-                var c1 = GetQuantLinear(p + ".c1", true, -1, -1, inCh, 3);
+                var c1 = GetQuantLinear(p + ".c1", true, sc.Rows, -1, inCh, 3);
                 int outCh = c1.Rows;
+                if (b == 2 && outCh != TrOutDim)
+                    throw new InvalidDataException($"Tensor {p}.c1.w rows {outCh} != trunk output {TrOutDim}.");
                 var c2 = GetQuantLinear(p + ".c2", true, outCh, -1, outCh, 3);
                 var tb = new TrunkBlock
                 {
