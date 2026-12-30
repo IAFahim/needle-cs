@@ -87,6 +87,26 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("\\\"inferred\\\":[\\\"x\\\",\\\"y\\\"]", result.Generated);
     }
 
+    [Theory]
+    [InlineData("@lock", "lock")]
+    [InlineData("@event", "event")]
+    [InlineData("@record", "record")]
+    [InlineData("@yield", "yield")]
+    [InlineData("s", "s")]
+    [InlineData("Move", "move")]
+    public void ModernToolsWithEscapedMethodNamesCompileAsCSharp9(string identifier, string alias)
+    {
+        var result = Run($$"""
+            [Tools] public partial interface IControls
+            {
+                [Description("Set a control.")] void {{identifier}}(int frame);
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"\\\"name\\\":\\\"{alias}\\\"", result.Generated);
+        Assert.Empty(result.Errors);
+    }
+
     [Fact]
     public void NotPartialIsNdg010AndNothingIsEmitted()
     {
@@ -133,6 +153,50 @@ public sealed class GeneratorDiagnosticTests
     {
         var diagnostic = Single(Run("[Tools] public partial interface IKitchen<T> { void SetTimer(int minutes); }"), "NDG002");
         Assert.Contains("non-generic interfaces", diagnostic.GetMessage());
+    }
+
+    [Theory]
+    [InlineData("@event", "event", false)]
+    [InlineData("@default", "default", true)]
+    [InlineData("@class", "class", false)]
+    [InlineData("Run", "run", false)]
+    [InlineData("Run", "run", true)]
+    public void ModernToolsWithEscapedEnumMembersCompileAsCSharp9(string identifier, string alias, bool optional)
+    {
+        var defaultValue = optional ? $" = Mode.{identifier}" : "";
+        var result = Run($$"""
+            public enum Mode { {{identifier}}, Idle }
+            [Tools] public partial interface IControls
+            {
+                [Description("Set a mode.")] void SetMode(Mode mode{{defaultValue}});
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"\\\"enum\\\":[\\\"{alias}\\\",\\\"idle\\\"]", result.Generated);
+        Assert.Empty(result.Errors);
+    }
+
+    [Theory]
+    [InlineData("@event", "event", false)]
+    [InlineData("@default", "default", true)]
+    [InlineData("@class", "class", false)]
+    [InlineData("Run", "run", false)]
+    [InlineData("Run", "run", true)]
+    public void LegacyToolsWithEscapedEnumMembersCompileAsCSharp9(string identifier, string alias, bool optional)
+    {
+        var defaultValue = optional ? $" = Mode.{identifier}" : "";
+        var result = Run($$"""
+            public enum Mode { {{identifier}}, Idle }
+            [NeedleTools] public partial interface IControls
+            {
+                [Tool("Set a mode.")] void SetMode(Mode mode{{defaultValue}});
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"case \"{alias}\": return global::Mode.", result.Generated);
+        Assert.Empty(result.Errors);
+        Assert.Contains($"case \"{alias}\": return global::Mode.{identifier};", result.Generated);
+        if (optional) Assert.Contains($": global::Mode.{identifier}", result.Generated);
     }
 
     [Fact]

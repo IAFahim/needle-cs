@@ -40,7 +40,7 @@ public sealed class ToolSet
         Tools = list;
         NameAliases = names;
         propertyAliases = properties;
-        Aliases = new AliasTable(names, properties);
+        Aliases = new AliasTable(names, properties, list);
     }
 
     ToolSet(List<JsonValue> tools, IReadOnlyDictionary<string, string> names, Dictionary<string, Dictionary<string, string>> properties, AliasTable aliases)
@@ -94,6 +94,7 @@ public sealed class ToolSet
                 foreach (var name in member.Value.Items) required.Add(JsonValue.Str(local.TryGetValue(name.Text, out var alias) ? alias : SnakeCase(name.Text)));
                 members.Add(new KeyValuePair<string, JsonValue>("required", JsonValue.Array(required)));
             }
+            else if (member.Key is "const" or "enum") members.Add(member);
             else members.Add(new KeyValuePair<string, JsonValue>(member.Key, member.Value.Kind is JsonKind.Object or JsonKind.Array ? NormalizeSchema(member.Value, aliases) : member.Value));
         }
         return JsonValue.Object(members);

@@ -37,20 +37,40 @@ done
 echo "IL2CPP symbols on the managed test runner: model and portable kernels"
 portable_cases=(
     SchemaLimitsGrammarTests
+    ArgAttributeTests.ExplicitSignedMapCoordinatesRemainGrounded
+    ArgAttributeTests.OrdinaryIdentifierHyphensDoNotBecomeNegativeNumericSigns
+    ArgAttributeTests.AnAppendedTurnKeepsSignedNumberSeparateFromPreamble
+    GroundingGateTests
+    CallRestorerTestsLiteralAliases
     ParityTests
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed
     SessionTests
+    ArgAttributeTests.ManagedCallJson
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
+    WavTestsEmptyInput
     RealFftSizeKernelTests
+    MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
+    TranscriberSpeechTestsOutputLimit
+    TranscriberSpeechTestsInputLimit
+    VoiceResultJsonTests
     SpeechSynthesisTestsChotuCapacityBounds
+    SpeechSynthesisTestsStreamingTextBoundary
+    SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
+    SpeechSynthesisTestsUnknownWordPolicy
+    SpeechSynthesisTestsMissingStreamLexicon
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
     TurnStreamTests.PostedTurnsReportProgressAndMatchAsking
     TurnStreamTests.EventViewsGoStaleWithTheNextTurn
+    MesmTestsAttentionGeometry
+    MesmTestsAcousticGeometry
+    MesmTestsTrunkGeometry
+    MesmTestsRotaryProjectionGeometry
+    MesmTestsTensorNames
 )
 filter=""
 for name in "${portable_cases[@]}"; do
