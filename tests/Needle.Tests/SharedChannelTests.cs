@@ -82,6 +82,49 @@ public sealed unsafe class SharedChannelTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 1L)]
+    [InlineData(false, 3L)]
+    public void AttachRejectsRingMaskThatDisagreesWithDeclaredCapacity(bool request, long mask)
+    {
+        var path = SharedChannel.NewPath();
+        try
+        {
+            long offset;
+            long original;
+            using (var server = SharedChannel.Create(path, 4, 8))
+            {
+                var header = request ? server.Channel.requests : server.Channel.replies;
+                original = header->Mask;
+                Assert.Equal(request ? 3L : 7L, original);
+                Assert.NotEqual(mask, original);
+                offset = (byte*)&header->Mask - server.Channel.block;
+            }
+
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                Assert.InRange(offset, 0L, file.Length - sizeof(long));
+                file.Position = offset;
+                file.Write(BitConverter.GetBytes(mask));
+            }
+
+            var error = Assert.Throws<InvalidDataException>(() =>
+            {
+                using var opened = SharedChannel.Open(path);
+            });
+            Assert.Contains("ring mask", error.Message);
+
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                file.Position = offset;
+                file.Write(BitConverter.GetBytes(original));
+            }
+            using var restored = SharedChannel.Open(path);
+            Assert.True(restored.Channel.IsShared);
+        }
+        finally { DeleteQuiet(path); }
+    }
+
     [Fact]
     public void AttachRejectsVersionOneMappings()
     {

@@ -268,7 +268,18 @@ public sealed class Plx3Lexicon
             }
             byte md = modes[i];
             if (md == 255) mp += 2;
-            else if (md == 254) { while (mids[mp++] != 0) { } }
+            else if (md == 254)
+            {
+                while (true)
+                {
+                    if ((uint)mp >= (uint)mids.Length)
+                        throw new InvalidDataException($"PLX3 absolute pronunciation at entry {i} is missing its terminator.");
+                    byte symbol = mids[mp++];
+                    if (symbol == 0) break;
+                    if (symbol > alpha.Length)
+                        throw new InvalidDataException($"PLX3 absolute pronunciation at entry {i} has alphabet index {symbol} outside 1..{alpha.Length}.");
+                }
+            }
             else { pi++; mp += md; }
         }
     }
