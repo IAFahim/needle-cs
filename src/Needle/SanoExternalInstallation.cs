@@ -14,12 +14,12 @@ public static class SanoExternalInstallation
     static readonly string[] PronunciationFiles = { "us_gold.json", "us_silver.json", "oov_small_en_us.npz", "oov_table_en_us.npz" };
 
     public static string ValidatePackDirectory(string? path, string unityDataPath)
-        => Validate(path, unityDataPath, "Sano pack", PackFiles);
+        => ValidateExternalDirectory(path, unityDataPath, "Sano pack", PackFiles);
 
     public static string ValidatePronunciationDirectory(string? path, string unityDataPath)
-        => Validate(path, unityDataPath, "Sano pronunciation", PronunciationFiles);
+        => ValidateExternalDirectory(path, unityDataPath, "Sano pronunciation", PronunciationFiles);
 
-    static string Validate(string? supplied, string unityDataPath, string label, string[] files)
+    internal static string ValidateExternalDirectory(string? supplied, string unityDataPath, string label, string[] files)
     {
         string path = FullDirectory(supplied, label);
         string assets = FullDirectory(unityDataPath, "Unity data");
@@ -45,6 +45,8 @@ public static class SanoExternalInstallation
         foreach (string name in files)
         {
             string file = Path.Combine(path, name);
+            string parent = Path.GetDirectoryName(file)!;
+            if (!string.Equals(parent, path, StringComparison.OrdinalIgnoreCase)) RequireDirectoryTree(parent, label);
             FileAttributes? attrs = Attributes(file);
             if (attrs.HasValue) RejectReparse(file, attrs.Value, label);
         }

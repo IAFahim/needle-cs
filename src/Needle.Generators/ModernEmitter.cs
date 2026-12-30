@@ -87,9 +87,10 @@ internal static class ModernEmitter
         b.Append(indent).Append("    public const string Schema = \"").Append(Emitter.CSharpEscape(schema)).Append("\";\n\n");
         b.Append(indent).Append("    public static bool Dispatch<THandler>(global::Needle.Call call, ref THandler handler) where THandler : ").Append(iface).Append('\n');
         b.Append(indent).Append("    {\n");
-        foreach (var tool in model.Tools)
+        for (var i = 0; i < model.Tools.Length; i++)
         {
-            var local = "a" + tool.Name;
+            var tool = model.Tools[i];
+            var local = "_args" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             b.Append(indent).Append("        if (call.Is(out ").Append(tool.Name).Append("Args ").Append(local).Append("))\n");
             b.Append(indent).Append("        {\n");
             var arguments = new List<string>();

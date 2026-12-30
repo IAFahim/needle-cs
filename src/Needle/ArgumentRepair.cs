@@ -1173,7 +1173,8 @@ internal static class ArgumentRepair
             var word = scratch.Word(w);
             var digits = 0;
             while (digits < word.Length && RepairText.IsDigit(word[digits])) digits++;
-            if (digits > 0 && RepairText.TryParseDecimal(word[..digits], out var stated) && request.HasNumber(stated) && !Stated(stated, request, history))
+            if (digits > 0 && RepairText.TryParseDecimal(word[..digits], out var stated) && request.HasNumber(stated) &&
+                !Stated(scratch.HasLiteralNegativeSign(w) ? -stated : stated, request, history))
                 return false;
             if (history.HasWordOrJoined(word, userCopy)) continue;
             if (digits == 0)
@@ -1185,16 +1186,17 @@ internal static class ArgumentRepair
             if (!(suffix.IsEmpty || suffix.SequenceEqual("am"u8) || suffix.SequenceEqual("pm"u8) || suffix.SequenceEqual("st"u8) ||
                   suffix.SequenceEqual("nd"u8) || suffix.SequenceEqual("rd"u8) || suffix.SequenceEqual("th"u8)))
                 return false;
-            if (!NumberGrounded(word[..digits], clock, request, history)) return false;
+            if (!NumberGrounded(word[..digits], clock, scratch.HasLiteralNegativeSign(w), request, history)) return false;
         }
         return true;
     }
 
-    static bool NumberGrounded(ReadOnlySpan<byte> digits, bool clock, RepairText request, RepairText history)
+    static bool NumberGrounded(ReadOnlySpan<byte> digits, bool clock, bool literalNegative, RepairText request, RepairText history)
     {
         if (!RepairText.TryParseDecimal(digits, out var n)) return false;
         if (clock && digits.SequenceEqual("00"u8)) return true;
         if (digits.Length > 1 && digits[0] == (byte)'0' && !clock) return false;
+        if (literalNegative) return Stated(-n, request, history);
         if (Stated(n, request, history)) return true;
         if (clock && n > 12 && n < 24 && Stated(n - 12, request, history)) return true;
         return clock && n == 12 && (history.HasWord("noon"u8) || history.HasWord("midnight"u8));

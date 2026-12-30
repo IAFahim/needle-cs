@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Reflection;
 using Xunit;
@@ -27,6 +28,108 @@ public sealed class SpeechSynthesisProviderTests
         SpeechSynthesis.Stream(b,"external","en-US","example",24000," utterance ",sink,token,finite);
     static float[] Speak(Backend b,CancellationToken token=default,bool finite=false)=>
         SpeechSynthesis.Speak(b,"external","en-US","example",24000," utterance ",token,finite);
+
+    [Fact]
+    public void PinnedMesmInstallationRejectsUnconfiguredAndIncorrectLocalFiles()
+    {
+        foreach (string path in new[] { "", "relative/web/v5", "https://example.invalid/web/v5", Path.GetPathRoot(Path.GetTempPath())! })
+            Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.OpenHq(path));
+        string folder = Path.Combine(Path.GetTempPath(), "needle-mesm-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(folder, "models"));
+        try
+        {
+            Assert.Contains("v59_hq.pdn5", Assert.Throws<FileNotFoundException>(() => MesmPinnedInstallation.OpenHq(folder)).Message);
+            string file = Path.Combine(folder, MesmPinnedInstallation.ModelRelativePath);
+            File.WriteAllBytes(file, new byte[] { 1, 2, 3 });
+            Assert.Contains("length mismatch", Assert.Throws<InvalidDataException>(() => MesmPinnedInstallation.OpenHq(folder)).Message);
+            File.WriteAllBytes(file, new byte[MesmPinnedInstallation.ModelLength]);
+            Assert.Contains("SHA256 mismatch", Assert.Throws<InvalidDataException>(() => MesmPinnedInstallation.OpenHq(folder)).Message);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
+    public void PinnedMesmReaderReturnsOnlyTheExactAuthenticatedBytes()
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            const string abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            File.WriteAllBytes(file, new byte[] { 97, 98, 99 });
+            Assert.Equal(new byte[] { 97, 98, 99 }, MesmPinnedInstallation.ReadPinned(file, 3, abc));
+            File.WriteAllBytes(file, new byte[] { 97, 98, 100 });
+            Assert.Contains("SHA256 mismatch", Assert.Throws<InvalidDataException>(() => MesmPinnedInstallation.ReadPinned(file, 3, abc)).Message);
+            File.WriteAllBytes(file, new byte[] { 97, 98 });
+            Assert.Contains("length mismatch", Assert.Throws<InvalidDataException>(() => MesmPinnedInstallation.ReadPinned(file, 3, abc)).Message);
+            File.WriteAllBytes(file, new byte[] { 97, 98, 99, 100 });
+            Assert.Contains("length mismatch", Assert.Throws<InvalidDataException>(() => MesmPinnedInstallation.ReadPinned(file, 3, abc)).Message);
+        }
+        finally { File.Delete(file); }
+    }
+
+    [SanoExternalInstallationTests.LinuxLinkFact]
+    public void UnityMesmInstallationRejectsProtectedFoldersAndLinkedParentsOrLeaves()
+    {
+        string root = Directory.CreateTempSubdirectory("needle-mesm-unity-path-").FullName;
+        try
+        {
+            string project = Path.Combine(root, "project");
+            string assets = Path.Combine(project, "Assets");
+            string packages = Path.Combine(project, "Packages");
+            string insideAssets = Path.Combine(assets, "StreamingAssets", "mesm");
+            string insidePackages = Path.Combine(packages, "mesm");
+            string sibling = Path.Combine(project, "Assets-more");
+            string external = Path.Combine(root, "external");
+            foreach (string directory in new[] { insideAssets, insidePackages, sibling, external })
+            {
+                Directory.CreateDirectory(Path.Combine(directory, "models"));
+                Directory.CreateDirectory(Path.Combine(directory, "frontend"));
+            }
+            Assert.Equal(external, MesmPinnedInstallation.ValidateUnityHqDirectory(external, assets));
+            Assert.Equal(sibling, MesmPinnedInstallation.ValidateUnityHqDirectory(sibling, assets));
+            Assert.Equal(external, MesmPinnedInstallation.ValidateUnityHqDirectory(external + "/", assets + "/"));
+            foreach (string path in new[] { assets, packages, insideAssets, insidePackages })
+                Assert.Contains("inside Unity Assets or Packages", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.OpenUnityHq(path, assets)).Message);
+            foreach (string path in new[] { "relative", Path.Combine(external, "..", "external"), Path.Combine(external, "."), Path.GetPathRoot(root)! })
+                Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.ValidateUnityHqDirectory(path, assets));
+            string alias = Path.Combine(root, "install-alias");
+            Directory.CreateSymbolicLink(alias, insideAssets);
+            Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.OpenUnityHq(alias, assets)).Message);
+            string projectAlias = Path.Combine(root, "project-alias");
+            Directory.CreateSymbolicLink(projectAlias, project);
+            Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.ValidateUnityHqDirectory(external, Path.Combine(projectAlias, "Assets"))).Message);
+            foreach (string parent in new[] { "models", "frontend" })
+            {
+                string directory = Path.Combine(external, parent);
+                Directory.Delete(directory);
+                Directory.CreateSymbolicLink(directory, Path.Combine(insidePackages, parent));
+                Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.OpenUnityHq(external, assets)).Message);
+                File.Delete(directory);
+                Directory.CreateSymbolicLink(directory, Path.Combine(root, "missing-parent"));
+                Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.ValidateUnityHqDirectory(external, assets)).Message);
+                File.Delete(directory);
+                Directory.CreateDirectory(directory);
+            }
+            foreach (string relative in new[] { MesmPinnedInstallation.ModelRelativePath, MesmPinnedInstallation.LexiconRelativePath })
+            {
+                string target = Path.Combine(insideAssets, relative);
+                string file = Path.Combine(external, relative);
+                File.WriteAllText(target, "neutral");
+                File.CreateSymbolicLink(file, target);
+                Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.OpenUnityHq(external, assets)).Message);
+                File.Delete(target);
+                Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.ValidateUnityHqDirectory(external, assets)).Message);
+                File.Delete(file);
+                File.WriteAllText(file, "ordinary");
+                Assert.Equal(external, MesmPinnedInstallation.ValidateUnityHqDirectory(external, assets));
+                File.Delete(file);
+            }
+            Directory.Delete(packages, true);
+            Directory.CreateSymbolicLink(packages, external);
+            Assert.Contains("reparse point", Assert.Throws<ArgumentException>(() => MesmPinnedInstallation.ValidateUnityHqDirectory(external, assets)).Message);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 
     [Fact]
     public void StreamsExactChunksAndOwnsCollectedSamplesButNotBackend()
