@@ -55,9 +55,25 @@ internal static class Utf8Compare
     {
         var count = Encoding.UTF8.GetByteCount(text);
         if (count != utf8.Length) return false;
-        Span<byte> stack = stackalloc byte[256];
-        var buffer = count <= stack.Length ? stack[..count] : new byte[count];
-        Encoding.UTF8.GetBytes(text, buffer);
-        return buffer.SequenceEqual(utf8);
+        Span<byte> buffer = stackalloc byte[256];
+        if (count <= buffer.Length)
+        {
+            var encoded = buffer[..count];
+            Encoding.UTF8.GetBytes(text, encoded);
+            return encoded.SequenceEqual(utf8);
+        }
+
+        while (!text.IsEmpty)
+        {
+            var take = Math.Min(text.Length, buffer.Length / 3);
+            if (take < text.Length && char.IsHighSurrogate(text[take - 1]) && char.IsLowSurrogate(text[take]))
+                take--;
+            var written = Encoding.UTF8.GetBytes(text[..take], buffer);
+            if (!buffer[..written].SequenceEqual(utf8[..written])) return false;
+            text = text[take..];
+            utf8 = utf8[written..];
+        }
+
+        return utf8.IsEmpty;
     }
 }
