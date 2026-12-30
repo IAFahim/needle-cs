@@ -782,7 +782,7 @@ internal sealed unsafe class Grammar : IDisposable
                 }
                 if (c == '\\')
                 {
-                    if (max >= 0 && f->Aux >= max) return Reject;
+                    if (max >= 0 && f->Aux >= max && f->Bits >> 16 == 0) return Reject;
                     f->Phase = 2;
                     return Consumed;
                 }
@@ -797,6 +797,7 @@ internal sealed unsafe class Grammar : IDisposable
                 return Consumed;
             case 2:
                 if (c == 'u') { f->Phase = 3; f->Aux2 = 0; f->Bits &= ~0xFFFFUL; return Consumed; }
+                if (max >= 0 && f->Aux >= max) return Reject;
                 if (c != '"' && c != '\\' && c != '/' && c != 'b' && c != 'f' && c != 'n' && c != 'r' && c != 't') return Reject;
                 FlushSurrogate(f, ref sink);
                 f->Aux++;
@@ -813,7 +814,9 @@ internal sealed unsafe class Grammar : IDisposable
                 return Consumed;
             default:
                 if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return Reject;
-                f->Bits = (f->Bits & ~0xFFFFUL) | ((f->Bits & 0xFFFF) * 16 + HexValue(c));
+                var hex = HexValue(c);
+                if (max >= 0 && f->Aux >= max && ((f->Aux2 == 0 && hex != 0xD) || (f->Aux2 == 1 && hex < 0xC))) return Reject;
+                f->Bits = (f->Bits & ~0xFFFFUL) | ((f->Bits & 0xFFFF) * 16 + hex);
                 if (++f->Aux2 == 4)
                 {
                     var unit = (int)(f->Bits & 0xFFFF);

@@ -38,7 +38,9 @@ internal static class SpeechdMesm
         readonly List<string> dataLines = new();
         CancellationTokenSource? activeCts;
         Process? activePlayer;
+        Thread? activeWorker;
         bool isPaused;
+        bool shuttingDown;
 
         public ModuleState(Plx3Lexicon lexicon, List<VoiceSlot> voices, string playerKind, string playerExe)
         {
@@ -185,15 +187,7 @@ internal static class SpeechdMesm
                 Reply("203 OK SETTINGS RECEIVED");
                 return;
             }
-            bool busy;
-            lock (gate) busy = activeCts != null;
-            if (busy)
-            {
-                Reply("301 ERROR CANT SPEAK");
-                return;
-            }
             string raw = string.Join("\n", lines);
-            Reply("200 OK SPEAKING");
             StartSpeak(kind, raw);
         }
 
@@ -263,17 +257,44 @@ internal static class SpeechdMesm
                 else if (raw == "\t") text = "tab";
                 else if (raw == "\n") text = "newline";
             }
-            var cts = new CancellationTokenSource();
             string voiceName = activeVoice;
             float speed = Math.Clamp((float)Math.Pow(2.0, rate / 100.0), 0.5f, 2.0f);
             float gain = Math.Clamp((volume + 100) / 200f, 0f, 1f);
-            lock (gate)
+            for (;;)
             {
-                isPaused = false;
-                activeCts = cts;
+                Thread? previous;
+                lock (gate)
+                {
+                    if (shuttingDown || activeCts != null)
+                    {
+                        Reply("301 ERROR CANT SPEAK");
+                        return;
+                    }
+                    previous = activeWorker;
+                    if (previous == null || !previous.IsAlive)
+                    {
+                        var cts = new CancellationTokenSource();
+                        var worker = new Thread(() => RunSpeak(text, voiceName, speed, gain, cts)) { IsBackground = true };
+                        isPaused = false;
+                        activeCts = cts;
+                        activeWorker = worker;
+                        try
+                        {
+                            Reply("200 OK SPEAKING");
+                            worker.Start();
+                        }
+                        catch
+                        {
+                            activeCts = null;
+                            activeWorker = previous;
+                            cts.Dispose();
+                            throw;
+                        }
+                        return;
+                    }
+                }
+                previous.Join();
             }
-            var worker = new Thread(() => RunSpeak(text, voiceName, speed, gain, cts)) { IsBackground = true };
-            worker.Start();
         }
 
         void RunSpeak(string text, string voiceName, float speed, float gain, CancellationTokenSource cts)
@@ -421,7 +442,17 @@ internal static class SpeechdMesm
 
         public void Dispose()
         {
+            Thread? worker;
+            lock (gate)
+            {
+                if (shuttingDown) return;
+                worker = activeWorker;
+                if (worker == Thread.CurrentThread)
+                    throw new InvalidOperationException("Cannot dispose the speech module from its active worker.");
+                shuttingDown = true;
+            }
             CancelActive(false);
+            worker?.Join();
             foreach (var v in voices)
             {
                 v.Stream?.Dispose();

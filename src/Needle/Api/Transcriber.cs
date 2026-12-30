@@ -96,6 +96,7 @@ internal sealed partial class TranscriberState
             for (var i = 0; i < Whistle.Languages.Count; i++)
                 if (ReferenceEquals(Whistle.Languages[i], span.Language) || Whistle.Languages[i] == span.Language) { LanguageIndex = i; break; }
         if (cancelled) (Kind, Why) = (TranscriptKind.Cancelled, TranscriptWhy.Cancelled);
+        else if (span.Utf8Length == 0 && span.Truncated) (Kind, Why) = (TranscriptKind.Failed, TranscriptWhy.Failed);
         else if (span.Utf8Length == 0) (Kind, Why) = (TranscriptKind.Silence, TranscriptWhy.Silence);
         else (Kind, Why) = (TranscriptKind.Speech, TranscriptWhy.None);
         HasResult = true;
@@ -156,19 +157,26 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
 
     public Utf8Span Language(int index) => new(State.LanguagesUtf8[index]);
 
-    public Transcript Transcribe(ReadOnlySpan<float> pcm16k) => Run(Idle, pcm16k, -1, pcm16k.Length / (double)Wav.SampleRate);
+    public Transcript Transcribe(ReadOnlySpan<float> pcm16k) => Transcribe(pcm16k, ReadOnlySpan<byte>.Empty);
 
     public Transcript Transcribe(ReadOnlySpan<float> pcm16k, ReadOnlySpan<byte> language)
     {
         var state = Idle;
+        var seconds = pcm16k.Length / (double)Wav.SampleRate;
         var index = -1;
         if (!language.IsEmpty && (index = state.FindLanguage(language)) < 0)
         {
             state.Invalidate();
-            state.Fail(TranscriptWhy.UnknownLanguage, pcm16k.Length / (double)Wav.SampleRate);
+            state.Fail(TranscriptWhy.UnknownLanguage, seconds);
             return new Transcript(state, state.Version);
         }
-        return Run(state, pcm16k, index, pcm16k.Length / (double)Wav.SampleRate);
+        if (pcm16k.Length > state.Resampled.Length)
+        {
+            state.Invalidate();
+            state.Fail(TranscriptWhy.InputTooLong, seconds);
+            return new Transcript(state, state.Version);
+        }
+        return Run(state, pcm16k, index, seconds);
     }
 
     public Transcript Transcribe(ReadOnlySpan<float> pcm, int sampleRate, ReadOnlySpan<byte> language = default)
