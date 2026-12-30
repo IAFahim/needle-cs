@@ -45,6 +45,7 @@ portable_cases=(
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
+    MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
     SpeechSynthesisTestsChotuCapacityBounds
     SpeechSynthesisTestsMissingStreamLexicon
