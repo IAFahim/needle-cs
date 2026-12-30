@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ref
-          key: ref-v5-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py', 'tools/golden_tts.py') }}
+          key: ref-v5-${{ hashFiles('tools/fetch.sh', 'tools/ref.lock', 'tools/golden.py', 'tools/golden_confidence.py', 'tools/golden_whistle.py', 'tools/test_golden_whistle_wav.py', 'tools/golden_tts.py') }}
 
       - name: Set up Python
         if: steps.ref-cache.outputs.cache-hit != 'true'
@@ -52,6 +52,13 @@ jobs:
       - name: Install Python dependencies
         if: steps.ref-cache.outputs.cache-hit != 'true'
         run: pip install numpy==2.5.5 sentencepiece==0.2.3 soxr==1.1.0 onnxruntime==1.32.0
+
+      - name: Validate Whistle WAV fixture reader
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_golden_whistle_wav.py -v
+          python3 -BO -m unittest discover -s tools -p test_golden_whistle_wav.py -v
+          python3 -BOO -m unittest discover -s tools -p test_golden_whistle_wav.py -v
 
       - name: Show the CPU and numpy runtime the fixtures are built on
         if: steps.ref-cache.outputs.cache-hit != 'true'
@@ -314,7 +321,7 @@ jobs:
       - name: Select shard filter
         run: |
           case "${{ matrix.shard }}" in
-            unit) echo 'FILTER=FullyQualifiedName~Needle.Tests.AgentExportTests|FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~ProjectionWidthTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests|FullyQualifiedName~SpeechKernelTests|FullyQualifiedName~RealFftImaginaryTests|FullyQualifiedName~SanoExternalInstallationTests|FullyQualifiedName~SpeechSynthesisProviderTests|FullyQualifiedName~EscapedJsonKeysTests|FullyQualifiedName~WavTests|FullyQualifiedName~InferenceThreadSelfDisposeTests|FullyQualifiedName~MesmTestsAttentionGeometry|FullyQualifiedName~MesmTestsAcousticGeometry|FullyQualifiedName~MesmTestsTrunkGeometry' >> $GITHUB_ENV ;;
+            unit) echo 'FILTER=FullyQualifiedName~Needle.Tests.AgentExportTests|FullyQualifiedName~AttentionBatchTests|FullyQualifiedName~AttentionTileTests|FullyQualifiedName~Avx512OpsTests|FullyQualifiedName~BackendTests|FullyQualifiedName~CallRestorerTests|FullyQualifiedName~Needle.Tests.Conformance.|FullyQualifiedName~EvalDatasetTests|FullyQualifiedName~ForcedTierTests|FullyQualifiedName~FormatTests|FullyQualifiedName~ProjectionWidthTests|FullyQualifiedName~FusedKernelTests|FullyQualifiedName~GrammarTests|FullyQualifiedName~HadamardMlpTests|FullyQualifiedName~Int8DotTierTests|FullyQualifiedName~KernelTests|FullyQualifiedName~MatMulTests|FullyQualifiedName~NeonTests|FullyQualifiedName~PoolTests|FullyQualifiedName~RopeScheduleTests|FullyQualifiedName~SimdCanaryTests|FullyQualifiedName~TeamBarrierTests|FullyQualifiedName~TelemetryTests|FullyQualifiedName~TierSelectionTests|FullyQualifiedName~ToolGenTests|FullyQualifiedName~TierDispatchTests|FullyQualifiedName~EvexVnniKernelTests|FullyQualifiedName~CallScannerTests|FullyQualifiedName~VoiceActivityTests|FullyQualifiedName~ArgAttributeTests|FullyQualifiedName~ArgumentRepairTests|FullyQualifiedName~GeneratorDiagnosticTests|FullyQualifiedName~GroundingGateTests|FullyQualifiedName~ToolsInterfaceTests|FullyQualifiedName~TriggerTests|FullyQualifiedName~TypedRepairTests|FullyQualifiedName~SpeechKernelTests|FullyQualifiedName~RealFftImaginaryTests|FullyQualifiedName~SanoExternalInstallationTests|FullyQualifiedName~SpeechSynthesisProviderTests|FullyQualifiedName~EscapedJsonKeysTests|FullyQualifiedName~WavTests|FullyQualifiedName~InferenceThreadSelfDisposeTests|FullyQualifiedName~Needle.Tests.PeelCheckTests|FullyQualifiedName~Needle.Tests.PeelRecognizeCliTests|FullyQualifiedName~MesmTestsPlx3Validation|FullyQualifiedName~MesmTestsAttentionGeometry|FullyQualifiedName~MesmTestsAcousticGeometry|FullyQualifiedName~MesmTestsTrunkGeometry' >> $GITHUB_ENV ;;
             core) echo 'FILTER=FullyQualifiedName~Needle.Tests.Bughunt.|FullyQualifiedName~ChannelTests|FullyQualifiedName~LatencyGateTests|FullyQualifiedName~ChunkParityTests|FullyQualifiedName~EvalTests|FullyQualifiedName~HugePagesTests|FullyQualifiedName~JumpForwardTests|FullyQualifiedName~LoadingTests|FullyQualifiedName~MaskedDecodingTests|FullyQualifiedName~NativeParityTests|FullyQualifiedName~ParityTests|FullyQualifiedName~PrefixSnapshotTests|FullyQualifiedName~RewindTests|FullyQualifiedName~ServiceTests|FullyQualifiedName~SessionStartupTests|FullyQualifiedName~SessionTests|FullyQualifiedName~SpanApiTests|FullyQualifiedName~SpeculativeTests|FullyQualifiedName~ToolGenSessionTests|FullyQualifiedName~TypedHostTests|FullyQualifiedName~TypedSinkTests|FullyQualifiedName~TurnStreamTests|FullyQualifiedName~AgentApiTests|FullyQualifiedName~AgentPostTests|FullyQualifiedName~TokenTrieWorkspaceTests' >> $GITHUB_ENV ;;
             heavy) echo 'FILTER=FullyQualifiedName~BatchedDecodeTests|FullyQualifiedName~BatchedHostTests|FullyQualifiedName~BenchHarnessTests|FullyQualifiedName~SpeechTests|FullyQualifiedName~VoiceTests|FullyQualifiedName~WhistleStageTests|FullyQualifiedName~ZeroAllocationTests|FullyQualifiedName~VoiceStreamTests|FullyQualifiedName~ListenTests|FullyQualifiedName~AgentModelTests|FullyQualifiedName~SpeechSynthesisTests|FullyQualifiedName~EnglishG2PTests|FullyQualifiedName~Needle.Tests.MesmTests' >> $GITHUB_ENV ;;
           esac
@@ -507,6 +514,39 @@ jobs:
       - name: Run shard tests with poisoned arena scratch (NeedlePoisonArena)
         if: matrix.shard != 'unit' && (matrix.name == 'linux-x64' || matrix.name == 'linux-arm64')
         run: dotnet test tests/Needle.Tests -c Release -p:NeedlePoisonArena=true --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.ParallelizeTestCollections=false
+
+      - name: Run the counter-backed Chotu constructor regression
+        if: matrix.name == 'linux-x64' && matrix.shard == 'heavy'
+        env:
+          NEEDLE_REQUIRE_CHOTU_ALLOC_COUNTERS: "1"
+        run: |
+          for path in chotu/voices/bf_emma.bin misaki/gb_gold.json misaki/gb_silver.json; do
+            expected=$(awk -v path="$path" '$1 == "file" && $NF == path { print $2 }' tools/ref.lock)
+            test -n "$expected"
+            printf '%s  ref/%s\n' "$expected" "$path" | sha256sum -c -
+          done
+          counter_build="$(mktemp -d "$RUNNER_TEMP/chotu-counters.XXXXXX")"
+          test_output="tests/Needle.Tests/bin/Release/net10.0"
+          dotnet build src/Needle -c Release -f net10.0 --no-restore -p:NeedleAllocCounters=true -o "$counter_build"
+          cp "$test_output/Needle.Inference.dll" "$counter_build/original.dll"
+          cp "$test_output/Needle.Inference.pdb" "$counter_build/original.pdb"
+          trap 'cp "$counter_build/original.dll" "$test_output/Needle.Inference.dll"; cp "$counter_build/original.pdb" "$test_output/Needle.Inference.pdb"' EXIT
+          cp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
+          cp "$counter_build/Needle.Inference.pdb" "$test_output/Needle.Inference.pdb"
+          cmp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
+          dotnet test tests/Needle.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation|FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm|FullyQualifiedName~Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false | tee "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.InvalidVoicePrecedesMissingLexicon" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.InvalidTokenCapacityPrecedesInvalidVoiceAndMissingLexicon" "$counter_build/construction-tests.log"
+          for british in False True; do
+            for named in False True; do
+              grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.MissingLexiconRejectsStreamBeforeNativeAllocationAndKeepsModel(british: $british, namedVoice: $named)" "$counter_build/construction-tests.log"
+            done
+          done
+          grep -F "Test Run Successful." "$counter_build/construction-tests.log"
+          grep -E '^Total tests:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
+          grep -E '^[[:space:]]+Passed:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
 
   native-parity:
     name: AVX-VNNI native parity

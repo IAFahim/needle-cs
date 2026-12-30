@@ -99,7 +99,7 @@ public sealed class CallResult
             if (i > 0) b.Append(',');
             JsonValue.WriteString(b, Validation.Ungrounded[i]);
         }
-        b.Append("],\"negation\":").Append(Validation.Negated ? "true" : "false").Append(",\"repaired\":").Append(Validation.Repaired ? "true" : "false").Append('}');
+        b.Append("],\"negation\":").Append(Validation.Negated ? "true" : "false").Append(",\"repaired\":").Append(Validation.Repaired ? "true" : "false").Append(",\"invalid\":").Append(Validation.Invalid ? "true" : "false").Append('}');
         b.Append(",\"reasoning\":");
         JsonValue.WriteString(b, Reasoning);
         b.Append(",\"response\":");
