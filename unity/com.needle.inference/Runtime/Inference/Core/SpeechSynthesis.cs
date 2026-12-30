@@ -43,6 +43,41 @@ public static class SpeechSynthesis
     {
         if (backend == null) throw new ArgumentNullException(nameof(backend));
         if (sink == null) throw new ArgumentNullException(nameof(sink));
+        return StreamCore(backend, engineId, locale, voiceId, sampleRate, text,
+            new StreamConsumer(sink), out _, cancellation, validateFinitePcm);
+    }
+
+    interface IConsumer
+    {
+        void Consume(ReadOnlySpan<float> samples, int written, int end);
+    }
+
+    readonly struct StreamConsumer : IConsumer
+    {
+        readonly AudioSink sink;
+        internal StreamConsumer(AudioSink sink) => this.sink = sink;
+        public void Consume(ReadOnlySpan<float> samples, int written, int end) => sink(samples);
+    }
+
+    struct OwnedConsumer : IConsumer
+    {
+        internal float[] Pcm;
+
+        public void Consume(ReadOnlySpan<float> samples, int written, int end)
+        {
+            if (end > Pcm.Length)
+            {
+                int growth = Pcm.Length <= int.MaxValue / 2 ? Math.Max(1024, Pcm.Length * 2) : end;
+                Array.Resize(ref Pcm, Math.Max(end, growth));
+            }
+            samples.CopyTo(Pcm.AsSpan(written));
+        }
+    }
+
+    static int StreamCore<TConsumer>(ISpeechBackend backend, string engineId, string locale, string voiceId,
+        int sampleRate, string text, TConsumer consumer, out TConsumer result,
+        CancellationToken cancellation, bool validateFinitePcm) where TConsumer : struct, IConsumer
+    {
         if (string.IsNullOrWhiteSpace(engineId)) throw new ArgumentException("Expected engine identifier.", nameof(engineId));
         if (string.IsNullOrWhiteSpace(locale)) throw new ArgumentException("Expected locale identifier.", nameof(locale));
         if (string.IsNullOrWhiteSpace(voiceId)) throw new ArgumentException("Expected voice identifier.", nameof(voiceId));
@@ -57,7 +92,6 @@ public static class SpeechSynthesis
         int written = 0;
         int thread = Environment.CurrentManagedThreadId;
         bool active = true, inCallback = false;
-        AudioSink? consumer = sink;
         ExceptionDispatchInfo? firstFailure = null;
         try
         {
@@ -82,7 +116,7 @@ public static class SpeechSynthesis
                                     if (float.IsNaN(samples[i]) || float.IsInfinity(samples[i]))
                                         throw new InvalidOperationException("Speech backend emitted non-finite PCM.");
                             int next = checked(written + samples.Length);
-                            consumer!(samples);
+                            consumer.Consume(samples, written, next);
                             written = next;
                         }
                         finally { inCallback = false; }
@@ -104,12 +138,13 @@ public static class SpeechSynthesis
             cancellation.ThrowIfCancellationRequested();
             if (reported <= 0 || reported != written)
                 throw new InvalidOperationException("Speech backend reported an invalid sample count.");
+            result = consumer;
             return written;
         }
         finally
         {
             Volatile.Write(ref active, false);
-            consumer = null;
+            consumer = default;
             Interlocked.Exchange(ref firstFailure, null);
         }
     }
@@ -121,20 +156,10 @@ public static class SpeechSynthesis
     public static float[] Speak(ISpeechBackend backend, string engineId, string locale, string voiceId,
         int sampleRate, string text, CancellationToken cancellation = default, bool validateFinitePcm = false)
     {
-        float[] pcm = Array.Empty<float>();
-        int written = 0;
-        int count = Stream(backend, engineId, locale, voiceId, sampleRate, text, samples =>
-        {
-            int end = checked(written + samples.Length);
-            if (end > pcm.Length)
-            {
-                int growth = pcm.Length <= int.MaxValue / 2 ? Math.Max(1024, pcm.Length * 2) : end;
-                Array.Resize(ref pcm, Math.Max(end, growth));
-            }
-            samples.CopyTo(pcm.AsSpan(written));
-            written = end;
-        }, cancellation, validateFinitePcm);
-        if (pcm.Length != count) Array.Resize(ref pcm, count);
-        return pcm;
+        if (backend == null) throw new ArgumentNullException(nameof(backend));
+        int count = StreamCore(backend, engineId, locale, voiceId, sampleRate, text,
+            new OwnedConsumer { Pcm = Array.Empty<float>() }, out var result, cancellation, validateFinitePcm);
+        if (result.Pcm.Length != count) Array.Resize(ref result.Pcm, count);
+        return result.Pcm;
     }
 }
