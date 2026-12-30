@@ -96,6 +96,7 @@ internal sealed partial class TranscriberState
             for (var i = 0; i < Whistle.Languages.Count; i++)
                 if (ReferenceEquals(Whistle.Languages[i], span.Language) || Whistle.Languages[i] == span.Language) { LanguageIndex = i; break; }
         if (cancelled) (Kind, Why) = (TranscriptKind.Cancelled, TranscriptWhy.Cancelled);
+        else if (span.Utf8Length == 0 && span.Truncated) (Kind, Why) = (TranscriptKind.Failed, TranscriptWhy.Failed);
         else if (span.Utf8Length == 0) (Kind, Why) = (TranscriptKind.Silence, TranscriptWhy.Silence);
         else (Kind, Why) = (TranscriptKind.Speech, TranscriptWhy.None);
         HasResult = true;
