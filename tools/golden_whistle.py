@@ -26,11 +26,41 @@ SITES = frozenset(["stem", "route", "attn_in", "qkv", "attn_out", "pw1_in", "pw2
 FLOAT_ENCODER = frozenset(["stem", "route", "attn_in", "attn_out", "pw1_in", "pw2_in"])
 RELATIVE_FLOOR = 1e-8
 
+def wav_data_size(stream):
+    header = stream.read(12)
+    if len(header) != 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+        raise ValueError("invalid WAV header")
+    remaining = int.from_bytes(header[4:8], "little") - 4
+    while remaining >= 8:
+        chunk = stream.read(8)
+        if len(chunk) != 8:
+            break
+        size = int.from_bytes(chunk[4:8], "little")
+        span = 8 + size + (size & 1)
+        if span > remaining:
+            raise ValueError("WAV chunk exceeds declared RIFF length")
+        if chunk[:4] == b"data":
+            return size
+        stream.seek(size + (size & 1), 1)
+        remaining -= span
+    raise ValueError("missing WAV data chunk")
+
+
 def read_wav(path, limit=None):
-    with wave.open(str(path)) as w:
-        rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
-        raw = w.readframes(w.getnframes())
-    assert width == 2
+    with open(str(path), "rb") as stream:
+        declared = wav_data_size(stream)
+        stream.seek(0)
+        with wave.open(stream) as w:
+            rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            if width != 2:
+                raise ValueError("expected 16-bit PCM WAV")
+            frames = w.getnframes()
+            expected = frames * channels * width
+            if declared != expected:
+                raise ValueError("WAV data chunk contains a partial frame")
+            raw = w.readframes(frames)
+            if len(raw) != expected:
+                raise ValueError("WAV data chunk is truncated")
     pcm = np.frombuffer(raw, "<i2").reshape(-1, channels).mean(axis=1, dtype=np.float32) / np.float32(32768.0)
     if rate != SAMPLE_RATE:
         import soxr
