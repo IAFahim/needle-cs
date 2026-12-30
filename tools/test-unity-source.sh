@@ -46,6 +46,7 @@ portable_cases=(
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
     SpeechSynthesisTestsChotuCapacityBounds
+    SpeechSynthesisTestsMissingStreamLexicon
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents

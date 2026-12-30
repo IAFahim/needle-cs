@@ -217,14 +217,17 @@ public sealed class SpeakStream : IDisposable
         this.tts = tts;
         chunk = Math.Max(1, tts.ChunkSize);
         lookahead = Math.Max(0, tts.Lookahead);
-        stream = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        var maxTokens = chunk + lookahead;
+        if (maxTokens < 1) throw new ArgumentOutOfRangeException(nameof(maxTokens));
+        if (voice.Length != ChotuVoice.Dim) throw new ArgumentException($"a voice has {ChotuVoice.Dim} values, got {voice.Length}");
         g2p = tts.G2P(britishEnglish);
         buffer = new float[ChotuStream.MaxSamples(chunk)];
-        window = new int[chunk + lookahead];
+        window = new int[maxTokens];
         var probe = new List<int>(1);
         tts.Vocabulary.Encode(" ", probe);
         space = probe.Count == 1 ? probe[0] : -1;
         ids.Add(TextToSpeech.Bos);
+        stream = new ChotuStream(tts.Model, voice, maxTokens);
     }
 
     public long SamplesWritten { get; private set; }

@@ -520,6 +520,11 @@ jobs:
         env:
           NEEDLE_REQUIRE_CHOTU_ALLOC_COUNTERS: "1"
         run: |
+          for path in chotu/voices/bf_emma.bin misaki/gb_gold.json misaki/gb_silver.json; do
+            expected=$(awk -v path="$path" '$1 == "file" && $NF == path { print $2 }' tools/ref.lock)
+            test -n "$expected"
+            printf '%s  ref/%s\n' "$expected" "$path" | sha256sum -c -
+          done
           counter_build="$(mktemp -d "$RUNNER_TEMP/chotu-counters.XXXXXX")"
           test_output="tests/Needle.Tests/bin/Release/net10.0"
           dotnet build src/Needle -c Release -f net10.0 --no-restore -p:NeedleAllocCounters=true -o "$counter_build"
@@ -529,9 +534,19 @@ jobs:
           cp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
           cp "$counter_build/Needle.Inference.pdb" "$test_output/Needle.Inference.pdb"
           cmp "$counter_build/Needle.Inference.dll" "$test_output/Needle.Inference.dll"
-          dotnet test tests/Needle.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation|FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false | tee "$counter_build/construction-tests.log"
+          dotnet test tests/Needle.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation|FullyQualifiedName=Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm|FullyQualifiedName~Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true xUnit.ParallelizeTestCollections=false | tee "$counter_build/construction-tests.log"
           grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation" "$counter_build/construction-tests.log"
           grep -F "Passed Needle.Tests.SpeechSynthesisTests.ChotuStreamConstructorValidVoiceStillProducesResettablePcm" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.InvalidVoicePrecedesMissingLexicon" "$counter_build/construction-tests.log"
+          grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.InvalidTokenCapacityPrecedesInvalidVoiceAndMissingLexicon" "$counter_build/construction-tests.log"
+          for british in False True; do
+            for named in False True; do
+              grep -F "Passed Needle.Tests.SpeechSynthesisTestsMissingStreamLexicon.MissingLexiconRejectsStreamBeforeNativeAllocationAndKeepsModel(british: $british, namedVoice: $named)" "$counter_build/construction-tests.log"
+            done
+          done
+          grep -F "Test Run Successful." "$counter_build/construction-tests.log"
+          grep -E '^Total tests:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
+          grep -E '^[[:space:]]+Passed:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
 
   native-parity:
     name: AVX-VNNI native parity
