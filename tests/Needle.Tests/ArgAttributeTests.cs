@@ -213,6 +213,54 @@ public sealed unsafe class ArgAttributeTests
         Assert.Equal("move_to_said.x move_to_said.y", ungrounded);
     }
 
+    [Theory]
+    [InlineData("move to x -3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x minus three and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x negative 3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x 12.5 and y -0.5", "{\"x\":12.5,\"y\":-0.5}", "")]
+    [InlineData("move to x -3 and y -0.5", "{\"x\":-3,\"y\":-0.5}", "")]
+    [InlineData("move to x 3 and y 12.5", "{\"x\":3,\"y\":12.5}", "")]
+    [InlineData("move to x zero and y 12.5", "{\"x\":0,\"y\":12.5}", "")]
+    [InlineData("move to x 3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("go to the tower", "{\"x\":-3,\"y\":12.5}", "move_to_said.x move_to_said.y")]
+    [InlineData("move to x -3 and y 12.5", "{\"x\":3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("move to x minus three and y 12.5", "{\"x\":3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("move to x minus twenty five and y 12.5", "{\"x\":-25,\"y\":12.5}", "")]
+    [InlineData("move to x minus twenty five and y 12.5", "{\"x\":25,\"y\":12.5}", "move_to_said.x")]
+    public void ExplicitSignedMapCoordinatesRemainGrounded(string query, string arguments, string expectedUngrounded)
+    {
+        var generated = Call("move_to_said", arguments);
+        var (json, outcome, ungrounded) = new JsonRig().Run(query, generated);
+        Assert.Equal(generated, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Invalid));
+        Assert.Equal(expectedUngrounded, ungrounded);
+        Assert.Equal(expectedUngrounded.Length != 0, outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
+
+    [Theory]
+    [InlineData("2026-12-25", 12)]
+    [InlineData("555-123-4567", 123)]
+    [InlineData("tile-3", 3)]
+    public void OrdinaryIdentifierHyphensDoNotBecomeNegativeNumericSigns(string source, double magnitude)
+    {
+        var text = new RepairText(128);
+        text.Load(Encoding.UTF8.GetBytes(source));
+        Assert.True(text.HasSignedNumber(magnitude));
+        Assert.False(text.HasSignedNumber(-magnitude));
+    }
+
+    [Fact]
+    public void AnAppendedTurnKeepsSignedNumberSeparateFromPreamble()
+    {
+        var text = new RepairText(128);
+        text.Load("system example 3"u8);
+        text.Append("move to x -3"u8);
+        Assert.True(text.HasSignedNumber(3));
+        Assert.True(text.HasSignedNumber(-3));
+        Assert.False(text.HasTurnNumber(3));
+        Assert.True(text.HasTurnNumber(-3));
+    }
+
     [Fact]
     public void InferredCoordinatesStillObeyTheirRange()
     {
