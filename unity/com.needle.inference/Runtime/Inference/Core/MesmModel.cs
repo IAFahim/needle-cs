@@ -208,6 +208,7 @@ public sealed unsafe class MesmModel : IDisposable
         int totalCodes = 0;
         int totalScales = 0;
         int totalF16 = 0;
+        var map = new Dictionary<string, RawTensor>(nT, StringComparer.Ordinal);
 
         for (int i = 0; i < nT; i++)
         {
@@ -249,6 +250,8 @@ public sealed unsafe class MesmModel : IDisposable
             {
                 throw new InvalidDataException($"Unsupported PDN5 dtype {dtId} for tensor {names[i]}.");
             }
+            if (!map.TryAdd(names[i], default))
+                throw new InvalidDataException($"Duplicate PDN5 tensor {names[i]}.");
         }
 
         int codesBase = off;
@@ -260,7 +263,6 @@ public sealed unsafe class MesmModel : IDisposable
         var scalesRaw = split ? UnsplitU16(bytes, scalesOff, totalScales) : ReadU16Array(bytes, scalesOff, totalScales);
         var f16Raw = split ? UnsplitU16(bytes, f16Off, totalF16) : ReadU16Array(bytes, f16Off, totalF16);
 
-        var map = new Dictionary<string, RawTensor>(nT, StringComparer.Ordinal);
         int cp = 0;
         int sp = 0;
         int fp = 0;
