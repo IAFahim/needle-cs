@@ -99,6 +99,7 @@ public static unsafe class NeedleTelemetry
         Interlocked.Add(ref stats->DecodeTokens, Math.Max(0, reply.DecodeTokens));
         Interlocked.Add(ref stats->ElapsedTicks, Math.Max(0, reply.ElapsedTicks));
         var confidence = reply.Confidence;
+        if (float.IsNaN(confidence) || float.IsInfinity(confidence)) return;
         stats->ConfidenceSum += confidence;
         Interlocked.Increment(ref stats->ConfidenceSamples);
         if (confidence < stats->ConfidenceMin) stats->ConfidenceMin = confidence;

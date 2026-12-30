@@ -113,6 +113,87 @@ public sealed unsafe class TelemetryTests
         }
     }
 
+    [Theory]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.NaN)]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.PositiveInfinity)]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.NegativeInfinity)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.NaN)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.PositiveInfinity)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.NegativeInfinity)]
+    public void UnavailableConfidenceDoesNotCreateASample(ReplyStatus status, FailureReason failure, float confidence)
+    {
+        var stats = NeedleTelemetry.Allocate();
+        try
+        {
+            var reply = SyntheticReply(status, 3, 2, 4, confidence) with { Failure = failure, CallCount = 0, Utf8Length = 0 };
+            NeedleTelemetry.NoteSubmit(stats);
+            NeedleTelemetry.NoteClaim(stats);
+            NeedleTelemetry.NoteReply(stats, reply);
+
+            Assert.Equal(1L, stats->Submitted);
+            Assert.Equal(1L, stats->Claimed);
+            Assert.Equal(0L, stats->QueueDepth);
+            Assert.Equal(0L, stats->Completed);
+            Assert.Equal(status == ReplyStatus.Failed ? 1L : 0L, stats->Failed);
+            Assert.Equal(status == ReplyStatus.Cancelled ? 1L : 0L, stats->Cancelled);
+            Assert.Equal(18L, stats->PromptTokens);
+            Assert.Equal(3L, stats->DecodeTokens);
+            Assert.Equal(reply.ElapsedTicks, stats->ElapsedTicks);
+            long prefill = 0, decode = 0;
+            for (var i = 0; i < NeedleStats.BucketCount; i++)
+            {
+                prefill += stats->PrefillBuckets[i];
+                decode += stats->DecodeBuckets[i];
+            }
+            Assert.Equal(1L, prefill);
+            Assert.Equal(1L, decode);
+            Assert.Equal(0.0, NeedleTelemetry.MeanConfidence(stats));
+            Assert.Equal(0L, stats->ConfidenceSamples);
+            Assert.Equal(0.0, stats->ConfidenceSum);
+            Assert.Equal(float.MaxValue, stats->ConfidenceMin);
+            Assert.Equal(float.MinValue, stats->ConfidenceMax);
+        }
+        finally
+        {
+            NeedleTelemetry.Free(stats);
+        }
+    }
+
+    [Theory]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.NaN)]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.PositiveInfinity)]
+    [InlineData(ReplyStatus.Failed, FailureReason.FrameBudgetExceeded, float.NegativeInfinity)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.NaN)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.PositiveInfinity)]
+    [InlineData(ReplyStatus.Cancelled, FailureReason.None, float.NegativeInfinity)]
+    public void UnavailableConfidenceDoesNotPoisonLaterFiniteSamples(ReplyStatus status, FailureReason failure, float confidence)
+    {
+        var stats = NeedleTelemetry.Allocate();
+        try
+        {
+            NeedleTelemetry.NoteReply(stats, SyntheticReply(ReplyStatus.Called, 2, 1, 2, 0.25f));
+            Assert.Equal(0.25, NeedleTelemetry.MeanConfidence(stats));
+            var unavailable = SyntheticReply(status, 3, 2, 4, confidence) with { Failure = failure, CallCount = 0, Utf8Length = 0 };
+            NeedleTelemetry.NoteReply(stats, unavailable);
+            NeedleTelemetry.NoteReply(stats, SyntheticReply(ReplyStatus.Refused, 4, 3, 6, 0.75f));
+
+            Assert.Equal(2L, stats->Completed);
+            Assert.Equal(status == ReplyStatus.Failed ? 1L : 0L, stats->Failed);
+            Assert.Equal(status == ReplyStatus.Cancelled ? 1L : 0L, stats->Cancelled);
+            Assert.Equal(54L, stats->PromptTokens);
+            Assert.Equal(9L, stats->DecodeTokens);
+            Assert.Equal(0.5, NeedleTelemetry.MeanConfidence(stats));
+            Assert.Equal(2L, stats->ConfidenceSamples);
+            Assert.Equal(1.0, stats->ConfidenceSum);
+            Assert.Equal(0.25f, stats->ConfidenceMin);
+            Assert.Equal(0.75f, stats->ConfidenceMax);
+        }
+        finally
+        {
+            NeedleTelemetry.Free(stats);
+        }
+    }
+
     [Fact]
     public void QuantilesScanFixedBuckets()
     {
