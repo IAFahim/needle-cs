@@ -213,7 +213,8 @@ public sealed unsafe class ChotuStream : IDisposable
 
     int Run(int* ids, int n, int commit, float* output, int capacity)
     {
-        Encoder(ids, n, commit);
+        bool capacityGuaranteed = (long)commit * 90 * Hop <= capacity;
+        Encoder(ids, n, commit, capacityGuaranteed);
         var total = 0;
         for (var t = 0; t < n; t++)
         {
@@ -223,6 +224,7 @@ public sealed unsafe class ChotuStream : IDisposable
         var committed = ends[commit - 1];
         var needFrames = Math.Min(total, committed + 1 + DecLook * Loops);
         if (committed * Hop > capacity) throw new ArgumentException($"audio buffer holds {capacity} samples, this step makes {committed * Hop}");
+        if (!capacityGuaranteed) Encoder(ids, n, commit, true);
         if (needFrames > maxFrames) AllocateWork(Math.Max(needFrames, maxFrames * 2), n);
         Decoder(n, total, committed, needFrames);
         Vocoder(committed, Math.Min(total, committed + 1) > committed, output);
@@ -287,7 +289,7 @@ public sealed unsafe class ChotuStream : IDisposable
         }
     }
 
-    void Encoder(int* ids, int n, int commit)
+    void Encoder(int* ids, int n, int commit, bool commitCache)
     {
         for (var t = 0; t < n; t++)
         {
@@ -313,7 +315,7 @@ public sealed unsafe class ChotuStream : IDisposable
             SpeechKernels.Gemm(h, EncDim, n, EncDim, b.Up, b.UpB, ffn, 2 * EncHidden, 2 * EncHidden, false);
             for (var t = 0; t < n; t++) SpeechKernels.SwiGlu(ffn + t * 2 * EncHidden, EncHidden, ffn + t * 2 * EncHidden);
             SpeechKernels.Gemm(ffn, 2 * EncHidden, n, EncHidden, b.Down, b.DownB, x, EncDim, EncDim, true);
-            Commit(qkv, commit, EncHeads, EncHead, EncWindow, ck, cv);
+            if (commitCache) Commit(qkv, commit, EncHeads, EncHead, EncWindow, ck, cv);
         }
         SpeechKernels.Gemm(x, EncDim, n, EncDim, m.Dur0, m.Dur0B, h, EncDim, 32, false);
         for (var t = 0; t < n; t++)
