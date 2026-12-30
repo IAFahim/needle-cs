@@ -61,6 +61,7 @@ public static unsafe class Utf8
 {
     public static Span<byte> AsSpan(ref QueryUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.QueryCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
@@ -70,6 +71,7 @@ public static unsafe class Utf8
 
     public static Span<byte> AsSpan(ref CallsUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.CallsCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
@@ -79,6 +81,7 @@ public static unsafe class Utf8
 
     public static Span<byte> AsSpan(ref TextUtf8 payload, int length)
     {
+        if ((uint)length > ChannelLimits.TextCapacity) throw new ArgumentOutOfRangeException(nameof(length));
 #if NET10_0_OR_GREATER
         return MemoryMarshal.CreateSpan(ref payload[0], length);
 #else
@@ -300,6 +303,8 @@ public readonly unsafe struct NeedleChannel
             throw new InvalidDataException("Corrupt Needle channel header.");
         var requests = (RingOps.Header*)(block + RequestHeaderOffset);
         var replies = (RingOps.Header*)(block + ReplyHeaderOffset((int)requestCells));
+        if (Volatile.Read(ref requests->Mask) != requestCells - 1 || Volatile.Read(ref replies->Mask) != replyCells - 1)
+            throw new InvalidDataException("Corrupt Needle channel ring mask.");
         var cancelSlots = (long*)(block + CancelOffset((int)requestCells, (int)replyCells));
         return new NeedleChannel(block, (long*)(block + SleepingOffset), requests, replies, cancelSlots, (int)cancelCells - 1);
     }
