@@ -40,7 +40,7 @@ public sealed class ToolSet
         Tools = list;
         NameAliases = names;
         propertyAliases = properties;
-        Aliases = new AliasTable(names, properties);
+        Aliases = new AliasTable(names, properties, list);
     }
 
     ToolSet(List<JsonValue> tools, IReadOnlyDictionary<string, string> names, Dictionary<string, Dictionary<string, string>> properties, AliasTable aliases)
