@@ -17,7 +17,7 @@ public sealed unsafe class ChotuStream : IDisposable
     const float Omega = 0.0002617993741296232f;
 
     readonly ChotuModel m;
-    readonly RealFft fft = new(Fft);
+    readonly RealFft fft;
     readonly int maxTokens;
     Arena state;
     Arena work;
@@ -41,25 +41,35 @@ public sealed unsafe class ChotuStream : IDisposable
     public ChotuStream(ChotuModel model, ReadOnlySpan<float> voice, int maxTokens = 64, int initialFrames = 256)
     {
         if (maxTokens < 1) throw new ArgumentOutOfRangeException(nameof(maxTokens));
+        if (voice.Length != VoiceDim) throw new ArgumentException($"a voice has {VoiceDim} values, got {voice.Length}");
+        fft = new(Fft);
         m = model;
         this.maxTokens = maxTokens;
-        state = new Arena(1 << 20);
-        voiceStyle = state.Take<float>(VoiceDim);
-        speaker = voiceStyle + EncDim;
-        decInBias = state.Take<float>(DecDim);
-        decNorm1W = state.Take<float>(Loops * DecDim);
-        decNorm1B = state.Take<float>(Loops * DecDim);
-        vocNormW = state.Take<float>(VocBlocks * VocDim);
-        vocNormB = state.Take<float>(VocBlocks * VocDim);
-        encK = state.Take<float>(Loops * EncHeads * EncWindow * EncHead);
-        encV = state.Take<float>(Loops * EncHeads * EncWindow * EncHead);
-        decK = state.Take<float>(Loops * DecHeads * DecWindow * DecHead);
-        decV = state.Take<float>(Loops * DecHeads * DecWindow * DecHead);
-        stemBuf = state.Take<float>(StemHistory * OutDim);
-        convHist = state.Take<float>(ConvHistory * VocDim);
-        olaTail = state.Take<float>(Tail);
-        AllocateWork(Math.Max(initialFrames, 32));
-        SetVoice(voice);
+        try
+        {
+            state = new Arena(1 << 20);
+            voiceStyle = state.Take<float>(VoiceDim);
+            speaker = voiceStyle + EncDim;
+            decInBias = state.Take<float>(DecDim);
+            decNorm1W = state.Take<float>(Loops * DecDim);
+            decNorm1B = state.Take<float>(Loops * DecDim);
+            vocNormW = state.Take<float>(VocBlocks * VocDim);
+            vocNormB = state.Take<float>(VocBlocks * VocDim);
+            encK = state.Take<float>(Loops * EncHeads * EncWindow * EncHead);
+            encV = state.Take<float>(Loops * EncHeads * EncWindow * EncHead);
+            decK = state.Take<float>(Loops * DecHeads * DecWindow * DecHead);
+            decV = state.Take<float>(Loops * DecHeads * DecWindow * DecHead);
+            stemBuf = state.Take<float>(StemHistory * OutDim);
+            convHist = state.Take<float>(ConvHistory * VocDim);
+            olaTail = state.Take<float>(Tail);
+            AllocateWork(Math.Max(initialFrames, 32));
+            SetVoice(voice);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     void AllocateWork(int frameCapacity, int keepTokens = 0)
@@ -189,7 +199,7 @@ public sealed unsafe class ChotuStream : IDisposable
         phase = 0;
     }
 
-    public static int MaxSamples(int commit) => commit * 90 * Hop;
+    public static int MaxSamples(int commit) => checked(commit * 90 * Hop);
 
     public int Step(ReadOnlySpan<int> phonemes, int commit, Span<float> audio)
     {
