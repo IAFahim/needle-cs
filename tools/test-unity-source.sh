@@ -48,6 +48,7 @@ portable_cases=(
     RealFftSizeKernelTests
     MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
+    VoiceResultJsonTests
     SpeechSynthesisTestsChotuCapacityBounds
     SpeechSynthesisTestsStreamingTextBoundary
     SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
