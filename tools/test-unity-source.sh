@@ -58,6 +58,7 @@ portable_cases=(
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
     TurnStreamTests.PostedTurnsReportProgressAndMatchAsking
     TurnStreamTests.EventViewsGoStaleWithTheNextTurn
+    MesmTestsAttentionGeometry
 )
 filter=""
 for name in "${portable_cases[@]}"; do
