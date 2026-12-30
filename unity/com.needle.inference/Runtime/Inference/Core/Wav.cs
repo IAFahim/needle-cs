@@ -47,9 +47,12 @@ public static class Wav
         if (data.Length < 12 || !data[..4].SequenceEqual("RIFF"u8) || !data.Slice(8, 4).SequenceEqual("WAVE"u8)) throw new InvalidDataException("not a WAV file");
         int tag = 0, channels = 1, rate = SampleRate, width = 2;
         ReadOnlySpan<byte> samples = default;
+        bool hasData = false;
+        uint declaredDataLength = 0;
         for (var at = 12; at + 8 <= data.Length;)
         {
-            var size = (int)Math.Min(BitConverter.ToUInt32(data.Slice(at + 4, 4)), (uint)(data.Length - at - 8));
+            var declaredSize = BitConverter.ToUInt32(data.Slice(at + 4, 4));
+            var size = (int)Math.Min(declaredSize, (uint)(data.Length - at - 8));
             var body = data.Slice(at + 8, size);
             if (data.Slice(at, 4).SequenceEqual("fmt "u8))
             {
@@ -65,12 +68,23 @@ public static class Wav
                     tag = BitConverter.ToUInt16(body.Slice(24, 2));
                 }
             }
-            else if (data.Slice(at, 4).SequenceEqual("data"u8)) samples = body;
+            else if (data.Slice(at, 4).SequenceEqual("data"u8))
+            {
+                samples = body;
+                hasData = true;
+                declaredDataLength = declaredSize;
+            }
             at += 8 + size + (size & 1);
         }
-        if (samples.IsEmpty) throw new InvalidDataException("WAV has no data chunk");
+        if (!hasData || (samples.IsEmpty && declaredDataLength != 0)) throw new InvalidDataException("WAV has no data chunk");
         if (width < 1 || width > 8) throw new InvalidDataException($"unsupported WAV sample width {width} bytes");
         if (rate < 1000 || rate > 768000) throw new InvalidDataException($"unsupported WAV sample rate {rate}");
+        if (samples.IsEmpty)
+        {
+            if ((tag, width) is (1, 1) or (1, 2) or (1, 3) or (1, 4) or (3, 4) or (3, 8))
+                return Array.Empty<float>();
+            throw new InvalidDataException($"unsupported WAV format {tag}/{width}");
+        }
         var frames = samples.Length / (width * channels);
         var mono = new float[frames];
         for (var f = 0; f < frames; f++)

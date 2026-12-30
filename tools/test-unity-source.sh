@@ -41,12 +41,17 @@ portable_cases=(
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed
     SessionTests
+    ArgAttributeTests.ManagedCallJson
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
+    WavTestsEmptyInput
     RealFftSizeKernelTests
+    MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
     SpeechSynthesisTestsChotuCapacityBounds
     SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
+    SpeechSynthesisTestsUnknownWordPolicy
+    SpeechSynthesisTestsMissingStreamLexicon
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents

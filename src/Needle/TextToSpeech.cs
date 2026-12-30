@@ -146,17 +146,18 @@ public sealed class TextToSpeech : IDisposable
 
     public EnglishG2P G2P(bool britishEnglish)
     {
-        if (britishEnglish) return british ??= Lexicon("gb", true);
-        return american ??= Lexicon("us", false);
+        var unknown = UnknownWords;
+        if (britishEnglish) return british = (british ?? Lexicon("gb", true, unknown)).WithUnknownWords(unknown);
+        return american = (american ?? Lexicon("us", false, unknown)).WithUnknownWords(unknown);
     }
 
-    EnglishG2P Lexicon(string prefix, bool gb)
+    EnglishG2P Lexicon(string prefix, bool gb, UnknownWords unknown)
     {
         var gold = Path.Combine(lexiconDirectory, prefix + "_gold.json");
         var silver = Path.Combine(lexiconDirectory, prefix + "_silver.json");
         if (!File.Exists(gold) || !File.Exists(silver))
             throw new FileNotFoundException($"missing the misaki lexicon {prefix}_gold.json and {prefix}_silver.json in {lexiconDirectory} (tools/fetch.sh puts them in ref/misaki)", gold);
-        return new EnglishG2P(gold, silver, gb, UnknownWords);
+        return new EnglishG2P(gold, silver, gb, unknown);
     }
 
     public float[] Voice(string spec, out bool britishEnglish) => ChotuVoice.Parse(spec, voicesDirectory, out britishEnglish);
@@ -234,14 +235,17 @@ public sealed class SpeakStream : IDisposable
         this.tts = tts;
         chunk = Math.Max(1, tts.ChunkSize);
         lookahead = Math.Max(0, tts.Lookahead);
-        stream = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        var maxTokens = chunk + lookahead;
+        if (maxTokens < 1) throw new ArgumentOutOfRangeException(nameof(maxTokens));
+        if (voice.Length != ChotuVoice.Dim) throw new ArgumentException($"a voice has {ChotuVoice.Dim} values, got {voice.Length}");
         g2p = tts.G2P(britishEnglish);
         buffer = new float[ChotuStream.MaxSamples(chunk)];
-        window = new int[chunk + lookahead];
+        window = new int[maxTokens];
         var probe = new List<int>(1);
         tts.Vocabulary.Encode(" ", probe);
         space = probe.Count == 1 ? probe[0] : -1;
         ids.Add(TextToSpeech.Bos);
+        stream = new ChotuStream(tts.Model, voice, maxTokens);
     }
 
     public long SamplesWritten { get; private set; }
