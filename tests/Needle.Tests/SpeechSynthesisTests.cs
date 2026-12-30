@@ -237,6 +237,74 @@ public sealed class SpeechSynthesisTests
         for (var i = 0; i < voice.Length; i++) Assert.Equal(c.Voice[i], voice[i], 6);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void FinitePositiveVoiceWeightsPreserveTheNormalizedBlend(bool britishMajority, bool totalOverflows)
+    {
+        var large = totalOverflows ? 2.5e38f : 2e38f;
+        var small = totalOverflows ? 1.25e38f : 1e38f;
+        Assert.True(float.IsFinite(large) && float.IsFinite(small));
+        Assert.Equal(large, 2f * small);
+        Assert.Equal(totalOverflows, float.IsPositiveInfinity(large + small));
+        Assert.True(float.IsPositiveInfinity(large * 2f));
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var directory = Path.Combine(Path.GetTempPath(), "needle-chotu-voice-" + suffix);
+        var britishName = "bblend" + suffix;
+        var americanName = "ablend" + suffix;
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var british = new float[ChotuVoice.Dim];
+            var american = new float[ChotuVoice.Dim];
+            var britValues = new[] { 0.25f, -0.5f, 1f, 2f };
+            var amerValues = new[] { 0.125f, 0.25f, -0.5f, 1f };
+            for (var i = 0; i < british.Length; i++)
+            {
+                british[i] = britValues[i % britValues.Length];
+                american[i] = amerValues[i % amerValues.Length];
+            }
+
+            void Save(string name, float[] samples)
+            {
+                var bytes = new byte[samples.Length * sizeof(float)];
+                Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+                File.WriteAllBytes(Path.Combine(directory, name + ".bin"), bytes);
+            }
+
+            Save(britishName, british);
+            Save(americanName, american);
+            Assert.Equal(british, ChotuVoice.Load(Path.Combine(directory, britishName + ".bin")));
+            Assert.Equal(american, ChotuVoice.Load(Path.Combine(directory, americanName + ".bin")));
+
+            var normal = britishMajority ? $"{britishName}:2,{americanName}:1" : $"{britishName}:1,{americanName}:2";
+            var largeSpec = totalOverflows ? "2.5e38" : "2e38";
+            var smallSpec = totalOverflows ? "1.25e38" : "1e38";
+            var extreme = britishMajority ? $"{britishName}:{largeSpec},{americanName}:{smallSpec}" : $"{britishName}:{smallSpec},{americanName}:{largeSpec}";
+            var expected = ChotuVoice.Parse(normal, directory, out var expectedBritish);
+            Assert.Equal(britishMajority, expectedBritish);
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var mean = britishMajority ? (2f * british[i] + american[i]) / 3f : (british[i] + 2f * american[i]) / 3f;
+                Assert.Equal(mean, expected[i]);
+            }
+
+            var actual = ChotuVoice.Parse(extreme, directory, out var actualBritish);
+            var equal = actual.Length == expected.Length;
+            for (var i = 0; equal && i < expected.Length; i++)
+                equal = float.IsFinite(actual[i]) && Math.Abs(actual[i] - expected[i]) <= 1e-6f;
+            Assert.True(equal && expectedBritish == actualBritish,
+                $"Finite scaled weights changed the blend: lane0 {expected[0]} -> {actual[0]}, lane3 {expected[3]} -> {actual[3]}, British {expectedBritish} -> {actualBritish}.");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void BritishVoicesSelectBritishEnglish()
     {

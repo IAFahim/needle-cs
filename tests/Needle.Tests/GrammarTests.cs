@@ -200,6 +200,72 @@ public sealed unsafe class SchemaLimitsGrammarTests
         Reject(p32 + ",\"oneOf\":" + Branches(17) + "}", "16");
     }
 
+    [Theory]
+    [InlineData(1, 1, "\\ud83d\\ude00", 1)]
+    [InlineData(1, 1, "\U0001F600", 1)]
+    [InlineData(1, 1, "\\u00e9", 1)]
+    [InlineData(1, 1, "x", 1)]
+    [InlineData(2, 2, "a\\ud83d\\ude00", 2)]
+    [InlineData(2, 2, "a\U0001F600", 2)]
+    [InlineData(2, 2, "\\ud83d\\ude00a", 2)]
+    [InlineData(2, 2, "\\ud83d\\ude00\\ud83d\\ude00", 2)]
+    [InlineData(2, 2, "\U0001F600\U0001F600", 2)]
+    [InlineData(1, 1, "\\ud83d\\ude00a", 2)]
+    [InlineData(1, 1, "\U0001F600a", 2)]
+    [InlineData(1, 1, "a\\u00e9", 2)]
+    [InlineData(1, 1, "a\\n", 2)]
+    [InlineData(1, 1, "", 0)]
+    [InlineData(2, 2, "\\ud83d\\ude00", 1)]
+    public void StringLengthCountsDecodedUnicodeScalars(int min, int max, string jsonStringBody, int expectedScalars)
+    {
+        var arguments = "{\"p0\":\"" + jsonStringBody + "\"}";
+        using var parsed = System.Text.Json.JsonDocument.Parse(arguments);
+        var value = parsed.RootElement.GetProperty("p0").GetString()!;
+        var scalars = 0;
+        foreach (var rune in value.EnumerateRunes()) scalars++;
+        Assert.Equal(expectedScalars, scalars);
+        var schema = Value("{\"type\":\"string\",\"minLength\":" + min + ",\"maxLength\":" + max + "}");
+        Assert.Equal(min <= scalars && scalars <= max, Accepts(schema, arguments));
+    }
+
+    [Theory]
+    [InlineData(1, "", true)]
+    [InlineData(1, "\\", true)]
+    [InlineData(1, "a", false)]
+    [InlineData(1, "\\u", true)]
+    [InlineData(1, "\\n", false)]
+    [InlineData(1, "\\\"", false)]
+    [InlineData(1, "\\uD", true)]
+    [InlineData(1, "\\ud", true)]
+    [InlineData(1, "\\u0", false)]
+    [InlineData(1, "\\ue", false)]
+    [InlineData(1, "\\uDc", true)]
+    [InlineData(1, "\\uDF", true)]
+    [InlineData(1, "\\udb", false)]
+    [InlineData(1, "\\ud0", false)]
+    [InlineData(1, "\\udc0", true)]
+    [InlineData(1, "\\uDc00", true)]
+    [InlineData(2, "\\n", true)]
+    [InlineData(2, "\\u0041", true)]
+    [InlineData(1, "\"", true)]
+    public void AtLengthLimitPendingSurrogateOnlyAllowsFeasibleEscapePrefixes(int max, string suffix, bool expected)
+    {
+        var schema = Value("{\"type\":\"string\",\"maxLength\":" + max + "}");
+        var tools = new ToolSet(Tool(schema));
+        using var grammar = new Grammar(tools.Tools);
+        var state = Grammar.Start(grammar.Program);
+        foreach (var b in Encoding.UTF8.GetBytes("[{\"name\":\"pick\",\"arguments\":{\"p0\":\"\\ud83d"))
+            Assert.True(Grammar.Advance(grammar.Program, &state, b));
+        var accepted = true;
+        foreach (var b in Encoding.UTF8.GetBytes(suffix))
+        {
+            if (Grammar.Advance(grammar.Program, &state, b)) continue;
+            accepted = false;
+            break;
+        }
+        Assert.Equal(expected, accepted);
+    }
+
     [Fact]
     public void UnconstrainedObjectsKeepExistingBehavior()
     {

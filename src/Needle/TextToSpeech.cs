@@ -39,8 +39,12 @@ public static class ChotuVoice
         var parts = spec.Split(new[] { ',', '+' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) throw new ArgumentException("empty voice");
         var voice = new float[Dim];
+        Span<double> wideVoice = stackalloc double[Dim];
+        wideVoice.Clear();
         var total = 0f;
         var britishWeight = 0f;
+        var wideTotal = 0d;
+        var wideBritishWeight = 0d;
         foreach (var part in parts)
         {
             var colon = part.IndexOf(':');
@@ -51,12 +55,28 @@ public static class ChotuVoice
             if (!File.Exists(path)) throw new FileNotFoundException($"voice {name} not found; built-in voices are {string.Join(", ", BuiltIn)}", path);
             var v = Load(path);
             for (var i = 0; i < Dim; i++) voice[i] += weight * v[i];
+            for (var i = 0; i < Dim; i++) wideVoice[i] += (double)weight * v[i];
             total += weight;
-            if (IsBritish(Path.GetFileNameWithoutExtension(name))) britishWeight += weight;
+            wideTotal += weight;
+            if (IsBritish(Path.GetFileNameWithoutExtension(name)))
+            {
+                britishWeight += weight;
+                wideBritishWeight += weight;
+            }
         }
         if (total <= 0) throw new ArgumentException("voice weights sum to zero");
-        for (var i = 0; i < Dim; i++) voice[i] /= total;
+        var needsWide = !float.IsFinite(total);
+        for (var i = 0; i < Dim; i++)
+        {
+            voice[i] /= total;
+            needsWide |= !float.IsFinite(voice[i]);
+        }
         british = britishWeight * 2 > total;
+        if (!needsWide || !double.IsFinite(wideTotal) || wideTotal <= 0) return voice;
+        for (var i = 0; i < Dim; i++)
+            if (!double.IsFinite(wideVoice[i])) return voice;
+        for (var i = 0; i < Dim; i++) voice[i] = (float)(wideVoice[i] / wideTotal);
+        british = wideBritishWeight * 2 > wideTotal;
         return voice;
     }
 }
@@ -126,17 +146,18 @@ public sealed class TextToSpeech : IDisposable
 
     public EnglishG2P G2P(bool britishEnglish)
     {
-        if (britishEnglish) return british ??= Lexicon("gb", true);
-        return american ??= Lexicon("us", false);
+        var unknown = UnknownWords;
+        if (britishEnglish) return british = (british ?? Lexicon("gb", true, unknown)).WithUnknownWords(unknown);
+        return american = (american ?? Lexicon("us", false, unknown)).WithUnknownWords(unknown);
     }
 
-    EnglishG2P Lexicon(string prefix, bool gb)
+    EnglishG2P Lexicon(string prefix, bool gb, UnknownWords unknown)
     {
         var gold = Path.Combine(lexiconDirectory, prefix + "_gold.json");
         var silver = Path.Combine(lexiconDirectory, prefix + "_silver.json");
         if (!File.Exists(gold) || !File.Exists(silver))
             throw new FileNotFoundException($"missing the misaki lexicon {prefix}_gold.json and {prefix}_silver.json in {lexiconDirectory} (tools/fetch.sh puts them in ref/misaki)", gold);
-        return new EnglishG2P(gold, silver, gb, UnknownWords);
+        return new EnglishG2P(gold, silver, gb, unknown);
     }
 
     public float[] Voice(string spec, out bool britishEnglish) => ChotuVoice.Parse(spec, voicesDirectory, out britishEnglish);
@@ -215,14 +236,17 @@ public sealed class SpeakStream : IDisposable
         this.tts = tts;
         chunk = Math.Max(1, tts.ChunkSize);
         lookahead = Math.Max(0, tts.Lookahead);
-        stream = new ChotuStream(tts.Model, voice, chunk + lookahead);
+        var maxTokens = chunk + lookahead;
+        if (maxTokens < 1) throw new ArgumentOutOfRangeException(nameof(maxTokens));
+        if (voice.Length != ChotuVoice.Dim) throw new ArgumentException($"a voice has {ChotuVoice.Dim} values, got {voice.Length}");
         g2p = tts.G2P(britishEnglish);
         buffer = new float[ChotuStream.MaxSamples(chunk)];
-        window = new int[chunk + lookahead];
+        window = new int[maxTokens];
         var probe = new List<int>(1);
         tts.Vocabulary.Encode(" ", probe);
         space = probe.Count == 1 ? probe[0] : -1;
         ids.Add(TextToSpeech.Bos);
+        stream = new ChotuStream(tts.Model, voice, maxTokens);
     }
 
     public long SamplesWritten { get; private set; }

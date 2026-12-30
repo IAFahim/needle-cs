@@ -27,6 +27,29 @@ public sealed class ChannelTests : IDisposable
         public void Dispose() => Channel.Free();
     }
 
+    [Theory]
+    [InlineData(0, ChannelLimits.QueryCapacity)]
+    [InlineData(1, ChannelLimits.CallsCapacity)]
+    [InlineData(2, ChannelLimits.TextCapacity)]
+    public void Utf8SpanCannotExceedItsFixedPayload(int kind, int capacity)
+    {
+        int Length(int length)
+        {
+            QueryUtf8 query = default;
+            CallsUtf8 calls = default;
+            TextUtf8 text = default;
+            return kind switch
+            {
+                0 => Utf8.AsSpan(ref query, length).Length,
+                1 => Utf8.AsSpan(ref calls, length).Length,
+                _ => Utf8.AsSpan(ref text, length).Length,
+            };
+        }
+        foreach (int valid in new[] { 0, 1, capacity / 2, capacity }) Assert.Equal(valid, Length(valid));
+        foreach (int invalid in new[] { capacity + 1, int.MaxValue, -1, int.MinValue })
+            Assert.Equal("length", Assert.Throws<ArgumentOutOfRangeException>(() => { _ = Length(invalid); }).ParamName);
+    }
+
     [Fact]
     public void SubmitThenClaimAndReplyRoundTripsThroughTheRing()
     {
