@@ -169,4 +169,52 @@ public sealed class WavTests
         Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(0xFFFE, 1, 16000, 2)));
         Assert.Throws<InvalidDataException>(() => Wav.Decode("RIFF0000WAVX"u8.ToArray()));
     }
+
+    [Theory]
+    [InlineData(6, 2, 2, 0)]
+    [InlineData(6, 2, 2, 1)]
+    [InlineData(6, 2, 2, 2)]
+    [InlineData(3, 1, 2, 0)]
+    [InlineData(3, 1, 2, 1)]
+    [InlineData(3, 1, 2, 2)]
+    [InlineData(1, 1, 5, 0)]
+    [InlineData(1, 1, 5, 4)]
+    [InlineData(1, 1, 5, 5)]
+    [InlineData(0, 1, 2, 0)]
+    [InlineData(0, 1, 2, 1)]
+    [InlineData(0, 1, 2, 2)]
+    public void UnsupportedFormatRejectsEvenWithoutACompleteFrame(ushort tag, ushort channels, ushort align, int bytes)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => Wav.Decode(WavBytes(tag, channels, 16000, align, dataBytes: bytes)));
+        Assert.Equal($"unsupported WAV format {tag}/{align / channels}", error.Message);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(1, 3)]
+    [InlineData(1, 4)]
+    [InlineData(3, 4)]
+    [InlineData(3, 8)]
+    public void SupportedFormatsStillDecodeOnlyCompleteFrames(ushort tag, ushort width)
+    {
+        var align = (ushort)(width * 2);
+        Assert.Empty(Wav.Decode(WavBytes(tag, 2, 16000, align, dataBytes: align - 1)));
+        Assert.Empty(Wav.Decode(WavBytes(tag, 2, 48000, align, dataBytes: align - 1)));
+        var one = Wav.Decode(WavBytes(tag, 2, 16000, align, dataBytes: align));
+        Assert.Single(one);
+        Assert.Equal(one, Wav.Decode(WavBytes(tag, 2, 16000, align, dataBytes: 2 * align - 1)));
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(3, 1)]
+    [InlineData(6, 0)]
+    public void ExtensibleFormatValidationAlsoPrecedesPartialFrameHandling(ushort subtag, int accepted)
+    {
+        var bytes = WavBytes(0xFFFE, 2, 16000, 8, fmtLength: 40, dataBytes: 3);
+        BitConverter.GetBytes(subtag).CopyTo(bytes, 44);
+        if (accepted != 0) Assert.Empty(Wav.Decode(bytes));
+        else Assert.Equal("unsupported WAV format 6/4", Assert.Throws<InvalidDataException>(() => Wav.Decode(bytes)).Message);
+    }
 }
