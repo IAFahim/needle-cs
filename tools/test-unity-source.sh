@@ -61,6 +61,7 @@ portable_cases=(
     MesmTestsAttentionGeometry
     MesmTestsAcousticGeometry
     MesmTestsTrunkGeometry
+    MesmTestsRotaryProjectionGeometry
 )
 filter=""
 for name in "${portable_cases[@]}"; do

@@ -522,15 +522,16 @@ public sealed unsafe class MesmModel : IDisposable
             }
             if (HasRa)
             {
-                EncRa = new RaBlock
+                var ra = new RaBlock
                 {
                     Ln1 = GetLn("e.ra.ln1", EncDim),
                     Qkv = GetQuantLinear("e.ra.qkv", true, 3 * EncDim, EncDim),
                     Out = GetQuantLinear("e.ra.o", true, EncDim, EncDim),
                     Ln2 = GetLn("e.ra.ln2", EncDim),
-                    Pw1 = GetQuantLinear("e.ra.pw1", true),
-                    Pw2 = GetQuantLinear("e.ra.pw2", true, EncDim),
+                    Pw1 = GetQuantLinear("e.ra.pw1", true, expectedCols: EncDim),
                 };
+                ra.Pw2 = GetQuantLinear("e.ra.pw2", true, EncDim, ra.Pw1.Rows);
+                EncRa = ra;
                 int halfHead = headDim / 2;
                 RopeInvFreq = arena.TakeUncleared<float>((nuint)halfHead);
                 used += halfHead * 4L;

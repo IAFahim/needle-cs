@@ -8,7 +8,8 @@ namespace Needle.Tests;
 public sealed class MesmTestsAttentionGeometry
 {
     internal static byte[] BuildModel(int heads, bool hasRa = true, int? acousticInputCols = null, bool variedTrunkChannels = false,
-        int trunkBlock = -1, int trunkInputDelta = 0, int trunkShortcutDelta = 0, int finalTrunkOutputDelta = 0)
+        int trunkBlock = -1, int trunkInputDelta = 0, int trunkShortcutDelta = 0, int finalTrunkOutputDelta = 0,
+        int? raFirstInputCols = null, int? raHiddenRows = null, int? raSecondInputCols = null)
     {
         const int dim = 4, hidden = 4, kernel = 3, aDim = 4, aresDim = 2, trOut = 4, vocab = 178;
         var tensors = new List<(string Name, ushort Rows, ushort Cols, ushort Value)>();
@@ -43,8 +44,9 @@ public sealed class MesmTestsAttentionGeometry
             Linear("e.ra.qkv", 3 * dim, dim);
             Linear("e.ra.o", dim, dim);
             Ln("e.ra.ln2", dim);
-            Linear("e.ra.pw1", hidden, dim);
-            Linear("e.ra.pw2", dim, hidden);
+            int raHidden = raHiddenRows ?? hidden;
+            Linear("e.ra.pw1", raHidden, raFirstInputCols ?? dim);
+            Linear("e.ra.pw2", dim, raSecondInputCols ?? raHidden);
         }
         Ln("e.norm", dim);
         Block("u");
