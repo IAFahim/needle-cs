@@ -193,4 +193,38 @@ public sealed class GroundingGateTests
         var both = """[{"name":"log_meal","arguments":{"description":"oat milk","meal_type":"snack"}},{"name":"log_meal","arguments":{"description":"milk","meal_type":"snack"}}]""";
         Assert.Contains("\"milk\"", Run("log a snack of oat milk and milk", both).Json);
     }
+
+    [Fact]
+    public void VerbatimNegativeCopiedTextRemainsGrounded()
+    {
+        var generated = Call("reply_to_notification", """{"notification_match":"Maya","text":"temperature -3"}""");
+        var (json, outcome, ungrounded) = Run("reply to Maya saying temperature -3", generated);
+        Assert.Equal(generated, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Equal("", ungrounded);
+    }
+
+    [Fact]
+    public void CopiedTextCannotDropAnExplicitLiteralMinus()
+    {
+        var generated = Call("reply_to_notification", """{"notification_match":"Maya","text":"temperature 3"}""");
+        var (json, outcome, ungrounded) = Run("reply to Maya saying temperature -3", generated);
+        Assert.Equal(generated, json);
+        Assert.True(outcome.HasFlag(RepairOutcome.Ungrounded));
+        Assert.Equal("reply_to_notification.text", ungrounded);
+    }
+
+    [Theory]
+    [InlineData("reply to Maya saying temperature minus twenty five", "temperature -25", "")]
+    [InlineData("reply to Maya saying temperature minus twenty five", "temperature 25", "reply_to_notification.text")]
+    [InlineData("reply to Maya saying temperature minus twenty five", "temperature minus twenty five", "")]
+    [InlineData("reply to Maya saying temperature twenty five", "temperature 25", "")]
+    public void SpokenCompoundCopiedTextPreservesItsNumericSign(string query, string value, string expectedUngrounded)
+    {
+        var generated = Call("reply_to_notification", $$"""{"notification_match":"Maya","text":"{{value}}"}""");
+        var (json, outcome, ungrounded) = Run(query, generated);
+        Assert.Equal(generated, json);
+        Assert.Equal(expectedUngrounded, ungrounded);
+        Assert.Equal(expectedUngrounded.Length != 0, outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
 }

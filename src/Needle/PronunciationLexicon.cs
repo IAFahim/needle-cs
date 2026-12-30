@@ -15,6 +15,7 @@ internal sealed class PronunciationLexicon
     readonly char[] values;
     readonly int[] valueStarts;
     readonly bool asciiAliases;
+    readonly int[]? firstStarts;
     readonly int count;
 
     public int Count => count;
@@ -29,6 +30,16 @@ internal sealed class PronunciationLexicon
         count = keyStarts.Length - 1;
         if (asciiAliases)
         {
+            var starts = new int[129];
+            int row = 0, total = keyStarts.Length - 1;
+            while (row < total && keyStarts[row] == keyStarts[row + 1]) row++;
+            for (int c = 0; c < 128; c++)
+            {
+                starts[c] = row;
+                while (row < total && keys[keyStarts[row]] == c) row++;
+            }
+            starts[128] = row;
+            firstStarts = starts;
             for (int i = 0; i < keyStarts.Length - 1; i++)
             {
                 var word = keys.AsSpan(keyStarts[i], keyStarts[i + 1] - keyStarts[i]);
@@ -124,6 +135,13 @@ internal sealed class PronunciationLexicon
     int FindExact(ReadOnlySpan<char> word, char overrideFirst = '\0')
     {
         int lo = 0, hi = keyStarts.Length - 2;
+        if (firstStarts != null && word.Length != 0)
+        {
+            int initial = overrideFirst == 0 ? word[0] : overrideFirst;
+            if (initial > 127) return -1;
+            lo = firstStarts[initial];
+            hi = firstStarts[initial + 1] - 1;
+        }
         while (lo <= hi)
         {
             var mid = (lo + hi) >> 1;

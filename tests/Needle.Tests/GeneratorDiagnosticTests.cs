@@ -87,6 +87,26 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("\\\"inferred\\\":[\\\"x\\\",\\\"y\\\"]", result.Generated);
     }
 
+    [Theory]
+    [InlineData("@lock", "lock")]
+    [InlineData("@event", "event")]
+    [InlineData("@record", "record")]
+    [InlineData("@yield", "yield")]
+    [InlineData("s", "s")]
+    [InlineData("Move", "move")]
+    public void ModernToolsWithEscapedMethodNamesCompileAsCSharp9(string identifier, string alias)
+    {
+        var result = Run($$"""
+            [Tools] public partial interface IControls
+            {
+                [Description("Set a control.")] void {{identifier}}(int frame);
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"\\\"name\\\":\\\"{alias}\\\"", result.Generated);
+        Assert.Empty(result.Errors);
+    }
+
     [Fact]
     public void NotPartialIsNdg010AndNothingIsEmitted()
     {

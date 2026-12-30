@@ -11,9 +11,20 @@ namespace Needle.Tests;
 
 public sealed class MesmTests
 {
+    static bool RequireMesm => Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_MESM") == "1";
+
     static string? FindMesmV5Dir()
     {
         string? env = Environment.GetEnvironmentVariable("MESM_DIR");
+        if (RequireMesm)
+        {
+            string configured = env ?? Path.Combine(Assets.Root, "ref/mesm");
+            string dir = File.Exists(Path.Combine(configured, "models/v59_hq.pdn5")) ? configured : Path.Combine(configured, "web/v5");
+            foreach (string relative in new[] { "models/v59_hq.pdn5", "models/v59_turbo.pdn5", "check.json", "frontend/us_neon.plx3", "engine/pdn_v5.mjs", "engine/pdn_v5.wasm", "engine/pdn_v5_r.wasm" })
+                if (!File.Exists(Path.Combine(dir, relative)))
+                    throw new InvalidOperationException($"Required Mesm v5.9 fixture is missing: {relative}");
+            return dir;
+        }
         string[] candidates =
         {
             env != null ? Path.Combine(env, "web/v5") : "",
@@ -313,6 +324,36 @@ public sealed class MesmTests
     }
 
     [Fact]
+    public void PinnedHqInstallationMatchesExplicitNativeVoice()
+    {
+        string? configured = Environment.GetEnvironmentVariable("MESM_DIR");
+        string? dir = configured == null ? FindMesmV5Dir() :
+            File.Exists(Path.Combine(configured, MesmPinnedInstallation.ModelRelativePath)) ? configured : Path.Combine(configured, "web/v5");
+        if (dir == null || !File.Exists(Path.Combine(dir, MesmPinnedInstallation.ModelRelativePath)) ||
+            !File.Exists(Path.Combine(dir, MesmPinnedInstallation.LexiconRelativePath)))
+        {
+            const string message = "Pinned Mesm HQ and PLX3 fixtures are required for this test.";
+            if (configured != null || Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_MESM") == "1") Assert.Fail(message);
+            throw Xunit.Sdk.SkipException.ForSkip(message);
+        }
+        using var model = MesmModel.Load(Path.Combine(dir, MesmPinnedInstallation.ModelRelativePath));
+        var lexicon = Plx3Lexicon.Load(Path.Combine(dir, MesmPinnedInstallation.LexiconRelativePath));
+        using var direct = new MesmStream(model);
+        using var pinned = MesmPinnedInstallation.OpenHq(Path.GetFullPath(dir));
+        Assert.Equal("mesm-v5", pinned.EngineId);
+        Assert.Equal("v59_hq", pinned.VoiceId);
+        Assert.Equal("en-US", pinned.Locale);
+        Assert.Equal(24000, pinned.SampleRate);
+        const string text = "The quick brown fox jumps over the lazy dog near the river bank.";
+        var exact = direct.Synthesize(MesmTokenizer.Encode(lexicon.Phonemize(text)));
+        var installed = SpeechSynthesis.Speak(pinned, "mesm-v5", "en-US", "v59_hq", 24000, text, validateFinitePcm: true);
+        Assert.Equal(100200, installed.Length);
+        Assert.Equal(exact.Select(BitConverter.SingleToInt32Bits), installed.Select(BitConverter.SingleToInt32Bits));
+        pinned.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => SpeechSynthesis.Speak(pinned, "mesm-v5", "en-US", "v59_hq", 24000, text));
+    }
+
+    [Fact]
     public void MesmTokenizerMatchesCheckJsonIds()
     {
         string? dir = FindMesmV5Dir();
@@ -385,6 +426,107 @@ public sealed class MesmTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ActiveMesmDisposalAndReentryAreRejected(bool publicBackend)
+    {
+        bool required = Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_MESM_HQ") == "1";
+        string? configured = Environment.GetEnvironmentVariable("MESM_DIR");
+        string? dir = configured == null ? FindMesmV5Dir() :
+            File.Exists(Path.Combine(configured, "web/v5/models/v59_hq.pdn5")) ? Path.Combine(configured, "web/v5") : configured;
+        if (dir == null)
+        {
+            Assert.False(required, "Required Mesm HQ fixture was not installed.");
+            return;
+        }
+
+        string modelPath = Path.Combine(dir, "models/v59_hq.pdn5");
+        string checkPath = Path.Combine(dir, "check.json");
+        Assert.True(File.Exists(modelPath) && File.Exists(checkPath), "Configured Mesm HQ fixture is incomplete.");
+        if (required)
+        {
+            Assert.Equal("f8656f9cb331e641b0867854de3d38ec9430eacf8bfb1eac69e36dfc7bc28c89",
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(modelPath))).ToLowerInvariant());
+            Assert.Equal("a24aae7d543dfd44800bd39bd3461ecf7b561922103a00dfdbe59e5208097870",
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(checkPath))).ToLowerInvariant());
+        }
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(checkPath));
+        var root = doc.RootElement;
+        int[] ids = root.GetProperty("ids")[0].EnumerateArray().Select(x => x.GetInt32()).ToArray();
+        string text = root.GetProperty("texts")[0].GetString()!;
+        string phonemes = root.GetProperty("phonemes")[0].GetString()!;
+        Assert.Equal(ids, MesmTokenizer.Encode(phonemes));
+        int expected = root.GetProperty("models").GetProperty("v59_hq")[0].GetProperty("n").GetInt32();
+
+        using var model = MesmModel.Load(modelPath);
+        if (publicBackend)
+        {
+            using var backend = new MesmSpeechBackend(model, _ => phonemes, ownsModel: true);
+            Exercise(backend.Dispose,
+                (sink, token) => SpeechSynthesis.Stream(backend, "mesm-v5", "en-US", "heart",
+                    MesmModel.SampleRate, text, sink, token, validateFinitePcm: true),
+                () => backend.Synthesize(text, _ => { }, CancellationToken.None));
+        }
+        else
+        {
+            using var stream = new MesmStream(model);
+            Exercise(stream.Dispose, (sink, token) => stream.Stream(ids, sink, 1f, 1, token),
+                () => stream.Synthesize(ids));
+        }
+
+        void Exercise(Action dispose, Func<AudioSink, CancellationToken, int> run, Action alternate)
+        {
+            var baseline = Capture();
+            Assert.Equal(expected, baseline.Pcm.Length);
+            Assert.True(baseline.Calls >= 2);
+
+            var guarded = Capture(() =>
+            {
+                Assert.Throws<InvalidOperationException>(dispose);
+                Assert.Throws<InvalidOperationException>(() => run(_ => { }, CancellationToken.None));
+                Assert.Throws<InvalidOperationException>(alternate);
+                Exception? external = null;
+                var worker = new Thread(() =>
+                {
+                    try { dispose(); }
+                    catch (Exception ex) { external = ex; }
+                }) { IsBackground = true };
+                worker.Start();
+                Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+                Assert.IsType<InvalidOperationException>(external);
+            });
+            Assert.Equal(baseline.Pcm, guarded.Pcm);
+            Assert.Equal(baseline.Calls, guarded.Calls);
+
+            using var cancelled = new CancellationTokenSource();
+            Assert.Throws<OperationCanceledException>(() => run(_ => cancelled.Cancel(), cancelled.Token));
+            var fault = new InvalidOperationException("Test sink fault");
+            Assert.Same(fault, Assert.Throws<InvalidOperationException>(() => run(_ => throw fault, CancellationToken.None)));
+            var recovered = Capture();
+            Assert.Equal(baseline.Pcm, recovered.Pcm);
+            Assert.Equal(baseline.Calls, recovered.Calls);
+            dispose();
+            dispose();
+            Assert.Throws<ObjectDisposedException>(() => run(_ => { }, CancellationToken.None));
+
+            (float[] Pcm, int Calls) Capture(Action? first = null)
+            {
+                var pcm = new List<float>();
+                int calls = 0;
+                int count = run(chunk =>
+                {
+                    if (calls++ == 0) first?.Invoke();
+                    Assert.False(chunk.IsEmpty);
+                    pcm.AddRange(chunk.ToArray());
+                }, CancellationToken.None);
+                Assert.Equal(count, pcm.Count);
+                return (pcm.ToArray(), calls);
+            }
+        }
+    }
+
     [Fact]
     public void WarmMesmSynthesisAllocatesZeroManagedBytes()
     {
@@ -419,7 +561,7 @@ import { createV5Engine } from " + JsonSerializer.Serialize(new Uri(Path.Combine
 const dir = process.argv[2];
 const model = process.argv[3];
 const ids = JSON.parse(process.argv[4]);
-const eng = await createV5Engine(dir + '/models/' + model + '.pdn5', { relaxed: false });
+const eng = await createV5Engine(dir + '/models/' + model + '.pdn5', { relaxed: false, wasm: dir + '/engine/pdn_v5.wasm' });
 const base = eng.debugRun(ids, null, 1.0, 1);
 const zn = new Float32Array(base.S);
 const r = eng.debugRun(ids, zn, 1.0, 1);
@@ -620,14 +762,15 @@ fs.writeFileSync(process.argv[7], Buffer.from(r.wave.buffer));
     static string? FindNode()
     {
         string mise = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/share/mise/installs/node/26.13.1/bin/node");
-        if (File.Exists(mise)) return mise;
+        if (!RequireMesm && File.Exists(mise)) return mise;
         string? env = Environment.GetEnvironmentVariable("PATH");
-        if (env == null) return null;
-        foreach (var d in env.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string c = Path.Combine(d, "node");
-            if (File.Exists(c)) return c;
-        }
+        if (env != null)
+            foreach (var d in env.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string c = Path.Combine(d, OperatingSystem.IsWindows() ? "node.exe" : "node");
+                if (File.Exists(c)) return c;
+            }
+        if (RequireMesm) throw new InvalidOperationException("Required Node.js runtime for Mesm parity was not installed.");
         return null;
     }
 }

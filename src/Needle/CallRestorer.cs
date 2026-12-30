@@ -105,6 +105,10 @@ internal static class CallRestorer
         var depth = 0;
         var objects = 0UL;
         var expectKey = false;
+        var tracking = aliases.HasLiteralPaths(tool);
+        Span<int> path = tracking ? stackalloc int[MaxNesting] : Span<int>.Empty;
+        var pathKey = AliasTable.NoPathKey;
+        var opaqueDepth = 0;
         do
         {
             if (at >= source.Length) return false;
@@ -112,24 +116,24 @@ internal static class CallRestorer
             switch (c)
             {
                 case (byte)'{':
-                    if (depth >= MaxNesting) return false;
-                    objects = (objects << 1) | 1;
-                    depth++;
-                    expectKey = true;
-                    sink.Put(c);
-                    at++;
-                    break;
                 case (byte)'[':
                     if (depth >= MaxNesting) return false;
-                    objects <<= 1;
+                    if (tracking && depth > 0 && opaqueDepth == 0)
+                    {
+                        path[depth - 1] = pathKey;
+                        if (aliases.IsOpaquePath(tool, path[..depth])) opaqueDepth = depth + 1;
+                    }
+                    expectKey = c == (byte)'{';
+                    objects = (objects << 1) | (expectKey ? 1UL : 0UL);
                     depth++;
-                    expectKey = false;
+                    pathKey = expectKey ? AliasTable.NoPathKey : AliasTable.ArrayItem;
                     sink.Put(c);
                     at++;
                     break;
                 case (byte)'}':
                 case (byte)']':
                     if (depth == 0) return false;
+                    if (opaqueDepth == depth) opaqueDepth = 0;
                     objects >>= 1;
                     depth--;
                     expectKey = false;
@@ -138,6 +142,7 @@ internal static class CallRestorer
                     break;
                 case (byte)',':
                     expectKey = (objects & 1) != 0;
+                    pathKey = expectKey ? AliasTable.NoPathKey : AliasTable.ArrayItem;
                     sink.Put(c);
                     at++;
                     break;
@@ -147,7 +152,10 @@ internal static class CallRestorer
                     at++;
                     break;
                 case (byte)'"':
-                    if (expectKey && (objects & 1) != 0) { if (!CopyKey(aliases, tool, source, ref at, ref sink, keyScratch)) return false; }
+                    if (expectKey && (objects & 1) != 0 && opaqueDepth == 0)
+                    {
+                        if (!CopyKey(aliases, tool, source, ref at, ref sink, keyScratch, out pathKey)) return false;
+                    }
                     else if (!CopyString(source, ref at, ref sink)) return false;
                     expectKey = false;
                     break;
@@ -168,18 +176,20 @@ internal static class CallRestorer
         return true;
     }
 
-    static bool CopyKey(AliasTable aliases, int tool, ReadOnlySpan<byte> source, ref int at, ref ByteSink sink, Span<byte> keyScratch)
+    static bool CopyKey(AliasTable aliases, int tool, ReadOnlySpan<byte> source, ref int at, ref ByteSink sink, Span<byte> keyScratch, out int property)
     {
+        property = AliasTable.NoPathKey;
         var start = at;
         var scratch = new ByteSink(keyScratch);
         if (!CopyString(source, ref at, ref scratch)) return false;
         if (scratch.Length > keyScratch.Length)
         {
+            property = aliases.PropertyIndex(tool, source.Slice(start + 1, at - start - 2));
             at = start;
             return CopyString(source, ref at, ref sink);
         }
         var canonical = keyScratch[..scratch.Length];
-        if (aliases.TryFindProperty(tool, canonical[1..^1], out var original))
+        if (aliases.TryFindProperty(tool, canonical[1..^1], out var original, out property))
         {
             sink.Put((byte)'"');
             sink.Put(original);

@@ -96,14 +96,14 @@ public sealed class CallResult
             if (i > 0) b.Append(',');
             JsonValue.WriteString(b, Validation.Ungrounded[i]);
         }
-        b.Append("],\"negation\":").Append(Validation.Negated ? "true" : "false").Append(",\"repaired\":").Append(Validation.Repaired ? "true" : "false").Append('}');
+        b.Append("],\"negation\":").Append(Validation.Negated ? "true" : "false").Append(",\"repaired\":").Append(Validation.Repaired ? "true" : "false").Append(",\"invalid\":").Append(Validation.Invalid ? "true" : "false").Append('}');
         b.Append(",\"reasoning\":");
         JsonValue.WriteString(b, Reasoning);
         b.Append(",\"response\":");
         JsonValue.WriteString(b, Response);
-        b.Append(",\"confidence\":").Append(Confidence is { } c ? c.ToString("0.####", CultureInfo.InvariantCulture) : "null");
-        b.Append(",\"confidence_head\":").Append(HeadConfidence is { } h ? h.ToString("0.####", CultureInfo.InvariantCulture) : "null");
-        b.Append(",\"confidence_decode\":").Append(DecodeConfidence is { } d ? d.ToString("0.####", CultureInfo.InvariantCulture) : "null");
+        b.Append(",\"confidence\":").Append(Confidence is { } c && float.IsFinite(c) ? c.ToString("0.####", CultureInfo.InvariantCulture) : "null");
+        b.Append(",\"confidence_head\":").Append(HeadConfidence is { } h && float.IsFinite(h) ? h.ToString("0.####", CultureInfo.InvariantCulture) : "null");
+        b.Append(",\"confidence_decode\":").Append(DecodeConfidence is { } d && float.IsFinite(d) ? d.ToString("0.####", CultureInfo.InvariantCulture) : "null");
         b.Append(",\"time_to_first_token_ms\":").Append(TimeToFirstTokenMs.ToString("0.##", CultureInfo.InvariantCulture));
         b.Append(",\"prefill_tokens\":").Append(PrefillTokens).Append(",\"prefill_tps\":").Append(PrefillTps.ToString("0.#", CultureInfo.InvariantCulture));
         b.Append(",\"decode_tokens\":").Append(DecodeTokens).Append(",\"decode_tps\":").Append(DecodeTps.ToString("0.#", CultureInfo.InvariantCulture));
