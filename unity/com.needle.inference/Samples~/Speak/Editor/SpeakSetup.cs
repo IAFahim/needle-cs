@@ -13,16 +13,25 @@ namespace Needle.Samples.Editor
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
             if (!CopySpeechFiles()) return;
-            string path = ScenePath();
+            string path = ScenePath("Speak.unity");
             if (File.Exists(path)) EditorSceneManager.OpenScene(path);
-            else Build(path);
+            else Build(path, NeedleSpeakerEngine.Chotu);
         }
 
-        static string ScenePath()
+        [MenuItem("Tools/Needle/Open Mesm Speak Scene")]
+        public static void OpenMesm()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            string path = ScenePath("SpeakMesm.unity");
+            if (File.Exists(path)) EditorSceneManager.OpenScene(path);
+            else Build(path, NeedleSpeakerEngine.MesmV59Hq);
+        }
+
+        static string ScenePath(string fileName)
         {
             string script = AssetDatabase.FindAssets("SpeakPanel t:MonoScript", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath)
                 .Single(found => AssetDatabase.LoadAssetAtPath<MonoScript>(found).GetClass() == typeof(SpeakPanel));
-            return Path.GetDirectoryName(script).Replace('\\', '/') + "/Speak.unity";
+            return Path.GetDirectoryName(script).Replace('\\', '/') + "/" + fileName;
         }
 
         static bool CopySpeechFiles()
@@ -70,7 +79,7 @@ namespace Needle.Samples.Editor
             return null;
         }
 
-        static void Build(string path)
+        static void Build(string path, NeedleSpeakerEngine engine)
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var speakerObject = new GameObject("Needle Speaker");
@@ -78,6 +87,7 @@ namespace Needle.Samples.Editor
             output.playOnAwake = false;
             var speaker = speakerObject.AddComponent<NeedleSpeaker>();
             speaker.Output = output;
+            speaker.Engine = engine;
             speaker.SayOnStart = "Needle is ready to speak.";
             speakerObject.AddComponent<SpeakPanel>().Speaker = speaker;
             if (!EditorSceneManager.SaveScene(scene, path)) throw new IOException("Could not save " + path);

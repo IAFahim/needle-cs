@@ -82,6 +82,62 @@ public class AgentApiTests
     }
 
     [Fact]
+    public void Utf8SpanLongUnicodeComparisonDoesNotAllocate()
+    {
+        var text = new string('é', 84) + "🌿" + new string('界', 100);
+        var mismatch = text[..^1] + "語";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        Assert.True(bytes.Length > 256);
+        Assert.Equal(bytes.Length, System.Text.Encoding.UTF8.GetByteCount(mismatch));
+        var utf8 = new Utf8Span(bytes);
+
+        for (var i = 0; i < 16; i++)
+        {
+            Assert.True(utf8.Equals(text));
+            Assert.False(utf8.Equals(mismatch.AsSpan()));
+        }
+
+        var correct = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 128; i++)
+        {
+            if (utf8.Equals(text)) correct++;
+            if (!utf8.Equals(mismatch.AsSpan())) correct++;
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(256, correct);
+        Assert.Equal(0L, allocated);
+    }
+
+    [Fact]
+    public void Utf8SpanComparisonPreservesUtf8EncodingAtChunkBoundaries()
+    {
+        for (var position = 0; position <= 260; position++)
+        {
+            var text = new string('é', position) + "🌿" + new string('界', 100);
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            var span = new Utf8Span(bytes);
+            Assert.True(span.Equals(text));
+            Assert.True(span.Equals(text.AsSpan()));
+            Assert.False(span.Equals(text[..^1] + "語"));
+            Assert.False(span.Equals(text + "x"));
+        }
+
+        var boundaries = new[] { "", "ascii", new string('é', 127) + "a",
+            new string('é', 128), new string('é', 128) + "a",
+            new string('é', 84) + "\uD800" + new string('界', 100),
+            new string('é', 84) + "\uDC00" + new string('界', 100),
+            new string('é', 84) + "\uD800\uD800\uDC00" + new string('界', 100) };
+        foreach (var text in boundaries)
+        {
+            var span = new Utf8Span(System.Text.Encoding.UTF8.GetBytes(text));
+            Assert.True(span.Equals(text));
+            Assert.True(span.Equals(text.AsSpan()));
+            Assert.False(span.Equals(text + "x"));
+        }
+    }
+
+    [Fact]
     public void Utf8SpanComparesWithStrings()
     {
         var text = new Utf8Span("café"u8);
