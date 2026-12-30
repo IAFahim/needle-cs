@@ -117,5 +117,17 @@ The repository's own source code is licensed under the Apache License, Version 2
    No ONNX Runtime, Eigen or third-party kernel code is included in this
    validator.
 
+11. Optional Peel Listen 1 experimental recognition source
+
+   The optional native C# recognition implementation is compiled only when
+   EnableExperimentalPeelRecognition=true. It uses separately attributed
+   adapted/reference numerical source, including two MPL-2.0-covered files,
+   with MIT, Apache-2.0, BSD-3-Clause and inherited Zlib notices as applicable.
+   See src/Needle.Cli/PeelRuntime/NOTICE and its LICENSES directory for the
+   exact file-specific scopes, complete license texts, upstream attribution
+   and corresponding-source requirements. Repository-owned code remains
+   Apache-2.0. The validator and optional recognizer do not redistribute model
+   weights, vocabulary, recordings or upstream runtime binaries.
+
 Names such as Needle, Whistle and Cactus belong to their respective owners.
 This project is not affiliated with or endorsed by Cactus Compute, Inc.

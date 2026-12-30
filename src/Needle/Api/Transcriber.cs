@@ -157,19 +157,26 @@ public readonly partial struct Transcriber : IDisposable, IEquatable<Transcriber
 
     public Utf8Span Language(int index) => new(State.LanguagesUtf8[index]);
 
-    public Transcript Transcribe(ReadOnlySpan<float> pcm16k) => Run(Idle, pcm16k, -1, pcm16k.Length / (double)Wav.SampleRate);
+    public Transcript Transcribe(ReadOnlySpan<float> pcm16k) => Transcribe(pcm16k, ReadOnlySpan<byte>.Empty);
 
     public Transcript Transcribe(ReadOnlySpan<float> pcm16k, ReadOnlySpan<byte> language)
     {
         var state = Idle;
+        var seconds = pcm16k.Length / (double)Wav.SampleRate;
         var index = -1;
         if (!language.IsEmpty && (index = state.FindLanguage(language)) < 0)
         {
             state.Invalidate();
-            state.Fail(TranscriptWhy.UnknownLanguage, pcm16k.Length / (double)Wav.SampleRate);
+            state.Fail(TranscriptWhy.UnknownLanguage, seconds);
             return new Transcript(state, state.Version);
         }
-        return Run(state, pcm16k, index, pcm16k.Length / (double)Wav.SampleRate);
+        if (pcm16k.Length > state.Resampled.Length)
+        {
+            state.Invalidate();
+            state.Fail(TranscriptWhy.InputTooLong, seconds);
+            return new Transcript(state, state.Version);
+        }
+        return Run(state, pcm16k, index, seconds);
     }
 
     public Transcript Transcribe(ReadOnlySpan<float> pcm, int sampleRate, ReadOnlySpan<byte> language = default)

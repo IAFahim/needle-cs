@@ -208,6 +208,7 @@ public sealed unsafe class MesmModel : IDisposable
         int totalCodes = 0;
         int totalScales = 0;
         int totalF16 = 0;
+        var map = new Dictionary<string, RawTensor>(nT, StringComparer.Ordinal);
 
         for (int i = 0; i < nT; i++)
         {
@@ -249,6 +250,8 @@ public sealed unsafe class MesmModel : IDisposable
             {
                 throw new InvalidDataException($"Unsupported PDN5 dtype {dtId} for tensor {names[i]}.");
             }
+            if (!map.TryAdd(names[i], default))
+                throw new InvalidDataException($"Duplicate PDN5 tensor {names[i]}.");
         }
 
         int codesBase = off;
@@ -260,7 +263,6 @@ public sealed unsafe class MesmModel : IDisposable
         var scalesRaw = split ? UnsplitU16(bytes, scalesOff, totalScales) : ReadU16Array(bytes, scalesOff, totalScales);
         var f16Raw = split ? UnsplitU16(bytes, f16Off, totalF16) : ReadU16Array(bytes, f16Off, totalF16);
 
-        var map = new Dictionary<string, RawTensor>(nT, StringComparer.Ordinal);
         int cp = 0;
         int sp = 0;
         int fp = 0;
@@ -369,6 +371,8 @@ public sealed unsafe class MesmModel : IDisposable
 
         if (NMel != 80 || HFactor != 2)
             throw new InvalidDataException($"Unsupported Mesm v5 model geometry: nMel={NMel}, hFactor={HFactor}.");
+        if (HasRa && (EncDim <= 0 || RaHeads <= 0 || EncDim % RaHeads != 0))
+            throw new InvalidDataException($"Unsupported Mesm v5 rotary attention geometry: encDim={EncDim}, raHeads={RaHeads}.");
 
         long totalBytes = 1 << 18;
         foreach (var kv in t)
@@ -520,15 +524,16 @@ public sealed unsafe class MesmModel : IDisposable
             }
             if (HasRa)
             {
-                EncRa = new RaBlock
+                var ra = new RaBlock
                 {
                     Ln1 = GetLn("e.ra.ln1", EncDim),
                     Qkv = GetQuantLinear("e.ra.qkv", true, 3 * EncDim, EncDim),
                     Out = GetQuantLinear("e.ra.o", true, EncDim, EncDim),
                     Ln2 = GetLn("e.ra.ln2", EncDim),
-                    Pw1 = GetQuantLinear("e.ra.pw1", true),
-                    Pw2 = GetQuantLinear("e.ra.pw2", true, EncDim),
+                    Pw1 = GetQuantLinear("e.ra.pw1", true, expectedCols: EncDim),
                 };
+                ra.Pw2 = GetQuantLinear("e.ra.pw2", true, EncDim, ra.Pw1.Rows);
+                EncRa = ra;
                 int halfHead = headDim / 2;
                 RopeInvFreq = arena.TakeUncleared<float>((nuint)halfHead);
                 used += halfHead * 4L;
@@ -539,7 +544,7 @@ public sealed unsafe class MesmModel : IDisposable
             DurationBlock = GetConvNeXt("u", EncDim, UHidden, UKernel, 1, false);
             DurationProj = GetFloatLinear("u.proj", MaxDur, EncDim);
 
-            AcousticL1 = GetQuantLinear("a.l1", true);
+            AcousticL1 = GetQuantLinear("a.l1", true, expectedCols: EncDim);
             int aMid = AcousticL1.Rows;
             AcousticL2 = GetQuantLinear("a.l2", true, -1, aMid);
             int aDim = AcousticL2.Rows;
@@ -584,10 +589,13 @@ public sealed unsafe class MesmModel : IDisposable
             for (int b = 0; b < 3; b++)
             {
                 string p = $"tr.b{b}";
-                var sc = GetQuantLinear(p + ".sc", false);
+                int expectedInCh = b == 0 ? aDim + 2 : TrunkBlocks[b - 1].OutCh + TrAres.Rows + 2;
+                var sc = GetQuantLinear(p + ".sc", false, expectedCols: expectedInCh);
                 int inCh = sc.Cols;
-                var c1 = GetQuantLinear(p + ".c1", true, -1, -1, inCh, 3);
+                var c1 = GetQuantLinear(p + ".c1", true, sc.Rows, -1, inCh, 3);
                 int outCh = c1.Rows;
+                if (b == 2 && outCh != TrOutDim)
+                    throw new InvalidDataException($"Tensor {p}.c1.w rows {outCh} != trunk output {TrOutDim}.");
                 var c2 = GetQuantLinear(p + ".c2", true, outCh, -1, outCh, 3);
                 var tb = new TrunkBlock
                 {

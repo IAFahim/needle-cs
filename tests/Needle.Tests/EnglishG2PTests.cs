@@ -55,6 +55,7 @@ public sealed partial class EnglishG2PTests
         }
         var payload = Bytes("keys") + Bytes("keyStarts") + Bytes("values") + Bytes("valueStarts");
         Assert.Equal(expectedBytes, payload);
+        Assert.Equal(129 * sizeof(int), Bytes("firstStarts"));
     }
 
     static Dictionary<string, JsonElement> LegacyEntries(JsonElement root)
@@ -142,6 +143,35 @@ public sealed partial class EnglishG2PTests
         CompareAllQueries(actual, doc.RootElement);
         var starts = (int[])typeof(PronunciationLexicon).GetField("keyStarts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(actual)!;
         Assert.Equal(compact ? doc.RootElement.EnumerateObject().Count() : LegacyEntries(doc.RootElement).Count, starts.Length - 1);
+        var first = (int[]?)typeof(PronunciationLexicon).GetField("firstStarts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(actual);
+        if (compact) Assert.Equal(129, first!.Length);
+        else Assert.Null(first);
+    }
+
+    [Fact]
+    public void CompactLexiconInitialIndexHandlesEveryAsciiBoundary()
+    {
+        var entries = new SortedDictionary<string, string>(StringComparer.Ordinal) { [""] = "empty" };
+        for (int c = 0; c < 128; c++)
+        {
+            var first = ((char)c).ToString();
+            entries[first] = c.ToString();
+            entries[first + "a"] = "suffix" + c;
+        }
+        var json = JsonSerializer.Serialize(entries);
+        using var doc = JsonDocument.Parse(json);
+        var actual = PronunciationLexicon.FromJson(json);
+        CompareAllQueries(actual, doc.RootElement);
+        var expected = LegacyEntries(doc.RootElement);
+        for (int c = 0; c < 256; c++)
+        {
+            string first = ((char)c).ToString();
+            RequireLookup(actual, expected, first);
+            RequireLookup(actual, expected, first + "a");
+            RequireLookup(actual, expected, first + "b");
+        }
+        var starts = (int[])typeof(PronunciationLexicon).GetField("firstStarts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(actual)!;
+        for (int c = 0; c <= 128; c++) Assert.Equal(1 + 2 * c, starts[c]);
     }
 
     [Fact]

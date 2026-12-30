@@ -23,9 +23,11 @@ namespace Needle.Samples
             var enabledBefore = GUI.enabled;
             GUI.matrix = Matrix4x4.Scale(new Vector3(Scale, Scale, 1f));
             GUILayout.BeginArea(new Rect(16f, 16f, Mathf.Min(480f, Screen.width / Scale - 32f), Screen.height / Scale - 32f), GUI.skin.box);
-            GUILayout.Label(Speaker.Error ?? (!Speaker.IsReady ? "Loading the voice…" : Speaker.IsSpeaking ? "Speaking: " + Speaker.CurrentLine : Speaker.IsBusy ? "Preparing speech…" : "Type a line, pick a voice, then press Speak."));
+            bool chotu = Speaker.ActiveEngine == NeedleSpeakerEngine.Chotu;
+            GUILayout.Label(Speaker.Error ?? (!Speaker.IsReady ? "Loading the voice…" : Speaker.IsSpeaking ? "Speaking: " + Speaker.CurrentLine : Speaker.IsBusy ? "Preparing speech…" : chotu ? "Type a line, pick a voice, then press Speak." : "Type a line, then press Speak."));
             Line = GUILayout.TextArea(Line, GUILayout.MinHeight(60f));
-            Speaker.Voice = (NeedleSpeakerVoice)GUILayout.SelectionGrid((int)Speaker.Voice, voices, 4);
+            if (chotu) Speaker.Voice = (NeedleSpeakerVoice)GUILayout.SelectionGrid((int)Speaker.Voice, voices, 4);
+            else if (Speaker.ActiveEngine == NeedleSpeakerEngine.MesmV59Hq) GUILayout.Label("Mesm Heart HQ (en-US)");
             GUILayout.BeginHorizontal();
             GUI.enabled = enabledBefore && Speaker.IsReady && !string.IsNullOrWhiteSpace(Line);
             if (GUILayout.Button("Speak", GUILayout.Height(32f)))
