@@ -38,7 +38,7 @@
     },
     {
       "displayName": "Speak",
-      "description": "Type a line, pick one of eight voices and hear it. Tools > Needle > Open Speak Scene builds the scene.",
+      "description": "Type a line, choose one of eight Chotu voices or an explicitly installed Mesm HQ voice. The Speak and Mesm Speak scene menus build each example.",
       "path": "Samples~/Speak"
     }
   ]
