@@ -1,0 +1,163 @@
+Peel Listen 1 experimental optional native C# recognition
+Third-party copyright, attribution, license and source notices
+
+This directory is compiled only when EnableExperimentalPeelRecognition=true.
+The repository's own source remains licensed under Apache-2.0. Separately
+licensed and source-derived files in this directory are identified below and
+in LICENSES/FILE-LICENSES.tsv. Nothing in the repository's general license
+notice restricts recipients' rights under the applicable third-party licenses.
+LICENSES/SOURCES.tsv identifies exact public reference revisions and source
+files. References do not necessarily mean that the referenced file was copied:
+many describe original graph tensor names, numerical behavior, or mathematical
+operations implemented separately here.
+
+Model and graph provenance
+--------------------------
+BananaPeelLabs Peel Listen 1, exact pinned revision
+e0b0d515b74bdc63f7ca8dd63a95493038d35392:
+https://huggingface.co/BananaPeelLabs/peel-listen-1/tree/e0b0d515b74bdc63f7ca8dd63a95493038d35392
+Apache License 2.0, as stated by the model card and original license.
+The model is externally supplied by the user. This source distribution does
+not contain model weights, token vocabulary, exported intermediate tensors,
+model-specific coefficient blobs, recordings, or upstream runtime binaries.
+Preserve original model attribution and license notices when separately
+redistributing model files. Original model names, dimensions and cryptographic
+identities are used for authentication and native model loading. The typed
+initializer parser in ../PeelPinnedModelTensors.cs is a repository implementation
+based on published ONNX schema field definitions (Apache-2.0), not a copy of
+generated ONNX protobuf source. See onnx/onnx v1.20.0, onnx/onnx.proto.
+LICENSES/Apache-2.0-upstream.txt gives the upstream license text.
+
+ONNX Runtime / MLAS reference math
+---------------------------------
+Microsoft ONNX Runtime v1.23.2, MIT.
+Copyright (c) Microsoft Corporation. All rights reserved.
+Source: https://github.com/microsoft/onnxruntime/tree/v1.23.2
+Source-adapted C# reference math and reference arithmetic provenance for the
+files enumerated in LICENSES/FILE-LICENSES.tsv. Original MLAS source identities
+are recorded in LICENSES/SOURCES.tsv (logistic, tanh, compute, SGEMM,
+FMA3, TransKernel, reference convolution, quantized GEMM and related selection
+and reduction sources). This is a modified C# adaptation and explicit original
+arithmetic profile, not the original Microsoft runtime. The complete upstream
+MIT copyright, permission terms and disclaimer are in LICENSES/ONNX-Runtime-MIT.txt.
+
+The float MatMul reference chain also passes through Caffe2-derived
+ONNX Runtime core/util/math_cpu.cc, math.h and math_cpuonly.h:
+Copyright (c) 2016-present, Facebook, Inc.
+Modifications Copyright (c) Microsoft.
+Apache License 2.0. See LICENSES/Apache-2.0-upstream.txt.
+The transition scalar implementation independently reproduces the observed
+original graph's weighted reductions and is not a copy of Eigen source.
+
+Eigen reference math (MPL-2.0 covered source)
+--------------------------------------------
+The following two complete source files are distributed under the Mozilla
+Public License, version 2.0, with applicable retained upstream MIT and other
+notices:
+    PeelBiasNorm.cs
+    PeelMlasReferenceConv.cs
+
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can
+obtain one at https://mozilla.org/MPL/2.0/.
+
+The full MPL is in LICENSES/Eigen-MPL-2.0.txt. This directory-level notice
+expressly applies to the two named files and is placed here as permitted by
+Exhibit A. Other independently written files are not thereby MPL-covered.
+The source provenance is Eigen commit
+1d8b82b0740839c0de7f1242a3585e3390ff5f33, the pinned ONNX Runtime dependency:
+https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33
+
+GenericPacketMathFunctions.h (reference rational logarithm):
+Copyright (C) 2007 Julien Pommier
+Copyright (C) 2014 Pedro Gonnet (pedro.gonnet@gmail.com)
+Copyright (C) 2009-2019 Gael Guennebaud <gael.guennebaud@inria.fr>
+The upstream file identifies the initial exp/log lineage from Julien
+Pommier's sse math library: http://gruntthepeon.free.fr/ssemath/
+The original 2007 Pommier Zlib copyright and license notice is preserved in
+LICENSES/Pommier-2007-Zlib-notice.txt (retained source-vending attribution
+documented in LICENSES/SOURCES.tsv). This is an altered C# adaptation of
+Eigen's pinned rational implementation, not the original Pommier software.
+
+Redux.h (reference packet traversal):
+Copyright (C) 2008 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2006-2008 Benoit Jacob <jacob.benoit.1@gmail.com>
+
+SSE/PacketMath.h (reference reduction order):
+Copyright (C) 2008-2009 Gael Guennebaud <gael.guennebaud@inria.fr>
+
+Both C# files contain adapted numerical code. Preserve the license,
+copyright, original-source attribution and corresponding modified covered
+source when distributing them. If distributing a compiled optional runtime,
+provide recipients the exact corresponding modified covered source files
+from the matching source revision, under MPL-2.0, and inform recipients how
+to obtain them as required by MPL section 3.2. The project's repository is
+https://github.com/IAFahim/needle-cs; a binary distributor must preserve or
+provide the actual matching source revision/covered files rather than
+substituting the original Eigen sources.
+
+Offline frontend (Apache-2.0 reference and adapted source)
+---------------------------------------------------------
+PeelFbank.cs: modified C# reference frontend based on Sherpa-onnx v2.0.4
+and kaldi-native-fbank v1.23.3, derived from Kaldi's frontend algorithms.
+Apache License 2.0. Full license: LICENSES/Apache-2.0-upstream.txt.
+Source references:
+https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4
+https://github.com/csukuangfj/kaldi-native-fbank/tree/v1.23.3
+
+Original applicable file author notices from kaldi-native-fbank:
+feature-window.cc:
+Copyright 2009-2011 Karel Vesely; Petr Motlicek; Microsoft Corporation
+          2013-2016 Johns Hopkins University (author: Daniel Povey)
+               2014 IMSL, PKU-HKUST (author: Wei Shi)
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+feature-window.h:
+Copyright 2009-2011 Karel Vesely; Petr Motlicek; Saarland University
+          2014-2016 Johns Hopkins University (author: Daniel Povey)
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+mel-computations.cc:
+Copyright 2009-2011 Phonexia s.r.o.; Karel Vesely; Microsoft Corporation
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+mel-computations.h:
+Copyright 2009-2011 Phonexia s.r.o.; Microsoft Corporation
+               2016 Johns Hopkins University (author: Daniel Povey)
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+feature-fbank.cc and feature-fbank.h:
+Copyright 2009-2012 Karel Vesely
+               2016 Johns Hopkins University (author: Daniel Povey)
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+rfft.cc:
+Copyright (c) 2022 Xiaomi Corporation (authors: Fangjun Kuang)
+
+kaldi-math.h:
+Copyright 2009-2011 Ondrej Glembek; Microsoft Corporation; Yanmin Qian;
+                     Jan Silovsky; Saarland University
+Copyright (c) 2024 Brno University of Technology (authors: Karel Vesely)
+
+The upstream files identify changes/copies from respective Kaldi source
+files. The C# implementation is a modified frontend reference, not the
+original upstream runtime or a bundled upstream binary.
+
+KISS FFT (BSD-3-Clause adapted source)
+------------------------------------
+PeelKissFft512.cs: modified C# FFT reference based on the KISS FFT
+implementation pinned by kaldi-native-fbank:
+https://github.com/mborgerding/kissfft/tree/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec
+Copyright (c) 2003-2010, Mark Borgerding. All rights reserved.
+Copyright (c) 2003-2004, Mark Borgerding. All rights reserved.
+The first range is from kiss_fft.c, kiss_fft.h and _kiss_fft_guts.h; the
+second from kiss_fftr.c and kiss_fftr.h. Retained upstream COPYING and
+original BSD-3-Clause template are in LICENSES/KISS-FFT-COPYING.txt and
+LICENSES/KISS-FFT-UPSTREAM-BSD-3-Clause-template.txt. The complete
+BSD-3-Clause license with actual copyright is in LICENSES/KISS-FFT-BSD-3-Clause.txt.
+No upstream library binary or precomputed FFT coefficients are included.
+The C# implementation generates coefficients independently at load.
+Mark Borgerding and contributors do not endorse this project by attribution.
+
+These are source and licensing notices, not a statement of affiliation,
+model-provider approval, performance or general-platform qualification.

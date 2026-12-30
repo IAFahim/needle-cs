@@ -21,6 +21,7 @@ internal sealed class TranscriberMailbox
     readonly ManualResetEventSlim wake = new(false);
     readonly ManualResetEventSlim finished = new(true);
     int phase;
+    int resultVersion;
     int length;
     int language;
     double seconds;
@@ -62,16 +63,21 @@ internal sealed class TranscriberMailbox
     {
         state.Invalidate();
         state.Fail(why, audioSeconds);
+        Volatile.Write(ref resultVersion, state.Version);
         Volatile.Write(ref phase, Done);
         return true;
     }
 
     public void Cancel() => cancelQueued = true;
 
-    public bool TryTake()
+    public bool TryTake(out int version)
     {
+        version = 0;
         if (Volatile.Read(ref phase) != Done) return false;
+        var completed = Volatile.Read(ref resultVersion);
         Volatile.Write(ref phase, Idle);
+        if (completed == 0 || completed != state.Version || !state.HasResult) return false;
+        version = completed;
         return true;
     }
 
@@ -120,6 +126,7 @@ internal sealed class TranscriberMailbox
                     state.Fail(TranscriptWhy.Failed, seconds);
                 }
             }
+            Volatile.Write(ref resultVersion, state.Version);
             Volatile.Write(ref phase, Done);
             finished.Set();
             if (stopping) return;
@@ -155,9 +162,9 @@ public readonly partial struct Transcriber
     public bool TryTake(out Transcript transcript)
     {
         var state = State;
-        if (state.Mailbox is { } mailbox && mailbox.TryTake())
+        if (state.Mailbox is { } mailbox && mailbox.TryTake(out var version))
         {
-            transcript = new Transcript(state, state.Version);
+            transcript = new Transcript(state, version);
             return true;
         }
         transcript = default;
@@ -168,8 +175,8 @@ public readonly partial struct Transcriber
     {
         var state = State;
         var mailbox = state.Mailbox;
-        if (mailbox == null || !mailbox.WaitForResult() || !mailbox.TryTake()) throw new InvalidOperationException("nothing was posted to this transcriber, or its transcript was already taken");
-        return new Transcript(state, state.Version);
+        if (mailbox == null || !mailbox.WaitForResult() || !mailbox.TryTake(out var version)) throw new InvalidOperationException("nothing was posted to this transcriber, or its transcript was already taken");
+        return new Transcript(state, version);
     }
 
     static InvalidOperationException Running() => new("a posted transcription is still running on this transcriber; TryTake it first");
