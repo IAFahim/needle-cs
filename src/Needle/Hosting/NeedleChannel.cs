@@ -303,6 +303,8 @@ public readonly unsafe struct NeedleChannel
             throw new InvalidDataException("Corrupt Needle channel header.");
         var requests = (RingOps.Header*)(block + RequestHeaderOffset);
         var replies = (RingOps.Header*)(block + ReplyHeaderOffset((int)requestCells));
+        if (Volatile.Read(ref requests->Mask) != requestCells - 1 || Volatile.Read(ref replies->Mask) != replyCells - 1)
+            throw new InvalidDataException("Corrupt Needle channel ring mask.");
         var cancelSlots = (long*)(block + CancelOffset((int)requestCells, (int)replyCells));
         return new NeedleChannel(block, (long*)(block + SleepingOffset), requests, replies, cancelSlots, (int)cancelCells - 1);
     }
