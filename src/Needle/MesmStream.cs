@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
@@ -1316,5 +1318,61 @@ public sealed class MesmSpeechBackend : ISpeechBackend
         if (previous != 0) throw new InvalidOperationException("Cannot dispose an active Mesm speech backend.");
         stream.Dispose();
         if (ownsModel) model.Dispose();
+    }
+}
+
+internal static class MesmPinnedInstallation
+{
+    internal const string EngineId = "mesm-v5";
+    internal const string Locale = "en-US";
+    internal const string VoiceId = "v59_hq";
+    internal const string ModelRelativePath = "models/v59_hq.pdn5";
+    internal const string LexiconRelativePath = "frontend/us_neon.plx3";
+    internal const int ModelLength = 1056430;
+    internal const int LexiconLength = 440605;
+    internal const string ModelSha256 = "f8656f9cb331e641b0867854de3d38ec9430eacf8bfb1eac69e36dfc7bc28c89";
+    internal const string LexiconSha256 = "282215a2c8dff0bdabe12c454a40026a3fb2d620d7a3e1725cf02366fda174d3";
+
+    internal static string ValidateUnityHqDirectory(string directory, string unityDataPath) =>
+        SanoExternalInstallation.ValidateExternalDirectory(directory, unityDataPath, "Mesm HQ",
+            new[] { ModelRelativePath, LexiconRelativePath });
+
+    internal static MesmSpeechBackend OpenUnityHq(string directory, string unityDataPath) =>
+        OpenHq(ValidateUnityHqDirectory(directory, unityDataPath));
+
+    internal static MesmSpeechBackend OpenHq(string directory)
+    {
+        if (!SanoExternalInstallation.IsOrdinaryAbsolutePath(directory, Path.DirectorySeparatorChar == '\\'))
+            throw new ArgumentException("Mesm HQ requires an ordinary absolute local installation directory.", nameof(directory));
+        string root = Path.GetFullPath(directory);
+        if (string.Equals(root, Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Mesm HQ installation cannot be a filesystem root.", nameof(directory));
+        byte[] modelBytes = ReadPinned(Path.Combine(root, ModelRelativePath), ModelLength, ModelSha256);
+        byte[] lexiconBytes = ReadPinned(Path.Combine(root, LexiconRelativePath), LexiconLength, LexiconSha256);
+        var lexicon = Plx3Lexicon.Load(lexiconBytes);
+        var model = MesmModel.Load(modelBytes);
+        try { return new MesmSpeechBackend(model, lexicon.Phonemize, VoiceId, Locale, ownsModel: true); }
+        catch { model.Dispose(); throw; }
+    }
+
+    internal static byte[] ReadPinned(string path, int expectedLength, string expectedSha256)
+    {
+        if (!File.Exists(path)) throw new FileNotFoundException("Missing pinned Mesm asset: " + path, path);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length != expectedLength) throw new InvalidDataException("Pinned Mesm asset length mismatch: " + path);
+        var bytes = new byte[expectedLength];
+        int read = 0;
+        while (read < bytes.Length)
+        {
+            int count = input.Read(bytes, read, bytes.Length - read);
+            if (count == 0) throw new InvalidDataException("Pinned Mesm asset ended early: " + path);
+            read += count;
+        }
+        if (input.ReadByte() != -1) throw new InvalidDataException("Pinned Mesm asset grew while reading: " + path);
+        using var sha = SHA256.Create();
+        string actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        if (!string.Equals(actual, expectedSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("Pinned Mesm asset SHA256 mismatch: " + path);
+        return bytes;
     }
 }

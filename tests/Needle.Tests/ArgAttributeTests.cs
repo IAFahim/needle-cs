@@ -126,6 +126,75 @@ public sealed unsafe class ArgAttributeTests
         Assert.True(outcome.HasFlag(RepairOutcome.Invalid));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManagedCallJsonPreservesActualOutOfRangeFlag(bool keepValidSibling)
+    {
+        var query = keepValidSibling ? "set the volume to 400 and go to the tower" : "set the volume to 150";
+        var generated = keepValidSibling
+            ? """[{"name":"set_volume","arguments":{"level":400}},{"name":"move_to","arguments":{"x":12.5,"y":-3}}]"""
+            : Call("set_volume", """{"level":150}""");
+        var (repaired, outcome, ungrounded) = new JsonRig().Run(query, generated);
+        Assert.Equal(keepValidSibling ? """[{"name":"move_to","arguments":{"x":12.5,"y":-3}}]""" : "[]", repaired);
+        Assert.Empty(ungrounded);
+        var flags = NeedleSession.ToFlags(outcome);
+        Assert.True(flags.HasFlag(ReplyFlags.Invalid));
+
+        using var restored = System.Text.Json.JsonDocument.Parse(repaired);
+        var calls = new System.Collections.Generic.List<FunctionCall>();
+        foreach (var call in restored.RootElement.EnumerateArray())
+            calls.Add(new FunctionCall(call.GetProperty("name").GetString()!, call.GetProperty("arguments").GetRawText()));
+        var validation = new CallValidation(flags.HasFlag(ReplyFlags.Repaired), flags.HasFlag(ReplyFlags.Negated),
+            flags.HasFlag(ReplyFlags.Invalid), Array.Empty<string>());
+        var result = new CallResult { Validation = validation, FunctionCalls = calls, Confidence = 0.9f };
+        Assert.True(result.Validation.Invalid);
+        Assert.False(result.Validation.IsClean);
+
+        using var parsed = System.Text.Json.JsonDocument.Parse(result.ToJson());
+        var root = parsed.RootElement;
+        Assert.True(root.GetProperty("success").GetBoolean());
+        Assert.Equal(keepValidSibling ? "call" : "respond", root.GetProperty("type").GetString());
+        Assert.Equal(keepValidSibling ? 1 : 0, root.GetProperty("function_calls").GetArrayLength());
+        if (keepValidSibling)
+        {
+            var sibling = root.GetProperty("function_calls")[0];
+            Assert.Equal("move_to", sibling.GetProperty("name").GetString());
+            Assert.Equal(12.5, sibling.GetProperty("arguments").GetProperty("x").GetDouble());
+            Assert.Equal(-3, sibling.GetProperty("arguments").GetProperty("y").GetInt32());
+        }
+        var wireValidation = root.GetProperty("validation");
+        Assert.Equal(validation.Repaired, wireValidation.GetProperty("repaired").GetBoolean());
+        Assert.Equal(validation.Negated, wireValidation.GetProperty("negation").GetBoolean());
+        Assert.Equal(0, wireValidation.GetProperty("ungrounded").GetArrayLength());
+        Assert.True(wireValidation.TryGetProperty("invalid", out var invalid));
+        Assert.True(invalid.GetBoolean());
+    }
+
+    [Fact]
+    public void ManagedCallJsonRepresentsCleanValidationAsFalse()
+    {
+        var result = new CallResult { Validation = CallValidation.Clean, Confidence = 0.9f };
+        Assert.True(result.Validation.IsClean);
+        using var parsed = System.Text.Json.JsonDocument.Parse(result.ToJson());
+        var validation = parsed.RootElement.GetProperty("validation");
+        Assert.True(validation.TryGetProperty("invalid", out var invalid));
+        Assert.False(invalid.GetBoolean());
+    }
+
+    [Fact]
+    public void ManagedCallJsonRetainsOtherValidationFields()
+    {
+        var result = new CallResult { Validation = new CallValidation(true, true, false, new[] { "move_to_said.x" }), Confidence = 0.9f };
+        using var parsed = System.Text.Json.JsonDocument.Parse(result.ToJson());
+        var validation = parsed.RootElement.GetProperty("validation");
+        Assert.True(validation.GetProperty("repaired").GetBoolean());
+        Assert.True(validation.GetProperty("negation").GetBoolean());
+        var ungrounded = validation.GetProperty("ungrounded");
+        Assert.Equal(1, ungrounded.GetArrayLength());
+        Assert.Equal("move_to_said.x", ungrounded[0].GetString());
+    }
+
     [Fact]
     public void InferredCoordinatesPassTheGroundingGate()
     {
@@ -142,6 +211,54 @@ public sealed unsafe class ArgAttributeTests
         var (_, outcome, ungrounded) = new JsonRig().Run("go to the tower", Call("move_to_said", """{"x":12.5,"y":-3}"""));
         Assert.True(outcome.HasFlag(RepairOutcome.Ungrounded));
         Assert.Equal("move_to_said.x move_to_said.y", ungrounded);
+    }
+
+    [Theory]
+    [InlineData("move to x -3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x minus three and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x negative 3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "")]
+    [InlineData("move to x 12.5 and y -0.5", "{\"x\":12.5,\"y\":-0.5}", "")]
+    [InlineData("move to x -3 and y -0.5", "{\"x\":-3,\"y\":-0.5}", "")]
+    [InlineData("move to x 3 and y 12.5", "{\"x\":3,\"y\":12.5}", "")]
+    [InlineData("move to x zero and y 12.5", "{\"x\":0,\"y\":12.5}", "")]
+    [InlineData("move to x 3 and y 12.5", "{\"x\":-3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("go to the tower", "{\"x\":-3,\"y\":12.5}", "move_to_said.x move_to_said.y")]
+    [InlineData("move to x -3 and y 12.5", "{\"x\":3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("move to x minus three and y 12.5", "{\"x\":3,\"y\":12.5}", "move_to_said.x")]
+    [InlineData("move to x minus twenty five and y 12.5", "{\"x\":-25,\"y\":12.5}", "")]
+    [InlineData("move to x minus twenty five and y 12.5", "{\"x\":25,\"y\":12.5}", "move_to_said.x")]
+    public void ExplicitSignedMapCoordinatesRemainGrounded(string query, string arguments, string expectedUngrounded)
+    {
+        var generated = Call("move_to_said", arguments);
+        var (json, outcome, ungrounded) = new JsonRig().Run(query, generated);
+        Assert.Equal(generated, json);
+        Assert.False(outcome.HasFlag(RepairOutcome.Invalid));
+        Assert.Equal(expectedUngrounded, ungrounded);
+        Assert.Equal(expectedUngrounded.Length != 0, outcome.HasFlag(RepairOutcome.Ungrounded));
+    }
+
+    [Theory]
+    [InlineData("2026-12-25", 12)]
+    [InlineData("555-123-4567", 123)]
+    [InlineData("tile-3", 3)]
+    public void OrdinaryIdentifierHyphensDoNotBecomeNegativeNumericSigns(string source, double magnitude)
+    {
+        var text = new RepairText(128);
+        text.Load(Encoding.UTF8.GetBytes(source));
+        Assert.True(text.HasSignedNumber(magnitude));
+        Assert.False(text.HasSignedNumber(-magnitude));
+    }
+
+    [Fact]
+    public void AnAppendedTurnKeepsSignedNumberSeparateFromPreamble()
+    {
+        var text = new RepairText(128);
+        text.Load("system example 3"u8);
+        text.Append("move to x -3"u8);
+        Assert.True(text.HasSignedNumber(3));
+        Assert.True(text.HasSignedNumber(-3));
+        Assert.False(text.HasTurnNumber(3));
+        Assert.True(text.HasTurnNumber(-3));
     }
 
     [Fact]
