@@ -229,6 +229,7 @@ public sealed class SpeakStream : IDisposable
     readonly int chunk;
     readonly int lookahead;
     readonly int space;
+    int? lastPhoneme;
     bool finished;
     const int LongClause = 160;
     static readonly string[] Abbreviations = { "mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "prof", "inc", "ltd", "co", "no", "fig", "approx" };
@@ -268,6 +269,7 @@ public sealed class SpeakStream : IDisposable
     {
         if (finished) throw new InvalidOperationException("the stream is finished; start a new one");
         foreach (var id in phonemeIds) ids.Add(id);
+        if (!phonemeIds.IsEmpty) lastPhoneme = phonemeIds[phonemeIds.Length - 1];
         Drain(sink, false);
     }
 
@@ -315,8 +317,14 @@ public sealed class SpeakStream : IDisposable
         if (piece.Trim().Length == 0) return;
         var phonemes = g2p.Phonemize(piece);
         if (phonemes.Length == 0) return;
-        if (space >= 0 && ids.Count > 1 && ids[ids.Count - 1] != space && !char.IsPunctuation(phonemes[0])) ids.Add(space);
-        tts.Vocabulary.Encode(phonemes, ids);
+        bool separator = space >= 0 && lastPhoneme.HasValue && lastPhoneme.Value != space && !char.IsPunctuation(phonemes[0]);
+        if (separator) ids.Add(space);
+        if (tts.Vocabulary.Encode(phonemes, ids) == 0)
+        {
+            if (separator) ids.RemoveAt(ids.Count - 1);
+            return;
+        }
+        lastPhoneme = ids[ids.Count - 1];
     }
 
     void Drain(AudioSink sink, bool force)
