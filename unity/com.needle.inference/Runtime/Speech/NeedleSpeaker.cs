@@ -7,6 +7,12 @@ using UnityEngine.Events;
 
 namespace Needle
 {
+    public enum NeedleSpeakerEngine
+    {
+        Chotu = 0,
+        MesmV59Hq = 1,
+    }
+
     public enum NeedleSpeakerVoice
     {
         Heart,
@@ -30,7 +36,10 @@ namespace Needle
         [Tooltip("The Audio Source that plays the speech. Its volume, pitch and 3D settings apply.")]
         public AudioSource Output;
 
-        [Tooltip("Who speaks. Emma and Lewis are British, the others American.")]
+        [Tooltip("Speech engine, sampled when the component is enabled. Chotu remains the default.")]
+        public NeedleSpeakerEngine Engine = NeedleSpeakerEngine.Chotu;
+
+        [Tooltip("Who speaks in Chotu mode. Emma and Lewis are British, the others American.")]
         public NeedleSpeakerVoice Voice = NeedleSpeakerVoice.Heart;
 
         [Tooltip("Folder in Assets/StreamingAssets with the Chotu-TTS model and voices.")]
@@ -39,18 +48,44 @@ namespace Needle
         [Tooltip("Folder in Assets/StreamingAssets with the pronunciation lexicons.")]
         public string LexiconFolder = "misaki";
 
+        [Tooltip("Optional Mesm HQ: absolute local web/v5 installation outside Assets and Packages, containing models/v59_hq.pdn5 and frontend/us_neon.plx3. Files are verified and never downloaded by the component.")]
+        public string MesmInstallationFolder = string.Empty;
+
         [Tooltip("Spoken once when the scene starts. Leave empty for silence.")]
         public string SayOnStart = string.Empty;
 
         [Tooltip("Raised with the reason when speech cannot be loaded or made.")]
         public NeedleSpeakerFailed OnFailed = new NeedleSpeakerFailed();
 
+        sealed class LoadedSpeech : IDisposable
+        {
+            readonly TextToSpeech chotu;
+            readonly ISpeechBackend mesm;
+
+            public LoadedSpeech(TextToSpeech speech) => chotu = speech;
+            public LoadedSpeech(ISpeechBackend speech) => mesm = speech;
+
+            public int SampleRate => chotu != null ? chotu.SampleRate : mesm.SampleRate;
+
+            public float[] Speak(string line, NeedleSpeakerVoice voice) => chotu != null
+                ? chotu.Speak(line, VoiceFile(voice))
+                : SpeechSynthesis.Speak(mesm, MesmPinnedInstallation.EngineId, MesmPinnedInstallation.Locale,
+                    MesmPinnedInstallation.VoiceId, MesmModel.SampleRate, line, validateFinitePcm: true);
+
+            public void Dispose()
+            {
+                if (chotu != null) chotu.Dispose();
+                else mesm.Dispose();
+            }
+        }
+
         readonly Queue<(string Text, NeedleSpeakerVoice Voice)> lines = new Queue<(string, NeedleSpeakerVoice)>();
-        Task<TextToSpeech> loading;
+        Task<LoadedSpeech> loading;
         Task<float[]> making;
         string makingLine;
         AudioClip clip;
 
+        public NeedleSpeakerEngine ActiveEngine { get; private set; }
         public bool IsReady => loading != null && loading.Status == TaskStatus.RanToCompletion;
         public bool IsBusy => lines.Count > 0 || making != null || IsSpeaking;
         public bool IsSpeaking => Output != null && clip != null && Output.clip == clip && Output.isPlaying;
@@ -75,15 +110,29 @@ namespace Needle
         void OnEnable()
         {
             Error = null;
+            ActiveEngine = Engine;
             if (Output == null)
             {
                 Fail("Assign an Audio Source to the Needle Speaker's Output.");
                 return;
             }
 
-            string model = Path.Combine(Application.streamingAssetsPath, ModelFolder);
-            string lexicon = Path.Combine(Application.streamingAssetsPath, LexiconFolder);
-            loading = Task.Run(() => new TextToSpeech(model, lexicon));
+            switch (ActiveEngine)
+            {
+                case NeedleSpeakerEngine.Chotu:
+                    string model = Path.Combine(Application.streamingAssetsPath, ModelFolder);
+                    string lexicon = Path.Combine(Application.streamingAssetsPath, LexiconFolder);
+                    loading = Task.Run(() => new LoadedSpeech(new TextToSpeech(model, lexicon)));
+                    break;
+                case NeedleSpeakerEngine.MesmV59Hq:
+                    string installation = MesmInstallationFolder;
+                    string unityDataPath = Application.dataPath;
+                    loading = Task.Run(() => new LoadedSpeech(MesmPinnedInstallation.OpenUnityHq(installation, unityDataPath)));
+                    break;
+                default:
+                    Fail("Unknown Needle Speaker engine: " + ActiveEngine);
+                    break;
+            }
         }
 
         void Start() => Say(SayOnStart);
@@ -99,7 +148,7 @@ namespace Needle
             clip = null;
         }
 
-        static void Release(Task<TextToSpeech> loaded, Task<float[]> inUse)
+        static void Release(Task<LoadedSpeech> loaded, Task<float[]> inUse)
         {
             if (loaded == null) return;
             Task lastUse = inUse == null ? (Task)loaded : Task.WhenAll(loaded, inUse);
@@ -126,12 +175,12 @@ namespace Needle
             if (IsReady && making == null && lines.Count > 0 && !IsSpeaking) MakeNextLine(loading.Result);
         }
 
-        void MakeNextLine(TextToSpeech speech)
+        void MakeNextLine(LoadedSpeech speech)
         {
             var (line, voice) = lines.Dequeue();
             Error = null;
             makingLine = line;
-            making = Task.Run(() => speech.Speak(line, VoiceFile(voice)));
+            making = Task.Run(() => speech.Speak(line, voice));
         }
 
         void PlayFinishedLine()
