@@ -71,6 +71,9 @@ public sealed class EnglishG2P
 
     public bool British => british;
 
+    internal EnglishG2P WithUnknownWords(UnknownWords value) =>
+        value == unknown ? this : new EnglishG2P(golds, silvers, british, value);
+
     public EnglishG2P(string goldJsonPath, string silverJsonPath, bool british = false, UnknownWords unknown = UnknownWords.Spell)
         : this(PronunciationLexicon.FromJsonFile(goldJsonPath), PronunciationLexicon.FromJsonFile(silverJsonPath), british, unknown)
     {
