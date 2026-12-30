@@ -46,6 +46,7 @@ portable_cases=(
     WavTestsEmptyInput
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
+    SpeechSynthesisTestsChotuCapacityBounds
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents

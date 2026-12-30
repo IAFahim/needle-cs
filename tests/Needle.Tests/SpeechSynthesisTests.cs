@@ -162,6 +162,73 @@ public sealed class SpeechSynthesisTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    static bool ConstructorCountersEnabled()
+    {
+        if (Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_CHOTU_ALLOC_COUNTERS") == "1")
+            Assert.True(Mem.CountersEnabled, "The dedicated Chotu constructor regression must load a counter-enabled library.");
+        return Mem.CountersEnabled;
+    }
+
+    [Fact]
+    public void ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation()
+    {
+        var counters = ConstructorCountersEnabled();
+        var model = SpeechAssets.Model;
+        var invalid = new[] { Array.Empty<float>(), new float[ChotuVoice.Dim - 1], new float[ChotuVoice.Dim + 1] };
+        var beforeAllocs = Mem.Allocations;
+        var beforeBytes = Mem.AllocatedBytes;
+        foreach (var voice in invalid)
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+            {
+                using var rejected = new ChotuStream(model, voice, maxTokens: 16, initialFrames: 32);
+            });
+            Assert.Equal($"a voice has {ChotuVoice.Dim} values, got {voice.Length}", error.Message);
+        }
+        var precedence = Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            using var rejected = new ChotuStream(model, Array.Empty<float>(), maxTokens: 0, initialFrames: 32);
+        });
+        Assert.Equal("maxTokens", precedence.ParamName);
+        if (counters)
+        {
+            var allocations = Mem.Allocations - beforeAllocs;
+            var bytes = Mem.AllocatedBytes - beforeBytes;
+            Assert.True(allocations == 0 && bytes == 0, $"Invalid voice constructors allocated {allocations} native blocks ({bytes} requested bytes).");
+        }
+    }
+
+    [Fact]
+    public void ChotuStreamConstructorValidVoiceStillProducesResettablePcm()
+    {
+        var counters = ConstructorCountersEnabled();
+        var c = SpeechAssets.Cases().First();
+        var model = SpeechAssets.Model;
+        var beforeAllocs = Mem.Allocations;
+        var beforeBytes = Mem.AllocatedBytes;
+        using var stream = new ChotuStream(model, c.Voice, c.Chunk + c.Lookahead, 32);
+        if (counters)
+        {
+            Assert.Equal(2L, Mem.Allocations - beforeAllocs);
+            Assert.True(Mem.AllocatedBytes > beforeBytes);
+        }
+
+        var commit = Math.Min(c.Chunk, c.Ids.Length);
+        var take = Math.Min(c.Ids.Length, commit + c.Lookahead);
+        var input = new ReadOnlySpan<int>(c.Ids, 0, take);
+        var buffer = new float[ChotuStream.MaxSamples(commit)];
+        var n = stream.Step(input, commit, buffer);
+        Assert.Equal(c.Steps[0], n);
+        Assert.True(n > 0);
+        var expected = buffer.AsSpan(0, n).ToArray();
+        Assert.All(expected, sample => Assert.True(float.IsFinite(sample)));
+        stream.Reset();
+        Assert.Equal(0L, stream.PhonemePosition);
+        Assert.Equal(0L, stream.FramePosition);
+        Assert.Equal(n, stream.Step(input, commit, buffer));
+        Assert.Equal(expected, buffer.AsSpan(0, n).ToArray());
+    }
+
     [Fact]
     public void VoiceBlendIsTheWeightedMean()
     {
