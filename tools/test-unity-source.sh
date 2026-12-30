@@ -49,6 +49,7 @@ portable_cases=(
     MesmTestsPlx3Validation
     SpeechKernelTests.RealFftMatchesTheDefinition
     SpeechSynthesisTestsChotuCapacityBounds
+    SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
     SpeechSynthesisTestsUnknownWordPolicy
     SpeechSynthesisTestsMissingStreamLexicon
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
