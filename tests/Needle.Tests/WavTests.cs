@@ -126,6 +126,59 @@ public sealed class WavTests
         Assert.Throws<ArgumentException>(() => Wav.Resample(input, 1062, 16000, new float[7999]));
     }
 
+    [Theory]
+    [InlineData(48000, 16000, 0, 0)]
+    [InlineData(48000, 16000, 3, 1)]
+    [InlineData(44101, 16000, 0, 4)]
+    [InlineData(16000, 48000, 4, 0)]
+    [InlineData(16000, 16000, 0, 3)]
+    [InlineData(16000, 16000, 3, 0)]
+    public void OverlappingSpanResamplingMatchesIndependentInput(int from, int to, int inputStart, int outputStart)
+    {
+        const int inputLength = 96;
+        int outputLength = Wav.ResampledLength(inputLength, from, to);
+        var backing = new float[Math.Max(inputStart + inputLength, outputStart + outputLength + 3)];
+        Array.Fill(backing, -3.25f);
+        for (int i = 0; i < inputLength; i++) backing[inputStart + i] = ((i * 37) % 101 - 50) / 50f;
+        var before = (float[])backing.Clone();
+        var expected = Wav.Resample(before.AsSpan(inputStart, inputLength).ToArray(), from, to);
+        int written = Wav.Resample(backing.AsSpan(inputStart, inputLength), from, to,
+            backing.AsSpan(outputStart, outputLength + 3));
+        Assert.Equal(outputLength, written);
+        Assert.Equal(expected, backing.AsSpan(outputStart, written).ToArray());
+        for (int i = 0; i < backing.Length; i++)
+            if (i < outputStart || i >= outputStart + written) Assert.Equal(before[i], backing[i]);
+    }
+
+    [Fact]
+    public void UnwrittenDestinationOverlapDoesNotAllocateOrChangeInput()
+    {
+        const int inputStart = 40, inputLength = 96, from = 48000, to = 16000;
+        var backing = new float[inputStart + inputLength];
+        Array.Fill(backing, -3.25f);
+        for (int i = 0; i < inputLength; i++) backing[inputStart + i] = ((i * 37) % 101 - 50) / 50f;
+        var before = (float[])backing.Clone();
+        var expected = Wav.Resample(before.AsSpan(inputStart, inputLength).ToArray(), from, to);
+        Wav.Resample(backing.AsSpan(inputStart, inputLength), from, to, backing);
+        Assert.True(GC.TryStartNoGCRegion(1024 * 1024), "Could not reserve a no-GC region for the resampler allocation check.");
+        long allocated;
+        int written;
+        try
+        {
+            long initial = GC.GetAllocatedBytesForCurrentThread();
+            written = Wav.Resample(backing.AsSpan(inputStart, inputLength), from, to, backing);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - initial;
+        }
+        finally
+        {
+            GC.EndNoGCRegion();
+        }
+        Assert.Equal(expected.Length, written);
+        Assert.Equal(0, allocated);
+        Assert.Equal(expected, backing.AsSpan(0, written).ToArray());
+        for (int i = written; i < backing.Length; i++) Assert.Equal(before[i], backing[i]);
+    }
+
     [Fact]
     public void PolyphaseResamplingMatchesTheDirectWindowedSinc()
     {
