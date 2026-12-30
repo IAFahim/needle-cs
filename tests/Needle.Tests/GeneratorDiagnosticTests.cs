@@ -155,6 +155,50 @@ public sealed class GeneratorDiagnosticTests
         Assert.Contains("non-generic interfaces", diagnostic.GetMessage());
     }
 
+    [Theory]
+    [InlineData("@event", "event", false)]
+    [InlineData("@default", "default", true)]
+    [InlineData("@class", "class", false)]
+    [InlineData("Run", "run", false)]
+    [InlineData("Run", "run", true)]
+    public void ModernToolsWithEscapedEnumMembersCompileAsCSharp9(string identifier, string alias, bool optional)
+    {
+        var defaultValue = optional ? $" = Mode.{identifier}" : "";
+        var result = Run($$"""
+            public enum Mode { {{identifier}}, Idle }
+            [Tools] public partial interface IControls
+            {
+                [Description("Set a mode.")] void SetMode(Mode mode{{defaultValue}});
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"\\\"enum\\\":[\\\"{alias}\\\",\\\"idle\\\"]", result.Generated);
+        Assert.Empty(result.Errors);
+    }
+
+    [Theory]
+    [InlineData("@event", "event", false)]
+    [InlineData("@default", "default", true)]
+    [InlineData("@class", "class", false)]
+    [InlineData("Run", "run", false)]
+    [InlineData("Run", "run", true)]
+    public void LegacyToolsWithEscapedEnumMembersCompileAsCSharp9(string identifier, string alias, bool optional)
+    {
+        var defaultValue = optional ? $" = Mode.{identifier}" : "";
+        var result = Run($$"""
+            public enum Mode { {{identifier}}, Idle }
+            [NeedleTools] public partial interface IControls
+            {
+                [Tool("Set a mode.")] void SetMode(Mode mode{{defaultValue}});
+            }
+            """);
+        Assert.Empty(result.Needle);
+        Assert.Contains($"case \"{alias}\": return global::Mode.", result.Generated);
+        Assert.Empty(result.Errors);
+        Assert.Contains($"case \"{alias}\": return global::Mode.{identifier};", result.Generated);
+        if (optional) Assert.Contains($": global::Mode.{identifier}", result.Generated);
+    }
+
     [Fact]
     public void UnbindableParameterTypeIsNdg001()
     {
