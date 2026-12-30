@@ -41,6 +41,7 @@ portable_cases=(
     ChunkParityTests
     BatchedDecodeTests.EngineBatchMatchesSingleFeed
     SessionTests
+    ArgAttributeTests.ManagedCallJson
     KernelTests.HadamardIsOrthonormalAndSelfInverse
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
