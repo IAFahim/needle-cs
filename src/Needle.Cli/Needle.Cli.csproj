@@ -18,4 +18,13 @@
   <ItemGroup>
     <ProjectReference Include="..\Needle\Needle.csproj" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(EnableExperimentalPeelRecognition)' == 'true'">
+    <DefineConstants>$(DefineConstants);NEEDLE_EXPERIMENTAL_PEEL_RECOGNITION</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableExperimentalPeelRecognition)' != 'true'">
+    <Compile Remove="PeelRuntime/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableExperimentalPeelRecognition)' == 'true'">
+    <None Update="PeelRuntime/NOTICE;PeelRuntime/LICENSES/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

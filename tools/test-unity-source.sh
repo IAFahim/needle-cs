@@ -45,12 +45,13 @@ portable_cases=(
     KernelTests.FakeA8SnapsToTheInt8Grid
     RealFftSizeKernelTests
     SpeechKernelTests.RealFftMatchesTheDefinition
+    SpeechSynthesisTestsChotuCapacityBounds
+    SpeechSynthesisTestsUnknownWordPolicy
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
     TurnStreamTests.PostedTurnsReportProgressAndMatchAsking
     TurnStreamTests.EventViewsGoStaleWithTheNextTurn
-    SpeechSynthesisTestsUnknownWordPolicy
 )
 filter=""
 for name in "${portable_cases[@]}"; do
