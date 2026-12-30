@@ -153,6 +153,30 @@ using var voice = new VoiceSession(model, speech, toolsJson);
 var voiceCall = voice.Complete(pcm);
 ```
 
+### Validate a local Peel Listen 1 pack
+
+The CLI can verify an explicitly installed [Peel Listen 1](https://huggingface.co/BananaPeelLabs/peel-listen-1/tree/e0b0d515b74bdc63f7ca8dd63a95493038d35392/71mb) 71mb INT8 pack before further integration:
+
+```sh
+needle peel-check /path/to/local/71mb
+```
+
+The command requires the pinned `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt` from revision `e0b0d515b74bdc63f7ca8dd63a95493038d35392`. It checks file lengths and SHA-256 identities, parses the bounded local initializer payloads, verifies token IDs, and reports the counts. Missing, truncated, modified or other model variants fail with a nonzero exit code. No files are downloaded, produced or rewritten. This command is validation only and never runs speech recognition. The default `transcribe` and `VoiceSession` paths still use Whistle; the separate experimental Peel recognition command requires the explicit opt-in build below. Keep the original model license and attribution with externally installed assets.
+
+### Experimental offline Peel recognition (opt-in development build)
+
+The default CLI remains unchanged. An explicitly enabled, experimental managed build can test the pinned local 71mb model with the separate greedy command:
+
+```sh
+dotnet build src/Needle.Cli -c Release -p:PublishAot=false -p:EnableExperimentalPeelRecognition=true
+dotnet src/Needle.Cli/bin/Release/net10.0/needle.dll peel-recognize /path/to/local/71mb clip.wav --wav
+dotnet src/Needle.Cli/bin/Release/net10.0/needle.dll peel-recognize /path/to/local/71mb clip.f32 --pcm-f32le
+```
+
+The experimental command accepts strict mono PCM16 RIFF/WAVE at 16 kHz (bounded LIST/JUNK metadata only), or normalized little-endian float32 mono PCM at 16 kHz. It accepts 1,360–480,000 samples, with no resampling or streaming. It uses the same pinned original local ONNX files and token table; no model data is distributed or downloaded. It emits one JSON object after a complete successful request, with the raw model token text, an independently defined local punctuation/case display, and token IDs, zero-based local encoder frames and seconds on the 40 ms frame lattice. Local frame times are not word or absolute alignment. Invalid input, failed authentication, inference errors and cooperative cancellation produce no successful output. Whistle, VoiceSession and default builds do not use this command.
+
+This experimental path is not a released or performance-qualified provider. Keep all upstream source and model notices; native AOT, Unity, physical CPU and wider recognition quality are separate gates.
+
 ### Text-to-Speech
 
 `TextToSpeech` speaks English with [Chotu-TTS v0.3](https://huggingface.co/KingNish/Chotu-TTS-v0.3), a 0.8M-parameter streaming model with 8 built-in voices, 24 kHz output and voice blending. The network, vocoder and English phonemizer (a C# port of [misaki](https://github.com/hexgrad/misaki)) run natively in C#: no onnxruntime, no Python, no espeak, and no managed allocation per streaming step.
@@ -174,6 +198,17 @@ Text pushed into a `SpeakStream` is spoken as soon as a clause is complete, in s
 needle say ref/chotu "The voice you are hearing fits inside four megabytes." out.wav --voice bf_emma
 needle bench-tts ref/chotu --reps 20
 ```
+
+#### Mesm-TTS v5.9
+
+`MesmModel`, `MesmStream`, `MesmSpeechBackend`, and standalone `Plx3Lexicon` run [Mesm-TTS v5.9](https://huggingface.co/mesmertech/mesm-tts) (`v59_hq.pdn5` 1.32 MB weights, `v59_turbo.pdn5` 0.95 MB weights, Apache-2.0) natively in C# with zero managed allocations on the warm hot path, `Avx512Bw` / `AvxVnni` / `Avx2` / `NeonDot` / `Neon` / `Scalar` dispatch, and an incremental per-layer streaming cache (`STEP = 48`).
+
+```sh
+needle say-mesm v59_hq.pdn5 "Mesm TTS runs natively in C#." out.wav --lexicon us_neon.plx3
+needle bench-mesm v59_hq.pdn5 --lexicon us_neon.plx3 --reps 20
+```
+
+For Linux desktops (including Firefox Read Aloud via Speech Dispatcher), [`tools/speechd/`](tools/speechd/) provides persistent user-space setup for both the native `needle speechd` module (`--native`, Heart & Heart-Turbo) and the Node.js `sd_mesm.mjs` module (`--node`, 11 voices), streaming 24 kHz mono `f32le` PCM to `pw-play` with `paplay` fallback. Weights are downloaded at install time and are never committed to this repository.
 
 ## Performance
 
@@ -219,6 +254,24 @@ One core of a 2.3 GHz Xeon (AVX-512), `taskset -c 0`, chunk 8 and lookahead 8, t
 | needle-cs, scalar (`NEEDLE_SCALAR=1`) | 0.097 | 10x | 61 ms |
 
 The C# engine reproduces onnxruntime's fp32 audio at 57 to 68 dB signal-to-noise ratio on every path, with the same frame count and durations. `SpeechSynthesisTests` holds it to at least 50 dB on five golden cases. The weights take 3.6 MB, and the whole `bench-tts` process peaks at 24 MB of resident memory.
+
+#### Mesm-TTS v5.9 vs Node 26 WASM vs Chotu-TTS (Ryzen 5 8500G)
+
+NativeAOT (`Avx512Bw` tier, `0 B` managed allocation per warm rep) interleaved across 3 rounds of 20 reps against Node 26 `pdn_v5_r.wasm` (Relaxed SIMD) on identical phoneme IDs, and Chotu-TTS v0.3 (`Vector512`) on `BenchTts.DefaultText`:
+
+| Engine / Case | Audio | Best | Median | Speed | First chunk | Warm alloc |
+|---|---:|---:|---:|---:|---:|---:|
+| Mesm `v59_hq` NativeAOT (`short_4s`) | 4.17 s | 4.74 ms | 5.81 ms | 882x RT | 1.86 ms | 0 B |
+| Mesm `v59_hq` Node 26 `pdn_v5_r.wasm` (`short_4s`) | 4.17 s | 5.78 ms | 6.30 ms | 723x RT | 1.73 ms | — |
+| Mesm `v59_hq` NativeAOT (`passage_16s`) | 15.68 s | 18.04 ms | 18.76 ms | 869x RT | 5.71 ms | 0 B |
+| Mesm `v59_hq` Node 26 `pdn_v5_r.wasm` (`passage_16s`) | 15.62 s | 21.06 ms | 23.28 ms | 742x RT | 4.32 ms | — |
+| Mesm `v59_turbo` NativeAOT (`short_4s`) | 4.17 s | 3.96 ms | 4.42 ms | 1054x RT | 1.52 ms | 0 B |
+| Mesm `v59_turbo` Node 26 `pdn_v5_r.wasm` (`short_4s`) | 4.15 s | 3.96 ms | 4.06 ms | 1048x RT | 1.21 ms | — |
+| Mesm `v59_turbo` NativeAOT (`passage_16s`) | 15.93 s | 15.03 ms | 17.27 ms | 1060x RT | 4.69 ms | 0 B |
+| Mesm `v59_turbo` Node 26 `pdn_v5_r.wasm` (`passage_16s`) | 15.82 s | 14.70 ms | 15.81 ms | 1076x RT | 3.28 ms | — |
+| Mesm `v59_hq` NativeAOT (`DefaultText`) | 17.43 s | 20.04 ms | 25.21 ms | 870x RT | 6.24 ms | 0 B |
+| Mesm `v59_turbo` NativeAOT (`DefaultText`) | 17.77 s | 19.11 ms | 22.28 ms | 930x RT | 5.13 ms | 0 B |
+| Chotu-TTS v0.3 NativeAOT (`DefaultText`) | 16.69 s | 55.36 ms | 55.36 ms | 301x RT | 1.96 ms | 0 B |
 
 ### Reference numbers on an i9-14900K, NativeAOT
 

@@ -162,12 +162,147 @@ public sealed class SpeechSynthesisTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    static bool ConstructorCountersEnabled()
+    {
+        if (Environment.GetEnvironmentVariable("NEEDLE_REQUIRE_CHOTU_ALLOC_COUNTERS") == "1")
+            Assert.True(Mem.CountersEnabled, "The dedicated Chotu constructor regression must load a counter-enabled library.");
+        return Mem.CountersEnabled;
+    }
+
+    [Fact]
+    public void ChotuStreamConstructorRejectsInvalidVoicesBeforeNativeAllocation()
+    {
+        var counters = ConstructorCountersEnabled();
+        var model = SpeechAssets.Model;
+        var invalid = new[] { Array.Empty<float>(), new float[ChotuVoice.Dim - 1], new float[ChotuVoice.Dim + 1] };
+        var beforeAllocs = Mem.Allocations;
+        var beforeBytes = Mem.AllocatedBytes;
+        foreach (var voice in invalid)
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+            {
+                using var rejected = new ChotuStream(model, voice, maxTokens: 16, initialFrames: 32);
+            });
+            Assert.Equal($"a voice has {ChotuVoice.Dim} values, got {voice.Length}", error.Message);
+        }
+        var precedence = Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            using var rejected = new ChotuStream(model, Array.Empty<float>(), maxTokens: 0, initialFrames: 32);
+        });
+        Assert.Equal("maxTokens", precedence.ParamName);
+        if (counters)
+        {
+            var allocations = Mem.Allocations - beforeAllocs;
+            var bytes = Mem.AllocatedBytes - beforeBytes;
+            Assert.True(allocations == 0 && bytes == 0, $"Invalid voice constructors allocated {allocations} native blocks ({bytes} requested bytes).");
+        }
+    }
+
+    [Fact]
+    public void ChotuStreamConstructorValidVoiceStillProducesResettablePcm()
+    {
+        var counters = ConstructorCountersEnabled();
+        var c = SpeechAssets.Cases().First();
+        var model = SpeechAssets.Model;
+        var beforeAllocs = Mem.Allocations;
+        var beforeBytes = Mem.AllocatedBytes;
+        using var stream = new ChotuStream(model, c.Voice, c.Chunk + c.Lookahead, 32);
+        if (counters)
+        {
+            Assert.Equal(2L, Mem.Allocations - beforeAllocs);
+            Assert.True(Mem.AllocatedBytes > beforeBytes);
+        }
+
+        var commit = Math.Min(c.Chunk, c.Ids.Length);
+        var take = Math.Min(c.Ids.Length, commit + c.Lookahead);
+        var input = new ReadOnlySpan<int>(c.Ids, 0, take);
+        var buffer = new float[ChotuStream.MaxSamples(commit)];
+        var n = stream.Step(input, commit, buffer);
+        Assert.Equal(c.Steps[0], n);
+        Assert.True(n > 0);
+        var expected = buffer.AsSpan(0, n).ToArray();
+        Assert.All(expected, sample => Assert.True(float.IsFinite(sample)));
+        stream.Reset();
+        Assert.Equal(0L, stream.PhonemePosition);
+        Assert.Equal(0L, stream.FramePosition);
+        Assert.Equal(n, stream.Step(input, commit, buffer));
+        Assert.Equal(expected, buffer.AsSpan(0, n).ToArray());
+    }
+
     [Fact]
     public void VoiceBlendIsTheWeightedMean()
     {
         var c = SpeechAssets.Cases().First(x => x.Blend != null);
         var voice = ChotuVoice.Parse($"{c.VoiceName}:0.5,{c.Blend}:0.5", Path.Combine(SpeechAssets.Chotu, "voices"), out _);
         for (var i = 0; i < voice.Length; i++) Assert.Equal(c.Voice[i], voice[i], 6);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void FinitePositiveVoiceWeightsPreserveTheNormalizedBlend(bool britishMajority, bool totalOverflows)
+    {
+        var large = totalOverflows ? 2.5e38f : 2e38f;
+        var small = totalOverflows ? 1.25e38f : 1e38f;
+        Assert.True(float.IsFinite(large) && float.IsFinite(small));
+        Assert.Equal(large, 2f * small);
+        Assert.Equal(totalOverflows, float.IsPositiveInfinity(large + small));
+        Assert.True(float.IsPositiveInfinity(large * 2f));
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var directory = Path.Combine(Path.GetTempPath(), "needle-chotu-voice-" + suffix);
+        var britishName = "bblend" + suffix;
+        var americanName = "ablend" + suffix;
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var british = new float[ChotuVoice.Dim];
+            var american = new float[ChotuVoice.Dim];
+            var britValues = new[] { 0.25f, -0.5f, 1f, 2f };
+            var amerValues = new[] { 0.125f, 0.25f, -0.5f, 1f };
+            for (var i = 0; i < british.Length; i++)
+            {
+                british[i] = britValues[i % britValues.Length];
+                american[i] = amerValues[i % amerValues.Length];
+            }
+
+            void Save(string name, float[] samples)
+            {
+                var bytes = new byte[samples.Length * sizeof(float)];
+                Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+                File.WriteAllBytes(Path.Combine(directory, name + ".bin"), bytes);
+            }
+
+            Save(britishName, british);
+            Save(americanName, american);
+            Assert.Equal(british, ChotuVoice.Load(Path.Combine(directory, britishName + ".bin")));
+            Assert.Equal(american, ChotuVoice.Load(Path.Combine(directory, americanName + ".bin")));
+
+            var normal = britishMajority ? $"{britishName}:2,{americanName}:1" : $"{britishName}:1,{americanName}:2";
+            var largeSpec = totalOverflows ? "2.5e38" : "2e38";
+            var smallSpec = totalOverflows ? "1.25e38" : "1e38";
+            var extreme = britishMajority ? $"{britishName}:{largeSpec},{americanName}:{smallSpec}" : $"{britishName}:{smallSpec},{americanName}:{largeSpec}";
+            var expected = ChotuVoice.Parse(normal, directory, out var expectedBritish);
+            Assert.Equal(britishMajority, expectedBritish);
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var mean = britishMajority ? (2f * british[i] + american[i]) / 3f : (british[i] + 2f * american[i]) / 3f;
+                Assert.Equal(mean, expected[i]);
+            }
+
+            var actual = ChotuVoice.Parse(extreme, directory, out var actualBritish);
+            var equal = actual.Length == expected.Length;
+            for (var i = 0; equal && i < expected.Length; i++)
+                equal = float.IsFinite(actual[i]) && Math.Abs(actual[i] - expected[i]) <= 1e-6f;
+            Assert.True(equal && expectedBritish == actualBritish,
+                $"Finite scaled weights changed the blend: lane0 {expected[0]} -> {actual[0]}, lane3 {expected[3]} -> {actual[3]}, British {expectedBritish} -> {actualBritish}.");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

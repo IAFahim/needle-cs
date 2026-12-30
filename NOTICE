@@ -86,5 +86,48 @@ The repository's own source code is licensed under the Apache License, Version 2
    this repository. tests/Needle.Tests/Fixtures/g2p_*.tsv hold phoneme
    strings that misaki produced for a corpus written for this repository.
 
+9. Mesm-TTS v5.9 weights, lexicons, and upstream attributions
+
+   https://huggingface.co/mesmertech/mesm-tts
+   Licensed under the Apache License, Version 2.0 (Copyright 2026 mesmer.tools).
+   Model weights (.pdn5 / .pdn), PLX3 lexicons (us_neon.plx3), and reference
+   WASM engines are never committed to this repository; tools/speechd/install.sh
+   downloads them dynamically into user space. src/Needle/MesmModel.cs,
+   MesmKernels.cs, MesmStream.cs, and Plx3Lexicon.cs are native C#
+   implementations targeting the PDN5 and PLX3 formats. Upstream model credits
+   from mesm-tts/NOTICE (keep when redistributing downloaded weights):
+   - Kokoro-82M by hexgrad (Apache-2.0), voice af_heart (teacher of Heart)
+   - Paradee-8M v1.1 by Sahil Mahendrakar (Apache-2.0) (starting point of Heart)
+   - Phonon-31m-en and gradium/phonon-voices by Gradium (Apache-2.0; builds on
+     Pocket TTS and Mimi codec by Kyutai; no Phonon/Pocket/Mimi weights included)
+   - misaki by hexgrad (Apache-2.0) (re-encoded English G2P lexicons)
+
+10. Peel Listen 1 pinned local-model validation (assets not redistributed)
+
+   https://huggingface.co/BananaPeelLabs/peel-listen-1/tree/e0b0d515b74bdc63f7ca8dd63a95493038d35392
+   The model card declares Apache License, Version 2.0. The CLI checks only
+   externally installed 71mb INT8 model files and tokens from this exact
+   revision; it does not download, copy, ship or run the model. Preserve
+   the original model LICENSE and attribution notices with those files.
+
+   src/Needle.Cli/PeelPinnedModelTensors.cs is an independently written
+   bounded initializer parser based on field definitions in the ONNX
+   schema (Apache License, Version 2.0):
+   https://github.com/onnx/onnx/blob/main/onnx/onnx.proto
+   No ONNX Runtime, Eigen or third-party kernel code is included in this
+   validator.
+
+11. Optional Peel Listen 1 experimental recognition source
+
+   The optional native C# recognition implementation is compiled only when
+   EnableExperimentalPeelRecognition=true. It uses separately attributed
+   adapted/reference numerical source, including two MPL-2.0-covered files,
+   with MIT, Apache-2.0, BSD-3-Clause and inherited Zlib notices as applicable.
+   See src/Needle.Cli/PeelRuntime/NOTICE and its LICENSES directory for the
+   exact file-specific scopes, complete license texts, upstream attribution
+   and corresponding-source requirements. Repository-owned code remains
+   Apache-2.0. The validator and optional recognizer do not redistribute model
+   weights, vocabulary, recordings or upstream runtime binaries.
+
 Names such as Needle, Whistle and Cactus belong to their respective owners.
 This project is not affiliated with or endorsed by Cactus Compute, Inc.
