@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -69,17 +70,28 @@ internal static class PeelRecognize
     {
         cancellation.ThrowIfCancellationRequested();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length < 0 || stream.Length > maximum) throw new InvalidDataException("Audio file outside byte bound.");
-        byte[] buffer = new byte[checked((int)stream.Length)];
+        byte[] buffer = new byte[BoundedLength(stream, maximum)];
+        ReadBuffer(stream, buffer, cancellation);
+        return buffer;
+    }
+
+    private static int BoundedLength(FileStream stream, int maximum)
+    {
+        long length = stream.Length;
+        if (length < 0 || length > maximum) throw new InvalidDataException("Audio file outside byte bound.");
+        return checked((int)length);
+    }
+
+    private static void ReadBuffer(FileStream stream, Span<byte> buffer, CancellationToken cancellation)
+    {
         for (int offset = 0; offset < buffer.Length;)
         {
             cancellation.ThrowIfCancellationRequested();
-            int n = stream.Read(buffer, offset, Math.Min(65536, buffer.Length - offset));
+            int n = stream.Read(buffer.Slice(offset, Math.Min(65536, buffer.Length - offset)));
             if (n == 0) throw new InvalidDataException("Truncated audio file.");
             offset += n;
         }
         if (stream.ReadByte() != -1) throw new InvalidDataException("Audio file length changed.");
-        return buffer;
     }
 
     private static int Samples(int byteCount, int sampleBytes)
@@ -93,13 +105,21 @@ internal static class PeelRecognize
 
     internal static float[] ReadPcm(string path, CancellationToken cancellation)
     {
-        byte[] bytes = ReadBounded(path, 4 * PeelRecognizer.MaximumSamples, cancellation);
-        int count = Samples(bytes.Length, 4);
-        float[] pcm = new float[count];
+        cancellation.ThrowIfCancellationRequested();
+        float[] pcm;
+        int length;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            length = BoundedLength(stream, sizeof(float) * PeelRecognizer.MaximumSamples);
+            pcm = new float[(length + sizeof(float) - 1) / sizeof(float)];
+            ReadBuffer(stream, MemoryMarshal.AsBytes(pcm.AsSpan())[..length], cancellation);
+        }
+        int count = Samples(length, sizeof(float));
+        Span<byte> bytes = MemoryMarshal.AsBytes(pcm.AsSpan());
         for (int i = 0; i < count; i++)
         {
             if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
-            float value = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(i * 4, 4)));
+            float value = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(i * 4, 4)));
             if (!float.IsFinite(value) || value < -1f || value > 1f)
                 throw new InvalidDataException("PCM must contain finite normalized float32 samples.");
             pcm[i] = value;

@@ -37,7 +37,7 @@ PeelMlasReferenceConv.cs	4e27c2e29297132b15ac0cfbc62f56d9cedde0cbba42cc43f218ae5
 PeelMlasReferenceNonlinearMix.cs	5f822adf82939a9fad6f15649c6c147b61aab5d8f423dc864571f43b6a699553	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-sgemm;ort-sgemm-m1;ort-fgemm;ort-license
 PeelNonlinearAttention.cs	76937d6568a933447e316a686621f744bac07a1f3331840b81859cf797515f85	MIT-derived portions; repository contributions Apache-2.0; retain MIT notice	ort-tanh;ort-license;ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform
 PeelQueryKeyProjection.cs	2ef430435bc047de8d49c3d46d710642569d273de2f7dfa09a3d6b1640558c35	Apache-2.0; MIT reference attribution	ort-dqmatmul;ort-qgemm;ort-qgemm-avx2;ort-qgemm-u8x8-asm;ort-qgemv-u8s8-asm;ort-quantize;ort-quantize-linear;ort-platform;ort-license
-PeelRecognize.cs	b4aa45226557c5ef72cc36b5d68bcd16d24fa8837698fb4c4b5553437d3bcf9c	Apache-2.0 (repository source)	model-pin;local-cli-api
+PeelRecognize.cs	64405a8237f7bb859c8cc677324cf27be1724376abac7ec14dd12603abaf9326	Apache-2.0 (repository source)	model-pin;local-cli-api
 PeelRecognizer.cs	d1a95668574f7efb6a265c6f671d780541cadda92bc59de758508afb9c3b6f60	Apache-2.0 (repository source)	model-pin;local-cli-api
 PeelStage0AttentionConvLayer.cs	993475a59b08a2f4e207baad21a26621f74254ac9b6c32b00f7465a02f670e8f	Apache-2.0 (repository source)	model-pin;onnx-schema
 PeelStage0TensorData.cs	2d05d82cbc7cbd88566d33fefa6a9f6ae3eab67e0af90764b396128b599d98bd	Apache-2.0 (repository source)	model-pin;onnx-schema
@@ -90,4 +90,4 @@ StandardDigest.cs	81b3b5fdc875e9121c296be5948070dc33a4e31b10f2c1d07d424f0f3175eb
 ../PeelCheck.cs	3ce95142bb510af50f90c1b377e5237b797e15fee2f9b484c3c0275cfcf33d09	Apache-2.0 (repository source)	model-pin;onnx-schema;local-cli-api
 ../PeelPinnedModelTensors.cs	c0ef2c9ed1b68c8aedab09ec3b86bad6c729fa762e7e75bc2ceaa77cd576c5ab	Apache-2.0 (repository source)	model-pin;onnx-schema;onnx-license
 ../../Needle/RealFft.cs	7a284ab5e9f1ebdc9b1bb7243c7e07506b5fa1311574c5bbac514ffff13b0d1a	Apache-2.0 (existing repository source)	local-cli-api
-../../../tests/Needle.Tests/PeelRecognizeCliTests.cs	ff8d64bf3e89883a72d390341a6c901d4a6da3b97a3fcd96bd382d90a02072f7	Apache-2.0 (repository test source)	local-cli-api
+../../../tests/Needle.Tests/PeelRecognizeCliTests.cs	ce7ae4c1441d40fc8131347adba96c5152ec8666874734ee4d4c57a47a19bf8c	Apache-2.0 (repository test source)	local-cli-api
