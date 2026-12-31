@@ -364,7 +364,7 @@ public sealed class SpeechSynthesisTests
             AssertVoiceBits(expected, second.Voice);
             using (var reopened = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Assert.Equal((long)ChotuVoice.Dim * sizeof(float), reopened.Length);
-            output.WriteLine($"Voice load managed bytes: {first.Bytes},{second.Bytes}; actual framework {typeof(ChotuVoice).Assembly.GetCustomAttributes(typeof(System.Runtime.Versioning.TargetFrameworkAttribute), false).Cast<System.Runtime.Versioning.TargetFrameworkAttribute>().Single().FrameworkName}");
+            output.WriteLine($"Voice load managed bytes: {first.Bytes},{second.Bytes}");
             long payload = ChotuVoice.Dim * sizeof(float);
             Assert.InRange(first.Bytes, payload, 2 * payload - 1);
             Assert.InRange(second.Bytes, payload, 2 * payload - 1);
