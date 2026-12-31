@@ -61,6 +61,7 @@ portable_cases=(
     SpeechSynthesisTests.FinitePositiveVoiceWeightsPreserveTheNormalizedBlend
     SpeechSynthesisTestsUnknownWordPolicy
     SpeechSynthesisTestsMissingStreamLexicon
+    EnglishG2PLexiconCapacityTests
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
