@@ -166,6 +166,203 @@ public sealed class PeelRecognizeCliTests
         finally { File.Delete(path); }
     }
 
+    static readonly short[] WavSampleValues =
+    [
+        short.MinValue, short.MaxValue, -32767, -1, 0, 1, -16384, 16384, 257, -257
+    ];
+
+    static byte[] CanonicalWav(int count, bool metadata = false)
+    {
+        byte[] fmt = new byte[16];
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt, 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(2), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(fmt.AsSpan(4), 16000);
+        BinaryPrimitives.WriteUInt32LittleEndian(fmt.AsSpan(8), 32000);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(12), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(14), 16);
+        byte[] data = new byte[checked(count * sizeof(short))];
+        for (int i = 0; i < count; i++)
+            BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(i * sizeof(short), sizeof(short)), WavSampleValues[i % WavSampleValues.Length]);
+        byte[] f = Chunk("fmt ", fmt), d = Chunk("data", data);
+        return metadata ? Riff([Chunk("JUNK", new byte[1]), f, Chunk("LIST", new byte[3]), d, Chunk("JUNK", new byte[5])]) : Riff([f, d]);
+    }
+
+    static void AssertWavBits(float[] pcm, int count)
+    {
+        Assert.Equal(count, pcm.Length);
+        for (int i = 0; i < count; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(WavSampleValues[i % WavSampleValues.Length] / 32768f),
+                BitConverter.SingleToInt32Bits(pcm[i]));
+    }
+
+    [Theory]
+    [InlineData(1360, false)]
+    [InlineData(1361, false)]
+    [InlineData(32769, false)]
+    [InlineData(480000, false)]
+    [InlineData(1361, true)]
+    [InlineData(480000, true)]
+    public void CanonicalAndMetadataWavPreserveAllSampleBits(int count, bool metadata)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, CanonicalWav(count, metadata));
+            var read = AudioReader("ReadWav");
+            AssertWavBits(read(path, default), count);
+            Assert.Throws<OperationCanceledException>(() => read(path, new CancellationToken(true)));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void WavMetadataAndSampleBoundsAreBothAccepted()
+    {
+        const int count = 480000;
+        byte[] canonical = CanonicalWav(count);
+        byte[] wav = Riff([canonical[12..36], Chunk("JUNK", new byte[65528]), canonical[36..]]);
+        Assert.Equal(44 + 2 * count + 65536, wav.Length);
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, wav);
+            AssertWavBits(AudioReader("ReadWav")(path, default), count);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WavAllocationGrowthDistinguishesCanonicalAndMetadataFallback(bool metadata)
+    {
+        const int smallCount = 16384, largeCount = 32768;
+        string smallPath = Path.GetTempFileName(), largePath = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(smallPath, CanonicalWav(smallCount, metadata));
+            File.WriteAllBytes(largePath, CanonicalWav(largeCount, metadata));
+            var read = AudioReader("ReadWav");
+            AssertWavBits(read(smallPath, default), smallCount);
+            AssertWavBits(read(largePath, default), largeCount);
+            _ = MeasuredRaw(read, smallPath);
+            _ = MeasuredRaw(read, largePath);
+            var smallFirst = MeasuredRaw(read, smallPath);
+            var largeSecond = MeasuredRaw(read, largePath);
+            var largeFirst = MeasuredRaw(read, largePath);
+            var smallSecond = MeasuredRaw(read, smallPath);
+            AssertWavBits(smallFirst.Pcm, smallCount);
+            AssertWavBits(largeSecond.Pcm, largeCount);
+            AssertWavBits(largeFirst.Pcm, largeCount);
+            AssertWavBits(smallSecond.Pcm, smallCount);
+            output.WriteLine($"WAV metadata={metadata}: small={smallFirst.Bytes},{smallSecond.Bytes} large={largeSecond.Bytes},{largeFirst.Bytes}");
+            long growth = (long)(largeCount - smallCount) * (sizeof(float) + (metadata ? sizeof(short) : 0));
+            Assert.Equal(growth, largeSecond.Bytes - smallFirst.Bytes);
+            Assert.Equal(growth, largeFirst.Bytes - smallSecond.Bytes);
+        }
+        finally { File.Delete(smallPath); File.Delete(largePath); }
+    }
+
+    [Theory]
+    [InlineData("empty-file", "Expected exact bounded RIFF/WAVE length.")]
+    [InlineData("empty-pcm", "Normalized mono16k sample count outside supported bounds.")]
+    [InlineData("too-few", "Normalized mono16k sample count outside supported bounds.")]
+    [InlineData("too-many", "Normalized mono16k sample count outside supported bounds.")]
+    [InlineData("byte-bound", "Audio file outside byte bound.")]
+    [InlineData("wrong-riff-size", "Expected exact bounded RIFF/WAVE length.")]
+    [InlineData("truncated-data", "Truncated WAV chunk.")]
+    [InlineData("odd-pcm", "Incomplete PCM sample.")]
+    [InlineData("trailing-unsupported", "Unsupported WAV ancillary chunk.")]
+    [InlineData("trailing-missing-pad", "Missing WAV chunk padding.")]
+    public void WavMalformedCanonicalAndTrailingDataKeepExactRejections(string kind, string message)
+    {
+        byte[] wav = CanonicalWav(kind == "empty-pcm" ? 0 : kind == "too-few" ? 1359 : kind == "too-many" ? 480001 : 1360);
+        switch (kind)
+        {
+            case "empty-file": wav = Array.Empty<byte>(); break;
+            case "byte-bound": wav = new byte[44 + 2 * 480000 + 65536 + 1]; break;
+            case "wrong-riff-size": BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4), (uint)wav.Length - 7); break;
+            case "truncated-data": BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(40), (uint)wav.Length - 42); break;
+            case "odd-pcm":
+                wav = [.. wav, 0, 0];
+                BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4), (uint)wav.Length - 8);
+                BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(40), (uint)wav.Length - 45);
+                break;
+            case "trailing-unsupported":
+                wav = [.. wav, .. Chunk("abcd", new byte[2])];
+                BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4), (uint)wav.Length - 8);
+                break;
+            case "trailing-missing-pad":
+                wav = [.. wav, .. Chunk("JUNK", new byte[1], false)];
+                BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4), (uint)wav.Length - 8);
+                break;
+        }
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, wav);
+            var read = AudioReader("ReadWav");
+            Assert.Equal(message, Assert.Throws<InvalidDataException>(() => read(path, default)).Message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    delegate void AudioBufferReader(FileStream stream, Span<byte> buffer, CancellationToken cancellation);
+
+    [Fact]
+    public void AudioBufferReadHandlesPartialReadAndDetectsTrailingByte()
+    {
+        string config = typeof(PeelRecognizeCliTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        string dll = Path.Combine(Assets.Root, "src", "Needle.Cli", "bin", config, "net10.0", "needle.dll");
+        var method = Assembly.LoadFrom(dll).GetType("Needle.Cli.PeelRecognize", true)!
+            .GetMethod("ReadBuffer", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var read = method.CreateDelegate<AudioBufferReader>();
+        byte[] expected = [1, 2, 3, 4, 5];
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, expected);
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] actual = new byte[expected.Length];
+                read(stream, actual, default);
+                Assert.Equal(expected, actual);
+            }
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] actual = new byte[expected.Length + 3];
+                Assert.Equal("Truncated audio file.",
+                    Assert.Throws<InvalidDataException>(() => read(stream, actual, default)).Message);
+                Assert.Equal(expected, actual[..expected.Length]);
+            }
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] actual = new byte[expected.Length - 1];
+                Assert.Equal("Audio file length changed.",
+                    Assert.Throws<InvalidDataException>(() => read(stream, actual, default)).Message);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ValidCanonicalWavReachesLocalModelPrerequisite()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "peel-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string audio = Path.Combine(directory, "input");
+            File.WriteAllBytes(audio, CanonicalWav(1361));
+            var result = Cli("peel-recognize", Path.Combine(directory, "missing-model"), audio, "--wav");
+            Assert.Equal(1, result.Exit);
+            Assert.Empty(result.Out);
+            Assert.Contains("missing-model", result.Error);
+            Assert.Contains("tokens.txt", result.Error);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Fact]
     public void ValidRawPcmReachesLocalModelPrerequisite()
     {

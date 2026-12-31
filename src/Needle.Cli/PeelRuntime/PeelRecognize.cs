@@ -66,15 +66,6 @@ internal static class PeelRecognize
         }
     }
 
-    private static byte[] ReadBounded(string path, int maximum, CancellationToken cancellation)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        byte[] buffer = new byte[BoundedLength(stream, maximum)];
-        ReadBuffer(stream, buffer, cancellation);
-        return buffer;
-    }
-
     private static int BoundedLength(FileStream stream, int maximum)
     {
         long length = stream.Length;
@@ -82,7 +73,7 @@ internal static class PeelRecognize
         return checked((int)length);
     }
 
-    private static void ReadBuffer(FileStream stream, Span<byte> buffer, CancellationToken cancellation)
+    private static void ReadBytes(FileStream stream, Span<byte> buffer, CancellationToken cancellation)
     {
         for (int offset = 0; offset < buffer.Length;)
         {
@@ -91,6 +82,11 @@ internal static class PeelRecognize
             if (n == 0) throw new InvalidDataException("Truncated audio file.");
             offset += n;
         }
+    }
+
+    private static void ReadBuffer(FileStream stream, Span<byte> buffer, CancellationToken cancellation)
+    {
+        ReadBytes(stream, buffer, cancellation);
         if (stream.ReadByte() != -1) throw new InvalidDataException("Audio file length changed.");
     }
 
@@ -127,10 +123,68 @@ internal static class PeelRecognize
         return pcm;
     }
 
+    private static bool IsMonoPcm16Format(ReadOnlySpan<byte> chunk) =>
+        chunk.Length == 16 &&
+        BinaryPrimitives.ReadUInt16LittleEndian(chunk[..2]) == 1 &&
+        BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(2,2)) == 1 &&
+        BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(4,4)) == PeelRecognizer.SampleRate &&
+        BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(8,4)) == 2 * PeelRecognizer.SampleRate &&
+        BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(12,2)) == 2 &&
+        BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(14,2)) == 16;
+
+    private static bool TryCanonicalWav(ReadOnlySpan<byte> prefix, int length, out int count)
+    {
+        count = 0;
+        if (prefix.Length != 44 || !prefix[..4].SequenceEqual("RIFF"u8) ||
+            BinaryPrimitives.ReadUInt32LittleEndian(prefix.Slice(4,4)) != length - 8 ||
+            !prefix.Slice(8,4).SequenceEqual("WAVE"u8) ||
+            !prefix.Slice(12,4).SequenceEqual("fmt "u8) ||
+            BinaryPrimitives.ReadUInt32LittleEndian(prefix.Slice(16,4)) != 16 ||
+            !IsMonoPcm16Format(prefix.Slice(20,16)) ||
+            !prefix.Slice(36,4).SequenceEqual("data"u8))
+            return false;
+        int size = length - 44;
+        if (BinaryPrimitives.ReadUInt32LittleEndian(prefix.Slice(40,4)) != size ||
+            (size & 1) != 0 || size / 2 < PeelRecognizer.MinimumSamples || size / 2 > PeelRecognizer.MaximumSamples)
+            return false;
+        count = size / 2;
+        return true;
+    }
+
     internal static float[] ReadWav(string path, CancellationToken cancellation)
     {
-        byte[] bytes = ReadBounded(path, MaxWavBytes, cancellation);
-        ReadOnlySpan<byte> b = bytes;
+        cancellation.ThrowIfCancellationRequested();
+        float[]? canonicalPcm = null;
+        byte[]? bytes = null;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            int length = BoundedLength(stream, MaxWavBytes);
+            Span<byte> prefix = stackalloc byte[Math.Min(length, 44)];
+            ReadBytes(stream, prefix, cancellation);
+            if (TryCanonicalWav(prefix, length, out int canonicalCount))
+            {
+                canonicalPcm = new float[canonicalCount];
+                ReadBuffer(stream, MemoryMarshal.AsBytes(canonicalPcm.AsSpan())[..(canonicalCount * sizeof(short))], cancellation);
+            }
+            else
+            {
+                bytes = new byte[length];
+                prefix.CopyTo(bytes);
+                ReadBuffer(stream, bytes.AsSpan(prefix.Length), cancellation);
+            }
+        }
+        if (canonicalPcm is not null)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Span<byte> raw = MemoryMarshal.AsBytes(canonicalPcm.AsSpan());
+            for (int i = canonicalPcm.Length - 1; i >= 0; i--)
+            {
+                if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+                canonicalPcm[i] = BinaryPrimitives.ReadInt16LittleEndian(raw.Slice(i * sizeof(short), sizeof(short))) / 32768f;
+            }
+            return canonicalPcm;
+        }
+        ReadOnlySpan<byte> b = bytes!;
         if (b.Length < 44 || !b[..4].SequenceEqual("RIFF"u8) || !b.Slice(8,4).SequenceEqual("WAVE"u8) ||
             BinaryPrimitives.ReadUInt32LittleEndian(b.Slice(4,4)) != b.Length - 8)
             throw new InvalidDataException("Expected exact bounded RIFF/WAVE length.");
@@ -150,13 +204,7 @@ internal static class PeelRecognize
             var chunk = b.Slice(start,size);
             if (kind.SequenceEqual("fmt "u8))
             {
-                if (formatSeen || dataSeen || size != 16 ||
-                    BinaryPrimitives.ReadUInt16LittleEndian(chunk[..2]) != 1 ||
-                    BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(2,2)) != 1 ||
-                    BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(4,4)) != PeelRecognizer.SampleRate ||
-                    BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(8,4)) != 2 * PeelRecognizer.SampleRate ||
-                    BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(12,2)) != 2 ||
-                    BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(14,2)) != 16)
+                if (formatSeen || dataSeen || !IsMonoPcm16Format(chunk))
                     throw new InvalidDataException("Expected one PCM16 mono 16 kHz fmt chunk.");
                 formatSeen = true;
             }
