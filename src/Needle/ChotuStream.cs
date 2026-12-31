@@ -81,10 +81,10 @@ public sealed unsafe class ChotuStream : IDisposable
         var sizes = new long[]
         {
             n * EncDim, n * EncDim, Math.Max(n * 3 * EncDim, f * 3 * DecDim), Math.Max(n * EncDim, f * DecDim),
-            Math.Max(n * 2 * EncHidden, f * 2 * DecHidden), Math.Max(n * EncDim, f * DecDim), 4 * KeysPad(Math.Max(n, f)),
+            Math.Max(Math.Max(n * 2 * EncHidden, f * 2 * DecHidden), f * 2 * Bins), Math.Max(n * EncDim, f * DecDim), 4 * KeysPad(Math.Max(n, f)),
             KeysPad(Math.Max(n, f)) * DecDim, 16,
             n * EncHead, f * DecHead, n, n, n * DecDim, f * DecDim, f * DecDim, f * OutDim, (f + StemHistory + 1) * OutDim,
-            f * Mcep, f * VocDim, f * VocDim, (f + 48) * VocDim, f * VocMid, f * (Mcep + 1), f * (3 * Bins + 1), f * 2 * Bins,
+            f * Mcep, f * VocDim, f * VocDim, (f + 48) * VocDim, f * VocMid, f * (Mcep + 1), f * (3 * Bins + 1),
             Fft, Bins, Bins, Fft,
         };
         long total = 0;
@@ -117,7 +117,7 @@ public sealed unsafe class ChotuStream : IDisposable
         vocMid = Next();
         head0 = Next();
         head2 = Next();
-        env = Next();
+        env = ffn;
         excite = Next();
         specRe = Next();
         specIm = Next();
