@@ -54,7 +54,7 @@ internal static unsafe class Attention
     const float InverseSqrtQkDim = 0.14433756729740643f;
 
 #if NEEDLE_SIMD
-    static readonly bool UseVnni = AvxVnni.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null;
+    static readonly bool UseVnni = AvxVnni.IsSupported && Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") == null && Tiers.Active != CpuTier.Avx2;
 #endif
 
     public static bool CanSplitPositions =>
