@@ -227,7 +227,7 @@ internal sealed class PronunciationLexicon
 
     static List<KeyValuePair<string, string>> ParseEntries(string json)
     {
-        var list = new List<KeyValuePair<string, string>>(200000);
+        var list = new List<KeyValuePair<string, string>>(Math.Min(200000, json.Length / 6));
         var sb = new StringBuilder(64);
         var at = 0;
         Skip(json, ref at);
