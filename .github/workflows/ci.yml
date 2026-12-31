@@ -548,6 +548,75 @@ jobs:
           grep -E '^Total tests:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
           grep -E '^[[:space:]]+Passed:[[:space:]]+8[[:space:]]*$' "$counter_build/construction-tests.log"
 
+      - name: Run experimental Peel CLI tests (model-free)
+        id: experimental-peel
+        if: matrix.name == 'linux-x64' && matrix.shard == 'unit'
+        timeout-minutes: 10
+        run: |
+          results="$RUNNER_TEMP/needle-peel-results"
+          mkdir "$results"
+          sha256sum "$GITHUB_WORKSPACE/src/Needle.Cli/bin/Release/net10.0/needle.dll" \
+                    "$GITHUB_WORKSPACE/tests/Needle.Tests/bin/Release/net10.0/Needle.Tests.dll" \
+                    "$GITHUB_WORKSPACE/out/aot/needle" > "$results/default.sha256"
+          head=$(git rev-parse HEAD)
+          peel_root=$(mktemp -d "$RUNNER_TEMP/needle-peel.XXXXXX")
+          git worktree add --detach "$peel_root" "$head"
+          cd "$peel_root"
+          test "$(git rev-parse HEAD)" = "$head"
+          test ! -e ref
+          dotnet build tests/Needle.Tests -c Release -p:PublishAot=false -p:EnableExperimentalPeelRecognition=true | tee "$results/build.log"
+          sha256sum src/Needle.Cli/bin/Release/net10.0/needle.dll tests/Needle.Tests/bin/Release/net10.0/Needle.Tests.dll > "$results/opt-in.sha256"
+          filter='FullyQualifiedName~Needle.Tests.PeelRecognizeCliTests.|FullyQualifiedName~Needle.Tests.PeelRecognitionCancellationCliTests.'
+          args=(tests/Needle.Tests -c Release --no-build --no-restore -p:PublishAot=false -p:EnableExperimentalPeelRecognition=true --filter "$filter")
+          dotnet test "${args[@]}" --list-tests -- RunConfiguration.TreatNoTestsAsError=true xUnit.PreEnumerateTheories=true | tee "$results/discovered.txt"
+          dotnet test "${args[@]}" --logger "console;verbosity=detailed" --logger "trx;LogFileName=peel-opt-in.trx" --results-directory "$results" -- RunConfiguration.TreatNoTestsAsError=true xUnit.PreEnumerateTheories=true xUnit.ParallelizeTestCollections=false | tee "$results/run.log"
+          python3 -B - "$results" <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree
+          import sys
+
+          root = Path(sys.argv[1])
+          recognize = 'Needle.Tests.PeelRecognizeCliTests.'
+          cancel = 'Needle.Tests.PeelRecognitionCancellationCliTests.'
+          prefixes = (recognize, cancel)
+          discovered = Counter(line.strip().split('(', 1)[0] for line in (root / 'discovered.txt').read_text().splitlines()
+                               if line.strip().startswith(prefixes))
+          trx = ElementTree.parse(root / 'peel-opt-in.trx').getroot()
+          counters = trx.find('{*}ResultSummary/{*}Counters')
+          rows = trx.findall('{*}Results/{*}UnitTestResult')
+          definitions = trx.findall('{*}TestDefinitions/{*}UnitTest')
+          methods = {d.attrib['id']: d.find('{*}TestMethod').attrib for d in definitions}
+          ids = [r.attrib['testId'] for r in rows]
+          executed = Counter(methods[k]['className'] + '.' + methods[k]['name'] for k in ids)
+          required = {recognize + 'ExperimentalCommandRequiresBuildOptIn': 1,
+                      recognize + 'ValidRawPcmAllocationGrowthMatchesOnlyReturnedSamples': 1,
+                      recognize + 'WavAllocationGrowthDistinguishesCanonicalAndMetadataFallback': 2,
+                      recognize + 'AudioCancellationWinsAtReadAndEndCheckpoints': 7,
+                      recognize + 'AudioBufferUsesBoundedPartialReadsAndPreservesBytes': 1,
+                      cancel + 'OptInCliCancellationExits130WithoutModelOrAudioAccessOrResult': 1}
+          if (not rows or len(ids) != len(set(ids)) or len(methods) != len(definitions)
+                  or set(ids) != set(methods) or len(rows) != len({r.attrib['testName'] for r in rows})
+                  or any(r.attrib['outcome'] != 'Passed' for r in rows)
+                  or any(int(counters.attrib[k]) != len(rows) for k in ('total', 'executed', 'passed'))
+                  or executed != discovered or any(not name.startswith(prefixes) for name in executed)
+                  or sum(n for name, n in executed.items() if name.startswith(recognize)) < 57
+                  or any(executed[name] != n for name, n in required.items())):
+              raise SystemExit('Incomplete, duplicate, skipped or unexpected experimental Peel test results')
+          print(f'Experimental Peel-only: {len(rows)} discovered and passed, zero skips', flush=True)
+          PY
+          test ! -e ref
+          sha256sum -c "$results/default.sha256"
+
+      - name: Upload experimental Peel CLI receipts
+        if: ${{ !cancelled() && matrix.name == 'linux-x64' && matrix.shard == 'unit' && steps.experimental-peel.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: peel-opt-in-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/needle-peel-results/
+          if-no-files-found: warn
+          retention-days: 1
+
   native-parity:
     name: AVX-VNNI native parity
     needs: test
