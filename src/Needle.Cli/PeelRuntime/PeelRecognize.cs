@@ -79,6 +79,7 @@ internal static class PeelRecognize
         {
             cancellation.ThrowIfCancellationRequested();
             int n = stream.Read(buffer.Slice(offset, Math.Min(65536, buffer.Length - offset)));
+            cancellation.ThrowIfCancellationRequested();
             if (n == 0) throw new InvalidDataException("Truncated audio file.");
             offset += n;
         }
@@ -87,7 +88,10 @@ internal static class PeelRecognize
     private static void ReadBuffer(FileStream stream, Span<byte> buffer, CancellationToken cancellation)
     {
         ReadBytes(stream, buffer, cancellation);
-        if (stream.ReadByte() != -1) throw new InvalidDataException("Audio file length changed.");
+        cancellation.ThrowIfCancellationRequested();
+        int trailing = stream.ReadByte();
+        cancellation.ThrowIfCancellationRequested();
+        if (trailing != -1) throw new InvalidDataException("Audio file length changed.");
     }
 
     private static int Samples(int byteCount, int sampleBytes)

@@ -309,14 +309,107 @@ public sealed class PeelRecognizeCliTests
 
     delegate void AudioBufferReader(FileStream stream, Span<byte> buffer, CancellationToken cancellation);
 
-    [Fact]
-    public void AudioBufferReadHandlesPartialReadAndDetectsTrailingByte()
+    static AudioBufferReader BufferReader()
     {
         string config = typeof(PeelRecognizeCliTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
         string dll = Path.Combine(Assets.Root, "src", "Needle.Cli", "bin", config, "net10.0", "needle.dll");
         var method = Assembly.LoadFrom(dll).GetType("Needle.Cli.PeelRecognize", true)!
             .GetMethod("ReadBuffer", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var read = method.CreateDelegate<AudioBufferReader>();
+        return method.CreateDelegate<AudioBufferReader>();
+    }
+
+    sealed class AudioProbeStream : FileStream
+    {
+        readonly CancellationTokenSource cancellation;
+        readonly int maximumReturned, cancelOnRead;
+        readonly bool cancelAtEnd;
+        public int ReadCalls { get; private set; }
+        public int EndProbes { get; private set; }
+        public int MaximumRequest { get; private set; }
+
+        public AudioProbeStream(string path, CancellationTokenSource cancellation, int maximumReturned,
+            int cancelOnRead = 0, bool cancelAtEnd = false)
+            : base(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+        {
+            this.cancellation = cancellation;
+            this.maximumReturned = maximumReturned;
+            this.cancelOnRead = cancelOnRead;
+            this.cancelAtEnd = cancelAtEnd;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            ReadCalls++;
+            MaximumRequest = Math.Max(MaximumRequest, buffer.Length);
+            byte[] bytes = new byte[Math.Min(maximumReturned, buffer.Length)];
+            int n = base.Read(bytes, 0, bytes.Length);
+            bytes.AsSpan(0, n).CopyTo(buffer);
+            if (ReadCalls == cancelOnRead) cancellation.Cancel();
+            return n;
+        }
+
+        public override int ReadByte()
+        {
+            EndProbes++;
+            byte[] one = new byte[1];
+            int n = base.Read(one, 0, 1);
+            if (cancelAtEnd) cancellation.Cancel();
+            return n == 0 ? -1 : one[0];
+        }
+    }
+
+    [Theory]
+    [InlineData(5, 5, 5, 1, false, 1, 0)]
+    [InlineData(5, 5, 3, 2, false, 2, 0)]
+    [InlineData(5, 5, 2, 1, false, 1, 0)]
+    [InlineData(0, 5, 5, 1, false, 1, 0)]
+    [InlineData(5, 5, 5, 0, true, 1, 1)]
+    [InlineData(6, 5, 5, 0, true, 1, 1)]
+    [InlineData(0, 0, 5, -1, false, 0, 0)]
+    public void AudioCancellationWinsAtReadAndEndCheckpoints(int fileBytes, int expectedBytes,
+        int maximumReturned, int cancelOnRead, bool cancelAtEnd, int reads, int endProbes)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, new byte[fileBytes]);
+            using var cancellation = new CancellationTokenSource();
+            using var stream = new AudioProbeStream(path, cancellation, maximumReturned, cancelOnRead, cancelAtEnd);
+            var read = BufferReader();
+            byte[] buffer = new byte[expectedBytes];
+            if (cancelOnRead < 0) cancellation.Cancel();
+            Assert.Equal(cancellation.Token, Assert.Throws<OperationCanceledException>(() =>
+                read(stream, buffer, cancellation.Token)).CancellationToken);
+            Assert.Equal(reads, stream.ReadCalls);
+            Assert.Equal(endProbes, stream.EndProbes);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AudioBufferUsesBoundedPartialReadsAndPreservesBytes()
+    {
+        byte[] expected = Enumerable.Range(0, 140003).Select(i => unchecked((byte)(i * 37))).ToArray();
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, expected);
+            using var cancellation = new CancellationTokenSource();
+            using var stream = new AudioProbeStream(path, cancellation, 7111);
+            byte[] actual = new byte[expected.Length];
+            BufferReader()(stream, actual, cancellation.Token);
+            Assert.Equal(expected, actual);
+            Assert.Equal((expected.Length + 7110) / 7111, stream.ReadCalls);
+            Assert.Equal(65536, stream.MaximumRequest);
+            Assert.Equal(1, stream.EndProbes);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AudioBufferReadHandlesPartialReadAndDetectsTrailingByte()
+    {
+        var read = BufferReader();
         byte[] expected = [1, 2, 3, 4, 5];
         string path = Path.GetTempFileName();
         try
