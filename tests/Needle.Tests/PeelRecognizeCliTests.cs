@@ -5,12 +5,18 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
 public sealed class PeelRecognizeCliTests
 {
+    readonly ITestOutputHelper output;
+
+    public PeelRecognizeCliTests(ITestOutputHelper output) => this.output = output;
+
     static (int Exit, string Out, string Error) Cli(params string[] args)
     {
         string config = typeof(PeelRecognizeCliTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
@@ -51,6 +57,133 @@ public sealed class PeelRecognizeCliTests
     }
 
 #if NEEDLE_EXPERIMENTAL_PEEL_RECOGNITION
+    static Func<string, CancellationToken, float[]> AudioReader(string name)
+    {
+        string config = typeof(PeelRecognizeCliTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        string dll = Path.Combine(Assets.Root, "src", "Needle.Cli", "bin", config, "net10.0", "needle.dll");
+        var method = Assembly.LoadFrom(dll).GetType("Needle.Cli.PeelRecognize", true)!
+            .GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!;
+        return method.CreateDelegate<Func<string, CancellationToken, float[]>>();
+    }
+
+    static readonly int[] SampleBits =
+    [
+        0, unchecked((int)0x80000000), 0x3f800000, unchecked((int)0xbf800000),
+        0x3f000000, unchecked((int)0xbf000000), 1, unchecked((int)0x80000001), 0x3eaaaaab
+    ];
+
+    static void WriteRaw(string path, int count)
+    {
+        byte[] bytes = new byte[checked(count * sizeof(float))];
+        for (int i = 0; i < count; i++)
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)), SampleBits[i % SampleBits.Length]);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    static void AssertRawBits(float[] pcm, int count)
+    {
+        Assert.Equal(count, pcm.Length);
+        for (int i = 0; i < count; i++)
+            Assert.Equal(SampleBits[i % SampleBits.Length], BitConverter.SingleToInt32Bits(pcm[i]));
+    }
+
+    [Theory]
+    [InlineData(1360)]
+    [InlineData(1361)]
+    [InlineData(480000)]
+    public void ValidRawPcmPreservesAllSampleBits(int count)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            WriteRaw(path, count);
+            AssertRawBits(AudioReader("ReadPcm")(path, default), count);
+        }
+        finally { File.Delete(path); }
+    }
+
+    static (float[] Pcm, long Bytes) MeasuredRaw(Func<string, CancellationToken, float[]> read, string path)
+    {
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        float[] pcm = read(path, default);
+        return (pcm, GC.GetAllocatedBytesForCurrentThread() - start);
+    }
+
+    [Fact]
+    public void ValidRawPcmAllocationGrowthMatchesOnlyReturnedSamples()
+    {
+        const int smallCount = 16384, largeCount = 32768;
+        string smallPath = Path.GetTempFileName(), largePath = Path.GetTempFileName();
+        try
+        {
+            WriteRaw(smallPath, smallCount);
+            WriteRaw(largePath, largeCount);
+            var read = AudioReader("ReadPcm");
+            AssertRawBits(read(smallPath, default), smallCount);
+            AssertRawBits(read(largePath, default), largeCount);
+            _ = MeasuredRaw(read, smallPath);
+            _ = MeasuredRaw(read, largePath);
+            var smallFirst = MeasuredRaw(read, smallPath);
+            var largeSecond = MeasuredRaw(read, largePath);
+            var largeFirst = MeasuredRaw(read, largePath);
+            var smallSecond = MeasuredRaw(read, smallPath);
+            AssertRawBits(smallFirst.Pcm, smallCount);
+            AssertRawBits(largeSecond.Pcm, largeCount);
+            AssertRawBits(largeFirst.Pcm, largeCount);
+            AssertRawBits(smallSecond.Pcm, smallCount);
+            output.WriteLine($"Read allocation bytes: small={smallFirst.Bytes},{smallSecond.Bytes} large={largeSecond.Bytes},{largeFirst.Bytes}");
+            long growth = (long)(largeCount - smallCount) * sizeof(float);
+            Assert.Equal(growth, largeSecond.Bytes - smallFirst.Bytes);
+            Assert.Equal(growth, largeFirst.Bytes - smallSecond.Bytes);
+        }
+        finally { File.Delete(smallPath); File.Delete(largePath); }
+    }
+
+    [Fact]
+    public void ValidWavReadPreservesPcm16ScaleAndLength()
+    {
+        const int count = 1361;
+        short[] values = [short.MinValue, short.MaxValue, -1, 0, 1, -16384, 16384];
+        byte[] fmt = new byte[16];
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt, 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(2), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(fmt.AsSpan(4), 16000);
+        BinaryPrimitives.WriteUInt32LittleEndian(fmt.AsSpan(8), 32000);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(12), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(fmt.AsSpan(14), 16);
+        byte[] data = new byte[count * sizeof(short)];
+        for (int i = 0; i < count; i++)
+            BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(i * sizeof(short), sizeof(short)), values[i % values.Length]);
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, Riff([Chunk("fmt ", fmt), Chunk("data", data)]));
+            var pcm = AudioReader("ReadWav")(path, default);
+            Assert.Equal(count, pcm.Length);
+            for (int i = 0; i < count; i++)
+                Assert.Equal(BitConverter.SingleToInt32Bits(values[i % values.Length] / 32768f), BitConverter.SingleToInt32Bits(pcm[i]));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ValidRawPcmReachesLocalModelPrerequisite()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "peel-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string audio = Path.Combine(directory, "input");
+            WriteRaw(audio, 1361);
+            var result = Cli("peel-recognize", Path.Combine(directory, "missing-model"), audio, "--pcm-f32le");
+            Assert.Equal(1, result.Exit);
+            Assert.Empty(result.Out);
+            Assert.Contains("missing-model", result.Error);
+            Assert.Contains("tokens.txt", result.Error);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData("zero")]
     [InlineData("short")]
