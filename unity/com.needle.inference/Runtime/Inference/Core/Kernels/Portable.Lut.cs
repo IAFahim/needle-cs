@@ -32,7 +32,8 @@ internal static unsafe class PortableLut
                 PortableMatMul.MatMulRows(w, a, tokens, y, ldy, rowStart, rowEnd);
                 return;
             }
-            Standalone4(w, a, y, ldy, rowStart, rowEnd);
+            if (a.FourBitModel) Standalone4<PortableCenteredFourBitAccumulator>(w, a, y, ldy, rowStart, rowEnd);
+            else Standalone4<PortableLegacyFourBitAccumulator>(w, a, y, ldy, rowStart, rowEnd);
         }
     }
 
@@ -68,7 +69,8 @@ internal static unsafe class PortableLut
         {
             var count = quadEnd - r0 < SliceRows ? quadEnd - r0 : SliceRows;
             if (w.Bits == 2) SliceWithTables2(w, scales, offsets, tables, y0, r0, count);
-            else SliceWithTables4(w, scales, offsets, tables, y0, r0, count);
+            else if (a.FourBitModel) SliceWithTables4<PortableCenteredFourBitAccumulator>(w, scales, offsets, tables, y0, r0, count);
+            else SliceWithTables4<PortableLegacyFourBitAccumulator>(w, scales, offsets, tables, y0, r0, count);
         }
         if (quadEnd < rowEnd)
             Scalar.MatMulRows(w, a.Slice(token), 1, y0, ldy, quadEnd, rowEnd);
@@ -185,14 +187,13 @@ internal static unsafe class PortableLut
     }
 
     [System.Runtime.CompilerServices.SkipLocalsInit]
-    static void SliceWithTables4(in Cq w, float* scales, float* offsets, int* tables, float* y0, int r0, int count)
+    static void SliceWithTables4<TAccumulator>(in Cq w, float* scales, float* offsets, int* tables, float* y0, int r0, int count) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var groups = w.Groups;
         var byteScale = w.Book->ByteScale;
         var rowBytes = w.RowBytes;
-        float* acc = stackalloc float[SliceRows];
-        float* biz = stackalloc float[SliceRows];
-        for (var i = 0; i < count; i++) { acc[i] = 0; biz[i] = 0; }
+        TAccumulator* acc = stackalloc TAccumulator[SliceRows];
+        for (var i = 0; i < count; i++) acc[i] = default;
         var prow = w.Indices + (long)r0 * rowBytes;
         var pnorm = w.Norms + (long)r0 * groups;
         for (var g = 0; g < groups; g++)
@@ -235,13 +236,13 @@ internal static unsafe class PortableLut
                 var k1 = f1 * s;
                 var k2 = f2 * s;
                 var k3 = f3 * s;
-                acc[i] += k0 * d0; biz[i] += k0 * o;
-                acc[i + 1] += k1 * d1; biz[i + 1] += k1 * o;
-                acc[i + 2] += k2 * d2; biz[i + 2] += k2 * o;
-                acc[i + 3] += k3 * d3; biz[i + 3] += k3 * o;
+                acc[i].Add(k0, d0, o);
+                acc[i + 1].Add(k1, d1, o);
+                acc[i + 2].Add(k2, d2, o);
+                acc[i + 3].Add(k3, d3, o);
             }
         }
-        for (var i = 0; i < count; i++) y0[r0 + i] = acc[i] - biz[i];
+        for (var i = 0; i < count; i++) y0[r0 + i] = acc[i].Finish();
     }
 
     [System.Runtime.CompilerServices.SkipLocalsInit]
@@ -315,7 +316,7 @@ internal static unsafe class PortableLut
     }
 
     [System.Runtime.CompilerServices.SkipLocalsInit]
-    static void Standalone4(in Cq w, in Activations a, float* y, int ldy, int rowStart, int rowEnd)
+    static void Standalone4<TAccumulator>(in Cq w, in Activations a, float* y, int ldy, int rowStart, int rowEnd) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var values = a.Values;
         var scales = a.Scales;
@@ -324,22 +325,21 @@ internal static unsafe class PortableLut
 
         int* lut = stackalloc int[TableInts2];
         int* e = stackalloc int[SliceRows];
-        float* acc = stackalloc float[SliceRows];
-        float* biz = stackalloc float[SliceRows];
+        TAccumulator* acc = stackalloc TAccumulator[SliceRows];
 
         for (var r0 = rowStart; r0 < rowEnd; r0 += SliceRows)
         {
             var count = rowEnd - r0 < SliceRows ? rowEnd - r0 : SliceRows;
             var quad = count & ~3;
-            for (var i = 0; i < quad; i++) { acc[i] = 0; biz[i] = 0; }
-            SliceStandalone4(w, book, values, scales, offsets, lut, e, acc, biz, r0, quad);
-            for (var i = 0; i < quad; i++) y[r0 + i] = acc[i] - biz[i];
+            for (var i = 0; i < quad; i++) acc[i] = default;
+            SliceStandalone4<TAccumulator>(w, book, values, scales, offsets, lut, e, acc, r0, quad);
+            for (var i = 0; i < quad; i++) y[r0 + i] = acc[i].Finish();
             if (quad < count)
                 Scalar.MatMulRows(w, a, 1, y, ldy, r0 + quad, r0 + count);
         }
     }
 
-    static void SliceStandalone4(in Cq w, byte* book, sbyte* values, float* scales, float* offsets, int* lut, int* e, float* acc, float* biz, int r0, int quad)
+    static void SliceStandalone4<TAccumulator>(in Cq w, byte* book, sbyte* values, float* scales, float* offsets, int* lut, int* e, TAccumulator* acc, int r0, int quad) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var groups = w.Groups;
         var byteScale = w.Book->ByteScale;
@@ -382,10 +382,10 @@ internal static unsafe class PortableLut
                 var d1 = e[i + 1] + DotHalf(lut, q1);
                 var d2 = e[i + 2] + DotHalf(lut, q2);
                 var d3 = e[i + 3] + DotHalf(lut, q3);
-                acc[i] += k0 * d0; biz[i] += k0 * o;
-                acc[i + 1] += k1 * d1; biz[i + 1] += k1 * o;
-                acc[i + 2] += k2 * d2; biz[i + 2] += k2 * o;
-                acc[i + 3] += k3 * d3; biz[i + 3] += k3 * o;
+                acc[i].Add(k0, d0, o);
+                acc[i + 1].Add(k1, d1, o);
+                acc[i + 2].Add(k2, d2, o);
+                acc[i + 3].Add(k3, d3, o);
             }
         }
     }

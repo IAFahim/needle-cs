@@ -1,12 +1,45 @@
 namespace Needle;
 
+internal interface IPortableFourBitAccumulator
+{
+    void Add(float scale, int dot, float offset);
+    float Finish();
+}
+
+internal struct PortableLegacyFourBitAccumulator : IPortableFourBitAccumulator
+{
+    float value, bias;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public void Add(float scale, int dot, float offset)
+    {
+        value += scale * dot;
+        bias += scale * offset;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public float Finish() => value - bias;
+}
+
+internal struct PortableCenteredFourBitAccumulator : IPortableFourBitAccumulator
+{
+    double value;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public void Add(float scale, int dot, float offset) => value += (double)scale * (dot - offset);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public float Finish() => (float)value;
+}
+
 internal static unsafe class PortableMatMul
 {
     public static void MatMulRows(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd)
     {
         if (tokens <= 0 || rowEnd <= rowStart) return;
         if (w.Bits == 2) Run2(w, a, tokens, y, ldy, rowStart, rowEnd);
-        else Run4(w, a, tokens, y, ldy, rowStart, rowEnd);
+        else if (a.FourBitModel) Run4<PortableCenteredFourBitAccumulator>(w, a, tokens, y, ldy, rowStart, rowEnd);
+        else Run4<PortableLegacyFourBitAccumulator>(w, a, tokens, y, ldy, rowStart, rowEnd);
     }
 
     static void Run2(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd)
@@ -19,14 +52,14 @@ internal static unsafe class PortableMatMul
             RowsSingle2(w, a, t, y + (long)t * ldy, ldy, rowStart, rowEnd);
     }
 
-    static void Run4(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd)
+    static void Run4<TAccumulator>(in Cq w, in Activations a, int tokens, float* y, int ldy, int rowStart, int rowEnd) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var pairs = tokens & ~1;
         var t = 0;
         for (; t < pairs; t += 2)
-            RowsPair4(w, a, t, y + (long)t * ldy, ldy, rowStart, rowEnd);
+            RowsPair4<TAccumulator>(w, a, t, y + (long)t * ldy, ldy, rowStart, rowEnd);
         if (t < tokens)
-            RowsSingle4(w, a, t, y + (long)t * ldy, ldy, rowStart, rowEnd);
+            RowsSingle4<TAccumulator>(w, a, t, y + (long)t * ldy, ldy, rowStart, rowEnd);
     }
 
     static void RowsPair2(in Cq w, in Activations a, int t0, float* y0, int ldy, int rowStart, int rowEnd)
@@ -57,21 +90,21 @@ internal static unsafe class PortableMatMul
         return *(float*)&bits;
     }
 
-    static void RowsPair4(in Cq w, in Activations a, int t0, float* y0, int ldy, int rowStart, int rowEnd)
+    static void RowsPair4<TAccumulator>(in Cq w, in Activations a, int t0, float* y0, int ldy, int rowStart, int rowEnd) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var n = rowStart;
         var quadEnd = rowStart + ((rowEnd - rowStart) & ~3);
         for (; n < quadEnd; n += 4)
-            QuadPair4(w, a, t0, y0, ldy, n);
+            QuadPair4<TAccumulator>(w, a, t0, y0, ldy, n);
         TailRows(w, a, t0, 2, y0, ldy, n, rowEnd);
     }
 
-    static void RowsSingle4(in Cq w, in Activations a, int t, float* y0, int ldy, int rowStart, int rowEnd)
+    static void RowsSingle4<TAccumulator>(in Cq w, in Activations a, int t, float* y0, int ldy, int rowStart, int rowEnd) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var n = rowStart;
         var quadEnd = rowStart + ((rowEnd - rowStart) & ~3);
         for (; n < quadEnd; n += 4)
-            QuadSingle4(w, a, t, y0, ldy, n);
+            QuadSingle4<TAccumulator>(w, a, t, y0, ldy, n);
         TailRows(w, a, t, 1, y0, ldy, n, rowEnd);
     }
 
@@ -358,7 +391,7 @@ internal static unsafe class PortableMatMul
     }
 
     [System.Runtime.CompilerServices.SkipLocalsInit]
-    static void QuadPair4(in Cq w, in Activations a, int t0, float* y0, int ldy, int n0)
+    static void QuadPair4<TAccumulator>(in Cq w, in Activations a, int t0, float* y0, int ldy, int n0) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var groups = w.Groups;
         var table = w.Book->Bytes;
@@ -381,10 +414,10 @@ internal static unsafe class PortableMatMul
         var nr2 = nr1 + groups;
         var nr3 = nr2 + groups;
 
-        float acc00 = 0, bias00 = 0, acc01 = 0, bias01 = 0;
-        float acc10 = 0, bias10 = 0, acc11 = 0, bias11 = 0;
-        float acc20 = 0, bias20 = 0, acc21 = 0, bias21 = 0;
-        float acc30 = 0, bias30 = 0, acc31 = 0, bias31 = 0;
+        TAccumulator acc00 = default, acc01 = default;
+        TAccumulator acc10 = default, acc11 = default;
+        TAccumulator acc20 = default, acc21 = default;
+        TAccumulator acc30 = default, acc31 = default;
 
         for (var g = 0; g < groups; g++)
         {
@@ -502,28 +535,28 @@ internal static unsafe class PortableMatMul
                 }
             }
 
-            acc00 += k00 * d00; bias00 += k00 * oc0;
-            acc01 += k01 * d01; bias01 += k01 * oc1;
-            acc10 += k10 * d10; bias10 += k10 * oc0;
-            acc11 += k11 * d11; bias11 += k11 * oc1;
-            acc20 += k20 * d20; bias20 += k20 * oc0;
-            acc21 += k21 * d21; bias21 += k21 * oc1;
-            acc30 += k30 * d30; bias30 += k30 * oc0;
-            acc31 += k31 * d31; bias31 += k31 * oc1;
+            acc00.Add(k00, d00, oc0);
+            acc01.Add(k01, d01, oc1);
+            acc10.Add(k10, d10, oc0);
+            acc11.Add(k11, d11, oc1);
+            acc20.Add(k20, d20, oc0);
+            acc21.Add(k21, d21, oc1);
+            acc30.Add(k30, d30, oc0);
+            acc31.Add(k31, d31, oc1);
         }
 
-        y0[n0] = acc00 - bias00;
-        y0[n0 + 1] = acc10 - bias10;
-        y0[n0 + 2] = acc20 - bias20;
-        y0[n0 + 3] = acc30 - bias30;
-        y0[ldy + n0] = acc01 - bias01;
-        y0[ldy + n0 + 1] = acc11 - bias11;
-        y0[ldy + n0 + 2] = acc21 - bias21;
-        y0[ldy + n0 + 3] = acc31 - bias31;
+        y0[n0] = acc00.Finish();
+        y0[n0 + 1] = acc10.Finish();
+        y0[n0 + 2] = acc20.Finish();
+        y0[n0 + 3] = acc30.Finish();
+        y0[ldy + n0] = acc01.Finish();
+        y0[ldy + n0 + 1] = acc11.Finish();
+        y0[ldy + n0 + 2] = acc21.Finish();
+        y0[ldy + n0 + 3] = acc31.Finish();
     }
 
     [System.Runtime.CompilerServices.SkipLocalsInit]
-    static void QuadSingle4(in Cq w, in Activations a, int t, float* y0, int ldy, int n0)
+    static void QuadSingle4<TAccumulator>(in Cq w, in Activations a, int t, float* y0, int ldy, int n0) where TAccumulator : unmanaged, IPortableFourBitAccumulator
     {
         var groups = w.Groups;
         var table = w.Book->Bytes;
@@ -543,10 +576,10 @@ internal static unsafe class PortableMatMul
         var nr2 = nr1 + groups;
         var nr3 = nr2 + groups;
 
-        float acc0 = 0, bias0 = 0;
-        float acc1 = 0, bias1 = 0;
-        float acc2 = 0, bias2 = 0;
-        float acc3 = 0, bias3 = 0;
+        TAccumulator acc0 = default;
+        TAccumulator acc1 = default;
+        TAccumulator acc2 = default;
+        TAccumulator acc3 = default;
 
         for (var g = 0; g < groups; g++)
         {
@@ -620,15 +653,15 @@ internal static unsafe class PortableMatMul
                 }
             }
 
-            acc0 += k0 * d0; bias0 += k0 * o;
-            acc1 += k1 * d1; bias1 += k1 * o;
-            acc2 += k2 * d2; bias2 += k2 * o;
-            acc3 += k3 * d3; bias3 += k3 * o;
+            acc0.Add(k0, d0, o);
+            acc1.Add(k1, d1, o);
+            acc2.Add(k2, d2, o);
+            acc3.Add(k3, d3, o);
         }
 
-        y0[n0] = acc0 - bias0;
-        y0[n0 + 1] = acc1 - bias1;
-        y0[n0 + 2] = acc2 - bias2;
-        y0[n0 + 3] = acc3 - bias3;
+        y0[n0] = acc0.Finish();
+        y0[n0 + 1] = acc1.Finish();
+        y0[n0 + 2] = acc2.Finish();
+        y0[n0 + 3] = acc3.Finish();
     }
 }
