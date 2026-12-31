@@ -122,7 +122,7 @@ public sealed unsafe class ChotuModel : IDisposable
     float* Packed(ReadOnlySpan<float> data, int k, int n)
     {
         var length = SpeechKernels.PackedLength(k, n);
-        var p = arena.Take<float>((nuint)length);
+        var p = arena.TakeUncleared<float>((nuint)length);
         SpeechKernels.Pack(data, k, n, p);
         cursorUsed += length * 4L;
         return p;
