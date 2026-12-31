@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace Needle.Experimental.Peel
 {
@@ -56,6 +57,7 @@ namespace Needle.Experimental.Peel
     internal sealed class PeelPinnedModelTensors
     {
         internal const int MaxBytes = 80_000_000;
+        private const int ReadChunkBytes = 65536;
         private const int MaxTensors = 4096, MaxRank = 8, MaxNameBytes = 1024, MaxTypedChunks = 4096;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
         private readonly Dictionary<string, PeelTensor> tensors;
@@ -92,8 +94,9 @@ namespace Needle.Experimental.Peel
                 if (value != 0) throw new InvalidDataException("Unexpected nonzero zero-point: " + name);
         }
 
-        internal static PeelPinnedModelTensors Open(PeelPinnedGraph graph, string directory)
+        internal static PeelPinnedModelTensors Open(PeelPinnedGraph graph, string directory, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string file, sha;
             int size, count;
             switch (graph)
@@ -114,19 +117,38 @@ namespace Needle.Experimental.Peel
             }
             if (string.IsNullOrEmpty(directory)) throw new ArgumentException("A local model directory is required.", nameof(directory));
             using var stream = new FileStream(Path.Combine(directory, file), FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length != size) throw Bad("unexpected pinned model length");
+            var model = ReadVerifiedStream(stream, size, sha, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (model.Count != count) throw Bad("unexpected pinned initializer count");
+            return model;
+        }
+
+        internal static PeelPinnedModelTensors ReadVerifiedStream(Stream stream, int size, string sha, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (size <= 0 || size > MaxBytes || stream.Length != size) throw Bad("unexpected pinned model length");
+            cancellationToken.ThrowIfCancellationRequested();
             byte[] owned = new byte[size];
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             int offset = 0;
             while (offset < size)
             {
-                int n = stream.Read(owned, offset, size - offset);
+                cancellationToken.ThrowIfCancellationRequested();
+                int n = stream.Read(owned, offset, Math.Min(ReadChunkBytes, size - offset));
+                cancellationToken.ThrowIfCancellationRequested();
                 if (n == 0) throw Bad("truncated pinned model");
+                hash.AppendData(owned, offset, n);
                 offset += n;
             }
-            if (stream.ReadByte() != -1) throw Bad("unexpected pinned model length");
-            var model = AuthenticateAndParse(owned, sha);
-            if (model.Count != count) throw Bad("unexpected pinned initializer count");
-            return model;
+            cancellationToken.ThrowIfCancellationRequested();
+            int trailing = stream.ReadByte();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (trailing != -1) throw Bad("unexpected pinned model length");
+            byte[] digest = hash.GetHashAndReset();
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckHash(digest, sha);
+            cancellationToken.ThrowIfCancellationRequested();
+            return ParseOwned(owned, cancellationToken);
         }
 
         internal static PeelPinnedModelTensors ReadVerified(ReadOnlySpan<byte> bytes, int size, string sha)
@@ -138,10 +160,15 @@ namespace Needle.Experimental.Peel
         private static PeelPinnedModelTensors AuthenticateAndParse(byte[] bytes, string sha)
         {
             using var hash = SHA256.Create();
-            string actual = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
+            CheckHash(hash.ComputeHash(bytes), sha);
+            return ParseOwned(bytes, default);
+        }
+
+        private static void CheckHash(byte[] digest, string sha)
+        {
+            string actual = BitConverter.ToString(digest).Replace("-", "");
             if (!actual.Equals(sha, StringComparison.OrdinalIgnoreCase))
                 throw Bad("model SHA-256 mismatch");
-            return ParseOwned(bytes);
         }
 
         private static InvalidDataException Bad(string reason) => new InvalidDataException("Invalid pinned Peel ONNX: " + reason);
@@ -218,13 +245,14 @@ namespace Needle.Experimental.Peel
             if (field.Wire != wire) throw Bad("unexpected wire type");
         }
 
-        private static PeelPinnedModelTensors ParseOwned(byte[] bytes)
+        private static PeelPinnedModelTensors ParseOwned(byte[] bytes, CancellationToken cancellationToken)
         {
             var model = new Reader(bytes, 0, bytes.Length);
             var tensors = new Dictionary<string, PeelTensor>(StringComparer.Ordinal);
             bool graph = false;
             while (model.More)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Field field = model.Next();
                 if (field.Number != 7) continue;
                 Wire(field, 2);
@@ -233,16 +261,18 @@ namespace Needle.Experimental.Peel
                 var reader = new Reader(bytes, field.Start, field.Size);
                 while (reader.More)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     Field f = reader.Next();
                     if (f.Number == 15) throw Bad("sparse initializers are not supported");
                     if (f.Number != 5) continue;
                     Wire(f, 2);
                     if (tensors.Count == MaxTensors) throw Bad("too many initializers");
-                    var pair = ReadTensor(bytes, f);
+                    var pair = ReadTensor(bytes, f, cancellationToken);
                     if (tensors.ContainsKey(pair.Key)) throw Bad("duplicate initializer name");
                     tensors.Add(pair.Key, pair.Value);
                 }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             if (!graph || tensors.Count == 0) throw Bad("missing graph initializers");
             return new PeelPinnedModelTensors(tensors);
         }
@@ -253,7 +283,7 @@ namespace Needle.Experimental.Peel
             dims.Add((int)value);
         }
 
-        private static KeyValuePair<string, PeelTensor> ReadTensor(byte[] bytes, Field outer)
+        private static KeyValuePair<string, PeelTensor> ReadTensor(byte[] bytes, Field outer, CancellationToken cancellationToken)
         {
             var reader = new Reader(bytes, outer.Start, outer.Size);
             var dims = new List<int>();
@@ -264,6 +294,7 @@ namespace Needle.Experimental.Peel
             bool located = false, hasType = false;
             while (reader.More)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Field f = reader.Next();
                 switch (f.Number)
                 {
@@ -334,17 +365,19 @@ namespace Needle.Experimental.Peel
             else
             {
                 if (typedType != type && (typedType != 0 || count != 0)) throw Bad("missing or mismatched typed data");
-                byte[] materialized = ReadTyped(bytes, typed, type, size);
+                byte[] materialized = ReadTyped(bytes, typed, type, size, cancellationToken);
                 tensor = new PeelTensor((PeelTensorType)type, dims.ToArray(), materialized, 0, size);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return new KeyValuePair<string, PeelTensor>(name, tensor);
         }
 
-        private static byte[] ReadTyped(byte[] bytes, List<Field> chunks, int type, int size)
+        private static byte[] ReadTyped(byte[] bytes, List<Field> chunks, int type, int size, CancellationToken cancellationToken)
         {
             int actual = 0;
             foreach (Field f in chunks)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (type == 1)
                 {
                     if ((f.Size & 3) != 0 || f.Size > size - actual) throw Bad("typed float count mismatch");
@@ -363,6 +396,7 @@ namespace Needle.Experimental.Peel
                     int width = type == 3 ? 1 : 8;
                     while (packed.More)
                     {
+                        if ((actual & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                         ulong v = packed.Varint();
                         if (type == 3) Int8(v);
                         if (width > size - actual) throw Bad("typed integer count mismatch");
@@ -371,22 +405,35 @@ namespace Needle.Experimental.Peel
                 }
             }
             if (actual != size) throw Bad("typed tensor count mismatch");
+            cancellationToken.ThrowIfCancellationRequested();
             var result = new byte[size];
             int at = 0;
             foreach (Field f in chunks)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (type == 1)
                 {
-                    Buffer.BlockCopy(bytes, f.Start, result, at, f.Size);
-                    at += f.Size;
+                    for (int copied = 0; copied < f.Size;)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        int n = Math.Min(ReadChunkBytes, f.Size - copied);
+                        Buffer.BlockCopy(bytes, f.Start + copied, result, at, n);
+                        at += n;
+                        copied += n;
+                    }
                 }
                 else if (f.Wire == 0) WriteInt(result, ref at, type, f.Value);
                 else
                 {
                     var packed = new Reader(bytes, f.Start, f.Size);
-                    while (packed.More) WriteInt(result, ref at, type, packed.Varint());
+                    while (packed.More)
+                    {
+                        if ((at & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                        WriteInt(result, ref at, type, packed.Varint());
+                    }
                 }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return result;
         }
 

@@ -54,11 +54,11 @@ public sealed class PeelRecognizer
         frontend=new PeelFbank.Session(new PeelFbank(PeelKissFft512.CreateExact()));
         encoder=new Encoder(directory,cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var decoderTable=PeelPinnedModelTensors.Open(PeelPinnedGraph.Decoder,directory);
+        var decoderTable=PeelPinnedModelTensors.Open(PeelPinnedGraph.Decoder,directory,cancellationToken);
         Check(decoderTable.Count==9,"Authenticated original decoder initializer count");
         decoder=PeelCachedDecoder.LoadPinned(decoderTable);
         cancellationToken.ThrowIfCancellationRequested();
-        var joinerTable=PeelPinnedModelTensors.Open(PeelPinnedGraph.Joiner,directory);
+        var joinerTable=PeelPinnedModelTensors.Open(PeelPinnedGraph.Joiner,directory,cancellationToken);
         Check(joinerTable.Count==4,"Authenticated original joiner initializer count");
         joiner=PeelJoiner.LoadPinned(joinerTable);
         cancellationToken.ThrowIfCancellationRequested();
@@ -178,7 +178,7 @@ public sealed class PeelRecognizer
         internal Encoder(string directory,CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var table=PeelPinnedModelTensors.Open(PeelPinnedGraph.Encoder,directory);
+            var table=PeelPinnedModelTensors.Open(PeelPinnedGraph.Encoder,directory,cancellationToken);
             Check(table.Count==1382,"One authenticated original encoder table");
             cancellationToken.ThrowIfCancellationRequested();
             PeelInitialTensorData.VerifyGraphConstants(table);
