@@ -1,5 +1,12 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+using System.Security.Cryptography;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -279,6 +286,9 @@ public sealed unsafe class AttentionTileTests
         output.WriteLine($"AvxVnni {System.Runtime.Intrinsics.X86.AvxVnni.IsSupported}: GroupVnni matched GroupAvx2 bit for bit on " +
             $"{comparedOutputs} outputs, {comparedPeaksAndSums} peaks and sums and {comparedProbabilities} probabilities; " +
             $"{untouchedGuards} guard slots outside them were left untouched");
+
+        if (kvHeads == 2 && heads == 6 && first == 0 && count == 45 && capture && !partial)
+            ForcedAvx2GroupedAttentionProbe.Verify(output);
     }
 
 #if NEEDLE_SIMD
@@ -1204,3 +1214,94 @@ public sealed unsafe class Avx512OpsTests
     }
 }
 #endif
+
+internal static class ForcedAvx2GroupedAttentionProbe
+{
+    const string Variable = "NEEDLE_FORCED_AVX2_ATTENTION_PROBE";
+    const string Receipt = "forced-avx2-grouped-attention ";
+
+#pragma warning disable CA2255
+    [ModuleInitializer]
+    internal static void Run()
+#pragma warning restore CA2255
+    {
+        var mode = Environment.GetEnvironmentVariable(Variable);
+        if (mode != null) RunProbe(mode);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void RunProbe(string mode)
+    {
+        bool forced = mode is "forced" or "forced-masked";
+        bool masked = mode is "masked" or "forced-masked";
+        if (mode is not ("auto" or "masked" or "forced-masked" or "forced"))
+            throw new InvalidOperationException("Unknown grouped attention probe mode.");
+        if (Environment.GetEnvironmentVariable("NEEDLE_TIER") != (forced ? "avx2" : null)
+            || Environment.GetEnvironmentVariable("NEEDLE_NOVNNI") != (masked ? "1" : null)
+            || Environment.GetEnvironmentVariable("NEEDLE_SCALAR") != null
+            || Environment.GetEnvironmentVariable("NEEDLE_FORCE_BURST") != null)
+            throw new InvalidOperationException("Grouped attention probe environment mismatch.");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !AvxVnni.IsSupported
+            || !Tiers.HasAvx || !Simd.UseAvx || !Kernels.Dispatch.IsEmpty)
+            throw new InvalidOperationException("Grouped attention probe requires actual direct x64 VEX-VNNI and AVX2.");
+
+        new AttentionTileTests(new ProbeOutput()).TileMatchesScalarReference(2, 6, 13, 32, true);
+        var selector = typeof(Attention).GetField("UseVnni", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        if (selector?.GetValue(null) is not bool selected)
+            throw new InvalidOperationException("The actual grouped attention selector was not observed.");
+        Console.Out.WriteLine(Line(mode, Tiers.Active, selected, ProductHash()));
+        Console.Out.Flush();
+        Environment.Exit(0);
+    }
+
+    static string ProductHash() => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(Attention).Assembly.Location)));
+
+    static string Line(string mode, CpuTier tier, bool selected, string hash) =>
+        $"{Receipt}mode={mode} arch=X64 active={tier} vex=True avx2=True fma=True sse41=True direct=True groupVnni={selected} ordinary=pass product={hash}";
+
+    internal static void Verify(ITestOutputHelper output)
+    {
+        Assert.True(AvxVnni.IsSupported && Tiers.HasAvx);
+        var host = Environment.ProcessPath is { } path && Path.GetFileNameWithoutExtension(path) == "dotnet"
+            ? path : Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        var assembly = typeof(ForcedAvx2GroupedAttentionProbe).Assembly.Location;
+        var stem = Path.Combine(Path.GetDirectoryName(assembly)!, Path.GetFileNameWithoutExtension(assembly));
+        var hash = ProductHash();
+
+        foreach (var mode in new[] { "auto", "masked", "forced-masked", "forced" })
+        {
+            var start = new ProcessStartInfo(host) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var arg in new[] { "exec", "--runtimeconfig", stem + ".runtimeconfig.json", "--depsfile", stem + ".deps.json", assembly })
+                start.ArgumentList.Add(arg);
+            start.Environment[Variable] = mode;
+            foreach (var variable in new[] { "NEEDLE_TIER", "NEEDLE_SCALAR", "NEEDLE_NOVNNI", "NEEDLE_FORCE_BURST" })
+                start.Environment.Remove(variable);
+            if (mode is "forced" or "forced-masked") start.Environment["NEEDLE_TIER"] = "avx2";
+            if (mode is "masked" or "forced-masked") start.Environment["NEEDLE_NOVNNI"] = "1";
+
+            using var process = Process.Start(start)!;
+            var errorTask = process.StandardError.ReadToEndAsync();
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(30_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                throw new Xunit.Sdk.XunitException($"Grouped attention probe {mode} hung.");
+            }
+            Assert.True(process.ExitCode == 0, $"Grouped attention probe {mode} exited {process.ExitCode}: {errorTask.Result}\n{outputTask.Result}");
+            var line = Assert.Single(outputTask.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim()), s => s.StartsWith(Receipt, StringComparison.Ordinal));
+            output.WriteLine(line);
+            if (mode == "auto")
+                Assert.Contains(line, new[] { CpuTier.AvxVnni, CpuTier.AvxVnniInt8, CpuTier.Avx512Vnni }
+                    .Select(tier => Line(mode, tier, true, hash)));
+            else
+                Assert.Equal(Line(mode, CpuTier.Avx2, false, hash), line);
+        }
+    }
+
+    sealed class ProbeOutput : ITestOutputHelper
+    {
+        public void WriteLine(string message) => Console.WriteLine(message);
+        public void WriteLine(string format, params object[] args) => Console.WriteLine(format, args);
+    }
+}
