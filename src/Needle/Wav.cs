@@ -128,6 +128,7 @@ public static class Wav
         var length = ResampledLength(input.Length, from, to);
         if (output.Length < length) throw new ArgumentException($"output holds {output.Length} samples, {length} needed", nameof(output));
         if (from == to) { input.CopyTo(output); return length; }
+        if (length == 0) return 0;
         if (input.Overlaps(output.Slice(0, length))) input = input.ToArray();
         var kernel = Polyphase.For(from, to);
         if (kernel == null) { Direct(input, from, to, output.Slice(0, length)); return length; }
