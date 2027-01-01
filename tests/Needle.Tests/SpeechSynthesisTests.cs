@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Needle.Tests;
 
@@ -93,6 +94,10 @@ internal static class SpeechAssets
 
 public sealed class SpeechSynthesisTests
 {
+    readonly ITestOutputHelper output;
+
+    public SpeechSynthesisTests(ITestOutputHelper output) => this.output = output;
+
     const double MinimumSnrDb = 50;
 
     [Fact]
@@ -313,6 +318,87 @@ public sealed class SpeechSynthesisTests
         Assert.Equal(count, actual);
         Assert.Equal(0, allocated);
         Assert.Equal(roomy.Take(count).Select(BitConverter.SingleToInt32Bits), tight.Select(BitConverter.SingleToInt32Bits));
+    }
+
+    static void SaveVoice(string path, float[] samples)
+    {
+        var bytes = new byte[samples.Length * sizeof(float)];
+        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    static void AssertVoiceBits(float[] expected, float[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(BitConverter.SingleToInt32Bits(expected[i]), BitConverter.SingleToInt32Bits(actual[i]));
+    }
+
+    static (float[] Voice, long Bytes) MeasureVoice(Func<float[]> read)
+    {
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var voice = read();
+        return (voice, GC.GetAllocatedBytesForCurrentThread() - start);
+    }
+
+    [Fact]
+    public void VoiceLoadReturnsOneOwnedFeatureArray()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            float[] pattern = [0f, -0f, 1f, -1f, float.Epsilon, -float.Epsilon, 0.25f, -2f];
+            var expected = new float[ChotuVoice.Dim];
+            for (int i = 0; i < expected.Length; i++) expected[i] = pattern[i % pattern.Length];
+            SaveVoice(path, expected);
+            Func<float[]> read = () => ChotuVoice.Load(path);
+            AssertVoiceBits(expected, read());
+            _ = MeasureVoice(read);
+            _ = MeasureVoice(read);
+            var first = MeasureVoice(read);
+            var second = MeasureVoice(read);
+            AssertVoiceBits(expected, first.Voice);
+            AssertVoiceBits(expected, second.Voice);
+            Assert.NotSame(first.Voice, second.Voice);
+            first.Voice[0] = 1f;
+            AssertVoiceBits(expected, second.Voice);
+            using (var reopened = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Equal((long)ChotuVoice.Dim * sizeof(float), reopened.Length);
+            output.WriteLine($"Voice load managed bytes: {first.Bytes},{second.Bytes}");
+            long payload = ChotuVoice.Dim * sizeof(float);
+            Assert.InRange(first.Bytes, payload, 2 * payload - 1);
+            Assert.InRange(second.Bytes, payload, 2 * payload - 1);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(223)]
+    [InlineData(225)]
+    [InlineData(4096)]
+    public void VoiceLoadReportsOrdinaryWrongFeatureCount(int count)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "needle-voice-" + Guid.NewGuid().ToString("N"));
+        const string name = "btest";
+        Assert.False(File.Exists(name));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, name + ".bin");
+        try
+        {
+            SaveVoice(path, new float[count]);
+            var ex = Assert.Throws<InvalidDataException>(() => ChotuVoice.Load(path));
+            Assert.Equal($"{path} has {count * sizeof(float)} bytes; a Chotu voice is {ChotuVoice.Dim} float32 values ({ChotuVoice.Dim * sizeof(float)} bytes)", ex.Message);
+            var parseError = Assert.Throws<InvalidDataException>(() => ChotuVoice.Parse(name, directory, out _));
+            Assert.Equal(ex.Message, parseError.Message);
+            using (var reopened = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Equal((long)count * sizeof(float), reopened.Length);
+            var expected = new float[ChotuVoice.Dim];
+            SaveVoice(path, expected);
+            AssertVoiceBits(expected, ChotuVoice.Load(path));
+            AssertVoiceBits(expected, ChotuVoice.Parse(name, directory, out var british));
+            Assert.True(british);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

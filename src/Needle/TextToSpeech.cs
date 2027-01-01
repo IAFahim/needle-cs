@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Needle;
@@ -17,12 +18,25 @@ public static class ChotuVoice
 
     public static float[] Load(string path)
     {
-        var bytes = File.ReadAllBytes(path);
-        if (bytes.Length != Dim * 4) throw new InvalidDataException($"{path} has {bytes.Length} bytes; a Chotu voice is {Dim} float32 values ({Dim * 4} bytes)");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        long length = stream.Length;
+        if (length != Dim * sizeof(float)) throw VoiceSize(path, length);
         var voice = new float[Dim];
-        Buffer.BlockCopy(bytes, 0, voice, 0, bytes.Length);
+        var bytes = MemoryMarshal.AsBytes(voice.AsSpan());
+        int offset = 0;
+        while (offset < bytes.Length)
+        {
+            int read = stream.Read(bytes.Slice(offset));
+            if (read == 0) throw VoiceSize(path, offset);
+            offset += read;
+        }
+        Span<byte> extra = stackalloc byte[1];
+        if (stream.Read(extra) != 0) throw VoiceSize(path, Math.Max(stream.Length, bytes.Length + 1L));
         return voice;
     }
+
+    static InvalidDataException VoiceSize(string path, long length) =>
+        new($"{path} has {length} bytes; a Chotu voice is {Dim} float32 values ({Dim * sizeof(float)} bytes)");
 
     public static float[] Blend(ReadOnlySpan<float> a, ReadOnlySpan<float> b, float t)
     {
