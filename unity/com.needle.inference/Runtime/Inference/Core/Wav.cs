@@ -79,12 +79,9 @@ public static class Wav
         if (!hasData || (samples.IsEmpty && declaredDataLength != 0)) throw new InvalidDataException("WAV has no data chunk");
         if (width < 1 || width > 8) throw new InvalidDataException($"unsupported WAV sample width {width} bytes");
         if (rate < 1000 || rate > 768000) throw new InvalidDataException($"unsupported WAV sample rate {rate}");
-        if (samples.IsEmpty)
-        {
-            if ((tag, width) is (1, 1) or (1, 2) or (1, 3) or (1, 4) or (3, 4) or (3, 8))
-                return Array.Empty<float>();
+        if ((tag, width) is not ((1, 1) or (1, 2) or (1, 3) or (1, 4) or (3, 4) or (3, 8)))
             throw new InvalidDataException($"unsupported WAV format {tag}/{width}");
-        }
+        if (samples.IsEmpty) return Array.Empty<float>();
         var frames = samples.Length / (width * channels);
         var mono = new float[frames];
         for (var f = 0; f < frames; f++)
