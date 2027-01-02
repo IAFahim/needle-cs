@@ -126,8 +126,20 @@ public sealed class SpeechService : IDisposable
     public Task Start(string cactPath, int threads = 1) =>
         thread.Run(() =>
         {
-            model = Model.Open(cactPath);
-            whistle = new Whistle(model, threads);
+            var nextModel = Model.Open(cactPath);
+            Whistle nextWhistle;
+            try { nextWhistle = new Whistle(nextModel, threads); }
+            catch
+            {
+                nextModel.Dispose();
+                throw;
+            }
+            var previousWhistle = whistle;
+            var previousModel = model;
+            whistle = nextWhistle;
+            model = nextModel;
+            try { previousWhistle?.Dispose(); }
+            finally { previousModel?.Dispose(); }
         });
 
     public Task<Transcription> Transcribe(float[] pcm, string? language = null, IReadOnlyList<string>? keywords = null, bool wordTimestamps = false) =>

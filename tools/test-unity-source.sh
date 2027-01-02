@@ -63,6 +63,8 @@ portable_cases=(
     SpeechSynthesisTestsMissingStreamLexicon
     ServiceTests.RestartReleasesOldResourcesAndFailedOpenKeepsCurrent
     ServiceTests.FailedSessionInitializationReleasesNewModelAndKeepsWorkingPair
+    SpeechRestartServiceTests.RestartDisposesThePreviousSpeechPairAndFailedOpenKeepsCurrent
+    SpeechRestartServiceTests.FailedSpeechInitializationReleasesNewModelAndKeepsTheWorkingPair
     AgentPostTests.SupersedingCompletedPostCannotExposeStaleAnswerOrEvents
     TurnStreamTests.PostedTurnsReportProgressAndMatchAsking
     TurnStreamTests.EventViewsGoStaleWithTheNextTurn
